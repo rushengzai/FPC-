@@ -1,7 +1,18 @@
+# 虚拟环境
 .venv/
+.venv38/
+
+# 构建产物：PyInstaller 输出（dist/FPCInspect）与安装包（dist/installer）
 dist/
-build/
+
+# Python 缓存
 __pycache__/
 *.pyc
-*.spec
-.venv38/
+
+# build/ 只跟踪构建源文件，其余（PyInstaller 工作目录、生成的版本片段、日志）一律忽略。
+# 新增构建源文件时，记得在下面补一条 ! 例外。
+build/*
+!build/build.py
+!build/build_all.bat
+!build/installer.iss
+!build/version.py
