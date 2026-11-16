@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter, defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 import config
@@ -53,12 +54,23 @@ def _read_dxf(path: Path):
     return ezdxf.readfile(str(path))
 
 
+def load_dxf(path: Path):
+    """只解析一次 DXF：成功返回 (doc, None)，失败返回 (None, 异常)。"""
+    try:
+        return _read_dxf(path), None
+    except Exception as exc:
+        return None, exc
+
+
 # ------------------------------------------------------------------ 1 实心
 def check_solid(path: Path) -> list[Issue]:
-    try:
-        doc = _read_dxf(path)
-    except Exception as exc:
-        return [Issue("error", f"无法解析 DXF：{exc}")]
+    doc, error = load_dxf(path)
+    return _solid_from_doc(doc, error)
+
+
+def _solid_from_doc(doc, error=None) -> list[Issue]:
+    if doc is None:
+        return [Issue("error", f"无法解析 DXF：{error}")]
     found = Counter()
     points = []
     try:
@@ -78,20 +90,21 @@ def check_solid(path: Path) -> list[Issue]:
 
 # ------------------------------------------------------------------ 2 镜像
 def check_mirror(path: Path) -> list[Issue]:
-    try:
-        doc = _read_dxf(path)
-    except Exception as exc:
-        return [Issue("error", f"无法解析 DXF：{exc}")]
+    doc, error = load_dxf(path)
+    return _mirror_from_doc(doc, error)
+
+
+def _mirror_from_doc(doc, error=None) -> list[Issue]:
+    if doc is None:
+        return [Issue("error", f"无法解析 DXF：{error}")]
     xs = []
-    for e in doc.modelspace():
-        for x, _y in _entity_points(e):
-            xs.append(x)
-    if not xs:
-        return [Issue("error", "文件里没有可识别的图形")]
     ys = []
     for e in doc.modelspace():
-        for _x, y in _entity_points(e):
+        for x, y in _entity_points(e):
+            xs.append(x)
             ys.append(y)
+    if not xs:
+        return [Issue("error", "文件里没有可识别的图形")]
     center = (sum(xs) / len(xs), sum(ys) / len(ys)) if ys else (0.0, 0.0)
     if max(xs) <= config.MIRROR_TOL:
         return []
@@ -103,10 +116,13 @@ def check_mirror(path: Path) -> list[Issue]:
 # ------------------------------------------------------------------ 2b CT 镜像
 def check_ct_mirror(path: Path) -> list[Issue]:
     """顶层 CT 资料应位于 x 轴正区：整体在 0 左侧=被镜像，跨越 x=0=异常。"""
-    try:
-        doc = _read_dxf(path)
-    except Exception as exc:
-        return [Issue("error", f"无法解析 DXF：{exc}")]
+    doc, error = load_dxf(path)
+    return _ct_mirror_from_doc(doc, error)
+
+
+def _ct_mirror_from_doc(doc, error=None) -> list[Issue]:
+    if doc is None:
+        return [Issue("error", f"无法解析 DXF：{error}")]
     points = []
     for e in doc.modelspace():
         points.extend(_entity_points(e))
@@ -123,10 +139,13 @@ def check_ct_mirror(path: Path) -> list[Issue]:
 
 # ------------------------------------------------------------------ 3 整板（DXF）
 def check_board_dxf(path: Path) -> list[Issue]:
-    try:
-        doc = _read_dxf(path)
-    except Exception as exc:
-        return [Issue("error", f"无法解析 DXF：{exc}")]
+    doc, error = load_dxf(path)
+    return _board_from_doc(doc, error)
+
+
+def _board_from_doc(doc, error=None) -> list[Issue]:
+    if doc is None:
+        return [Issue("error", f"无法解析 DXF：{error}")]
     points = []
     for e in _iter_entities(doc):
         points.extend(_entity_points(e))
@@ -156,12 +175,24 @@ def check_board_gerber(path: Path) -> list[Issue]:
 
 
 # ------------------------------------------------------------------ 5 钻带比例
-def _drill_bbox(path: Path):
+@lru_cache(maxsize=256)
+def _drill_bbox_cached(path_str: str, mtime_ns, size):
     import gerbonara
     from gerbonara.utils import MM
-    g = gerbonara.ExcellonFile.open(str(path))
+    g = gerbonara.ExcellonFile.open(path_str)
     (xmin, ymin), (xmax, ymax) = g.bounding_box(unit=MM)
     return xmin, ymin, xmax, ymax
+
+
+def _drill_bbox(path: Path):
+    # 同一料号的 1:1 与比例钻带互查时，同一文件只解析一次；
+    # key 带 mtime/size，文件被重写后缓存自动失效。
+    try:
+        st = path.stat()
+        key = (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = (str(path), None, None)
+    return _drill_bbox_cached(*key)
 
 
 def _is_ratio_file(name: str) -> bool:
@@ -227,10 +258,13 @@ def _segments(doc, layer: str):
 
 
 def check_connector(gko_path: Path) -> list[Issue]:
-    try:
-        doc = _read_dxf(gko_path)
-    except Exception as exc:
-        return [Issue("error", f"无法解析 GKO：{exc}")]
+    doc, error = load_dxf(gko_path)
+    return _connector_from_doc(doc, error)
+
+
+def _connector_from_doc(doc, error=None) -> list[Issue]:
+    if doc is None:
+        return [Issue("error", f"无法解析 GKO：{error}")]
 
     # 找到有连接位断口的图层（优先 gko2-，其次全部图层）
     layers = [ly.dxf.name for ly in doc.layers]

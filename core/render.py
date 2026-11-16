@@ -9,14 +9,18 @@ import matplotlib.pyplot as plt
 from .models import Issue
 
 
-def render_dxf(path: Path, issues: list[Issue], out_png: Path) -> Path | None:
-    """把 DXF 画成图片，红圈标出错误位置。"""
+def render_dxf(path: Path, issues: list[Issue], out_png: Path, doc=None) -> Path | None:
+    """把 DXF 画成图片，红圈标出错误位置。
+
+    doc 可传入已解析的 ezdxf 文档，避免为出预览图重复读取同一个文件。
+    """
     try:
         import ezdxf
         from ezdxf.addons.drawing import RenderContext, Frontend
         from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
 
-        doc = ezdxf.readfile(str(path))
+        if doc is None:
+            doc = ezdxf.readfile(str(path))
         fig = plt.figure(figsize=(8, 8))
         ax = fig.add_axes([0, 0, 1, 1])
         ctx = RenderContext(doc)

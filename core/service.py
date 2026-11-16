@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 
 from . import checks
@@ -19,30 +20,45 @@ def _status(issues: list[Issue]) -> str:
     return "bad" if issues else "ok"
 
 
-def _render_preview(model: str, path: Path, issues: list[Issue], preview_dir: Path | None) -> Path | None:
+def _render_preview(model: str, path: Path, issues: list[Issue], preview_dir: Path | None,
+                    doc=None) -> Path | None:
     if not issues or preview_dir is None:
         return None
     try:
         preview_dir.mkdir(parents=True, exist_ok=True)
         out = preview_dir / f"{model}_{path.stem}.png"
-        return render_dxf(path, issues, out)
+        return render_dxf(path, issues, out, doc=doc)
     except Exception:
         return None
 
 
+def _cached_doc(cache: dict, path: Path):
+    """同一个 DXF 在一次扫描里只解析一次，供实心/整板/镜像等检查复用。"""
+    hit = cache.get(path)
+    if hit is None:
+        hit = checks.load_dxf(path)
+        cache[path] = hit
+    return hit
+
+
 def check_items(items, connector_mode: bool = False, preview_dir: Path | None = None) -> list[FileResult]:
     """items: [(model, version, path, kind, all_drl)]"""
+    items = list(items)
     results: list[FileResult] = []
+    # 还剩下多少次会用到这个 DXF：用到最后一次就释放文档，整批扫描内存只占当前需要的
+    pending = Counter(p for _m, _v, p, kind, _d in items if kind == "jg")
+    docs: dict = {}
     for model, version, path, kind, all_drl in items:
         res = FileResult(model=model, version=version, path=path, kind=kind)
         if kind == "jg":
-            issues = checks.check_solid(path) + checks.check_board_dxf(path)
+            doc, dxf_error = _cached_doc(docs, path)
+            issues = checks._solid_from_doc(doc, dxf_error) + checks._board_from_doc(doc, dxf_error)
             if _is_bottom(path.name):
-                issues += checks.check_mirror(path)
+                issues += checks._mirror_from_doc(doc, dxf_error)
             if "ct" in path.stem.lower():
-                issues += checks.check_ct_mirror(path)
+                issues += checks._ct_mirror_from_doc(doc, dxf_error)
             if connector_mode and "gko" in path.stem.lower():
-                issues += checks.check_connector(path)
+                issues += checks._connector_from_doc(doc, dxf_error)
         elif kind == "gerber":
             issues = checks.check_board_gerber(path)
         else:
@@ -50,7 +66,10 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
         res.issues = issues
         res.status = _status(issues)
         if kind == "jg":
-            res.preview = _render_preview(model, path, issues, preview_dir)
+            res.preview = _render_preview(model, path, issues, preview_dir, doc)
+            pending[path] -= 1
+            if pending[path] <= 0:
+                docs.pop(path, None)
         results.append(res)
     return results
 

@@ -3,22 +3,29 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import ezdxf
 
 from core import checks
+from core.render import render_dxf
+from core.service import check_items
 
 # 真实样例（存在时才跑连接位测试）
 GKO2 = Path(r"C:\Users\Administrator\Desktop\2S43142A0-S\A0\JG\2S43142A0-S-gko2-.dxf")
 
 
+def _make_dxf(td, name, build):
+    doc = ezdxf.new()
+    build(doc.modelspace())
+    p = Path(td) / name
+    doc.saveas(p)
+    return p
+
+
 class TestChecks(unittest.TestCase):
     def _make_dxf(self, td, name, build):
-        doc = ezdxf.new()
-        build(doc.modelspace())
-        p = Path(td) / name
-        doc.saveas(p)
-        return p
+        return _make_dxf(td, name, build)
 
     def test_solid_ok(self):
         with tempfile.TemporaryDirectory() as td:
@@ -75,6 +82,55 @@ class TestChecks(unittest.TestCase):
     @unittest.skipUnless(GKO2.exists(), "gko2 样例不存在")
     def test_connector_ok(self):
         self.assertEqual(checks.check_connector(GKO2), [])
+
+
+class TestDocReuse(unittest.TestCase):
+    def test_solid_from_doc_matches_public(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = _make_dxf(td, "s.dxf",
+                          lambda msp: msp.add_solid([(0, 0), (1, 0), (0, 1), (1, 1)]))
+            doc, error = checks.load_dxf(p)
+            self.assertIsNone(error)
+            self.assertEqual(checks._solid_from_doc(doc), checks.check_solid(p))
+
+    def test_load_dxf_failure_keeps_message(self):
+        with tempfile.TemporaryDirectory() as td:
+            missing = Path(td) / "nope.dxf"
+            issues = checks.check_solid(missing)
+            self.assertEqual(len(issues), 1)
+            self.assertTrue(issues[0].message.startswith("无法解析 DXF："))
+            self.assertEqual(checks._solid_from_doc(None, RuntimeError("boom"))[0].message,
+                             "无法解析 DXF：boom")
+
+    def test_check_items_reads_each_dxf_once(self):
+        with tempfile.TemporaryDirectory() as td:
+            p1 = _make_dxf(td, "m-cb-.dxf",
+                           lambda msp: msp.add_lwpolyline([(-100, 0), (-1, 0), (-1, 100)]))
+            p2 = _make_dxf(td, "m-ct-.dxf",
+                           lambda msp: msp.add_lwpolyline([(1, 0), (100, 0), (100, 100)]))
+            p3 = _make_dxf(td, "m.dxf",
+                           lambda msp: msp.add_lwpolyline([(0, 0), (245, 0), (245, 100)]))
+            calls = []
+            real = checks._read_dxf
+
+            def counting(path):
+                calls.append(path)
+                return real(path)
+
+            items = [("M", "A0", p, "jg", []) for p in (p1, p2, p3)]
+            with mock.patch.object(checks, "_read_dxf", counting):
+                results = check_items(items)
+            self.assertEqual(len(results), 3)
+            self.assertEqual(len(calls), 3)
+
+    def test_render_dxf_accepts_parsed_doc(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = _make_dxf(td, "r.dxf",
+                          lambda msp: msp.add_lwpolyline([(0, 0), (10, 0), (10, 10)], close=True))
+            doc = ezdxf.readfile(str(p))
+            out = Path(td) / "r.png"
+            self.assertEqual(render_dxf(p, [], out, doc=doc), out)
+            self.assertTrue(out.exists())
 
 
 if __name__ == "__main__":
