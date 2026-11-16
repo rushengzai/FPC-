@@ -6,7 +6,8 @@ MainWindow 处理（只从 store 取结果对象）。
 
 from __future__ import annotations
 
-from PySide2.QtGui import QColor
+from PySide2.QtCore import Qt
+from PySide2.QtGui import QColor, QFontMetrics
 from PySide2.QtWidgets import QTableWidgetItem
 
 from core.models import FileResult
@@ -49,6 +50,7 @@ class ResultStore:
                 index[key] = len(self.results)
                 self.results.append(r)
                 self._insert_row(r)
+        self._recalc_all_heights()
         self.update_summary(incremental)
 
     # ------------------------------------------------------------ 表格
@@ -56,6 +58,7 @@ class ResultStore:
         self._table.setRowCount(0)
         for r in self.results:
             self._insert_row(r)
+        self._recalc_all_heights()
         self.update_summary()
 
     def _insert_row(self, r: FileResult) -> None:
@@ -79,8 +82,30 @@ class ResultStore:
         for issue in r.issues:
             if issue.message not in seen_msgs:
                 seen_msgs.append(issue.message)
-        self._table.setItem(row, 3, QTableWidgetItem("；".join(seen_msgs)))
-        self._table.setRowHeight(row, 34)
+        message = "；".join(seen_msgs)
+        desc_item = QTableWidgetItem(message)
+        desc_item.setToolTip(message)
+        self._table.setItem(row, 3, desc_item)
+        self._set_row_height(row, message)
+
+    def _recalc_all_heights(self) -> None:
+        for row in range(self._table.rowCount()):
+            item = self._table.item(row, 3)
+            if item is not None:
+                self._set_row_height(row, item.text())
+
+    def _set_row_height(self, row: int, message: str) -> None:
+        """按说明列实际宽度计算换行后的行高，完整显示错误信息。"""
+        if not message:
+            self._table.setRowHeight(row, 34)
+            return
+        fm = QFontMetrics(self._table.font())
+        width = self._table.columnWidth(3)
+        if width < 120:
+            width = 380
+        # 扣掉 QSS padding（左右各 10px）和边框余量，否则会少算一行。
+        rect = fm.boundingRect(0, 0, width - 32, 100000, Qt.TextWordWrap, message)
+        self._table.setRowHeight(row, max(34, rect.height() + 16))
 
     # ------------------------------------------------------------ 统计
     def update_summary(self, incremental: bool = False) -> None:

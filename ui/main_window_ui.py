@@ -22,6 +22,7 @@ from PySide2.QtWidgets import (
     QWidget,
 )
 
+from ui.delegate import WrapDelegate
 from ui.options import TIME_OPTIONS
 from ui.style import STYLE, card_shadow
 from ui.widgets import Spinner
@@ -121,9 +122,11 @@ def build_ui(win) -> None:
     win.table.setHorizontalHeaderLabels(["料号", "文件", "状态", "说明"])
     header = win.table.horizontalHeader()
     header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-    header.setSectionResizeMode(1, QHeaderView.Stretch)
+    header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
     header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
     header.setSectionResizeMode(3, QHeaderView.Stretch)
+    win.table.setWordWrap(True)
+    win.table.setItemDelegate(WrapDelegate(win.table))
     win.table.verticalHeader().setVisible(False)
     win.table.setAlternatingRowColors(True)
     win.table.setShowGrid(False)
