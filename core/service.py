@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -9,9 +10,17 @@ from .render import render_dxf
 from .scanner import collect_models
 
 
+_BOTTOM_RE = re.compile(r"(?:^|[^a-z0-9])(cb|ym-2|ym2)(?:[^a-z0-9]|$)")
+_CT_RE = re.compile(r"(?:^|[^a-z0-9])ct\d*(?=[^a-z0-9]|$)")
+
+
 def _is_bottom(name: str) -> bool:
-    n = name.lower()
-    return ("cb" in n) or ("ym-2" in n) or ("ym2" in n)
+    """按分隔符 token 识别底层文件，避免 Scb 之类的子串误匹配。"""
+    return bool(_BOTTOM_RE.search(name.lower()))
+
+
+def _is_ct(name: str) -> bool:
+    return bool(_CT_RE.search(name.lower()))
 
 
 def _is_connector_target(path: Path) -> bool:
@@ -115,7 +124,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                 pos_issues = checks._mirror_from_doc(doc, dxf_error)
                 text_issues = checks._bottom_text_mirror_from_doc(doc, dxf_error)
                 issues += _combine_bottom_issues(pos_issues, text_issues)
-            if "ct" in path.stem.lower():
+            if _is_ct(path.stem):
                 pos_issues = checks._ct_mirror_from_doc(doc, dxf_error)
                 text_issues = checks._ct_text_mirror_from_doc(doc, dxf_error)
                 issues += _combine_ct_issues(pos_issues, text_issues)
