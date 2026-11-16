@@ -33,6 +33,7 @@ import config
 from core.models import FileResult
 from core.service import check_items, scan_and_check
 from ui.monitor import FileStamp, MonitorScanWorker, MonitorState, prime_state
+from ui.options import TIME_OPTIONS
 from ui.settings_dialog import SettingsDialog
 from ui.single_instance import SingleInstanceGuard
 from ui.style import STYLE, card_shadow
@@ -194,14 +195,20 @@ class MainWindow(QMainWindow):
         super().show()
 
     # ------------------------------------------------------------------ UI
-    def _app_icon(self) -> QIcon:
+    def _logo_pixmap(self) -> QPixmap:
         base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
         for name in ("logo_xy.png", "logo.png"):
             p = base / "assets" / name
             if p.exists():
                 pix = QPixmap(str(p))
                 if not pix.isNull():
-                    return QIcon(pix)
+                    return pix
+        return QPixmap()
+
+    def _app_icon(self) -> QIcon:
+        pix = self._logo_pixmap()
+        if not pix.isNull():
+            return QIcon(pix)
         return self.style().standardIcon(self.style().StandardPixmap.SP_ComputerIcon)
 
     def _build_ui(self) -> None:
@@ -220,10 +227,7 @@ class MainWindow(QMainWindow):
 
         logo_row = QHBoxLayout()
         base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
-        logo_path = base / "assets" / "logo_xy.png"
-        if not logo_path.exists():
-            logo_path = base / "assets" / "logo.png"
-        logo_pix = QPixmap(str(logo_path)) if logo_path.exists() else QPixmap()
+        logo_pix = self._logo_pixmap()
         if not logo_pix.isNull():
             self.logo_label = QLabel()
             self.logo_label.setPixmap(logo_pix.scaledToHeight(42, Qt.SmoothTransformation))
@@ -264,10 +268,8 @@ class MainWindow(QMainWindow):
         row2.addSpacing(12)
         row2.addWidget(QLabel("时间范围："))
         self.time_combo = QComboBox()
-        self.time_combo.addItem("全部文件", None)
-        self.time_combo.addItem("最近 10 分钟", 10)
-        self.time_combo.addItem("最近 30 分钟", 30)
-        self.time_combo.addItem("最近 60 分钟", 60)
+        for label, minutes in TIME_OPTIONS:
+            self.time_combo.addItem(label, minutes)
         row2.addWidget(self.time_combo)
         row2.addStretch(1)
         self.start_btn = QPushButton("开始扫描")
@@ -730,7 +732,7 @@ class MainWindow(QMainWindow):
                 self._monitor.mark_checked(key, stamp)
         self._hide_loading()
         if results:
-            self._append_results(results)
+            self._append_results(results, incremental=True)
             self.statusBar().showMessage(self._monitor_status())
         else:
             self.summary.setText("监控中，等待新文件…")
@@ -819,7 +821,7 @@ class MainWindow(QMainWindow):
             self._insert_row(r)
         self._update_summary()
 
-    def _append_results(self, results) -> None:
+    def _append_results(self, results, incremental: bool = False) -> None:
         index = {str(r.path): i for i, r in enumerate(self._results)}
         for r in results:
             key = str(r.path)
@@ -831,7 +833,7 @@ class MainWindow(QMainWindow):
                 index[key] = len(self._results)
                 self._results.append(r)
                 self._insert_row(r)
-        self._update_summary()
+        self._update_summary(incremental)
 
     def _insert_row(self, r: FileResult) -> None:
         row = self.table.rowCount()
@@ -857,17 +859,21 @@ class MainWindow(QMainWindow):
         self.table.setItem(row, 3, QTableWidgetItem("；".join(seen_msgs)))
         self.table.setRowHeight(row, 34)
 
-    def _update_summary(self) -> None:
+    def _update_summary(self, incremental: bool = False) -> None:
         total = len(self._results)
         bad = sum(1 for r in self._results if r.status == "bad")
         err = sum(1 for r in self._results if r.status == "error")
         ok = total - bad - err
         if total == 0:
             self.summary.setText("未发现可检查资料")
-            self.preview.setText("未发现可检查资料")
-            self.statusBar().showMessage("扫描完成：未发现可检查资料")
+            if not incremental:
+                self.preview.setText("未发现可检查资料")
+                self.statusBar().showMessage("扫描完成：未发现可检查资料")
             return
         self.summary.setText(f"共扫描 {total} 个文件：合格 {ok} 个，不合格 {bad} 个，读取失败 {err} 个")
+        if incremental:
+            # 监控增量：预览和状态栏由监控流程维护，不覆盖用户正在看的内容。
+            return
         self.statusBar().showMessage("扫描完成")
         if err > 0:
             self.preview.setText(f"有 {err} 个文件读取失败，结果不完整，请检查")

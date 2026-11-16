@@ -14,6 +14,7 @@ from PySide2.QtWidgets import (
     QVBoxLayout,
 )
 
+from ui.options import TIME_OPTIONS
 from ui.style import STYLE
 
 
@@ -57,10 +58,8 @@ class SettingsDialog(QDialog):
         row = QHBoxLayout()
         row.addWidget(QLabel("默认时间范围："))
         self.time_combo = QComboBox()
-        self.time_combo.addItem("全部文件", None)
-        self.time_combo.addItem("最近 10 分钟", 10)
-        self.time_combo.addItem("最近 30 分钟", 30)
-        self.time_combo.addItem("最近 60 分钟", 60)
+        for label, minutes in TIME_OPTIONS:
+            self.time_combo.addItem(label, minutes)
         idx = self.time_combo.findData(self._cfg.get("minutes"))
         self.time_combo.setCurrentIndex(idx if idx >= 0 else 0)
         row.addWidget(self.time_combo)
