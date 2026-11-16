@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+import random
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,17 +12,10 @@ import ezdxf
 from core import checks
 from core.render import render_dxf
 from core.service import check_items
+from helpers import make_dxf, make_dxf_doc
 
 # 真实样例（存在时才跑连接位测试）
 GKO2 = Path(r"C:\Users\Administrator\Desktop\2S43142A0-S\A0\JG\2S43142A0-S-gko2-.dxf")
-
-
-def _make_dxf(td, name, build):
-    doc = ezdxf.new()
-    build(doc.modelspace())
-    p = Path(td) / name
-    doc.saveas(p)
-    return p
 
 
 def _write_excellon(path, holes):
@@ -33,57 +28,54 @@ def _write_excellon(path, holes):
 
 
 class TestChecks(unittest.TestCase):
-    def _make_dxf(self, td, name, build):
-        return _make_dxf(td, name, build)
-
     def test_solid_ok(self):
         with tempfile.TemporaryDirectory() as td:
-            p = self._make_dxf(td, "a.dxf",
-                               lambda msp: msp.add_lwpolyline([(0, 0), (100, 0), (100, 100), (0, 100)], close=True))
+            p = make_dxf(td, "a.dxf",
+                         lambda msp: msp.add_lwpolyline([(0, 0), (100, 0), (100, 100), (0, 100)], close=True))
             self.assertEqual(checks.check_solid(p), [])
 
     def test_solid_bad(self):
         with tempfile.TemporaryDirectory() as td:
-            p = self._make_dxf(td, "b.dxf", lambda msp: msp.add_solid([(0, 0), (1, 0), (0, 1), (1, 1)]))
+            p = make_dxf(td, "b.dxf", lambda msp: msp.add_solid([(0, 0), (1, 0), (0, 1), (1, 1)]))
             issues = checks.check_solid(p)
             self.assertTrue(any(i.rule == "solid" for i in issues))
 
     def test_mirror_ok(self):
         with tempfile.TemporaryDirectory() as td:
-            p = self._make_dxf(td, "m.dxf",
-                               lambda msp: msp.add_lwpolyline([(-100, 0), (-1, 0), (-1, 100)]))
+            p = make_dxf(td, "m.dxf",
+                         lambda msp: msp.add_lwpolyline([(-100, 0), (-1, 0), (-1, 100)]))
             self.assertEqual(checks.check_mirror(p), [])
 
     def test_mirror_bad(self):
         with tempfile.TemporaryDirectory() as td:
-            p = self._make_dxf(td, "m2.dxf",
-                               lambda msp: msp.add_lwpolyline([(1, 0), (100, 0), (100, 100)]))
+            p = make_dxf(td, "m2.dxf",
+                         lambda msp: msp.add_lwpolyline([(1, 0), (100, 0), (100, 100)]))
             issues = checks.check_mirror(p)
             self.assertTrue(any(i.rule == "mirror" for i in issues))
 
     def test_board_ok(self):
         with tempfile.TemporaryDirectory() as td:
-            p = self._make_dxf(td, "w.dxf",
-                               lambda msp: msp.add_lwpolyline([(0, 0), (245, 0), (245, 100)]))
+            p = make_dxf(td, "w.dxf",
+                         lambda msp: msp.add_lwpolyline([(0, 0), (245, 0), (245, 100)]))
             self.assertEqual(checks.check_board_dxf(p), [])
 
     def test_board_bad(self):
         with tempfile.TemporaryDirectory() as td:
-            p = self._make_dxf(td, "w2.dxf",
-                               lambda msp: msp.add_lwpolyline([(0, 0), (29, 0), (29, 18)]))
+            p = make_dxf(td, "w2.dxf",
+                         lambda msp: msp.add_lwpolyline([(0, 0), (29, 0), (29, 18)]))
             issues = checks.check_board_dxf(p)
             self.assertTrue(any(i.rule == "board" for i in issues))
 
     def test_ct_mirror_ok(self):
         with tempfile.TemporaryDirectory() as td:
-            p = self._make_dxf(td, "ct.dxf",
-                               lambda msp: msp.add_lwpolyline([(1, 0), (100, 0), (100, 100), (1, 1)]))
+            p = make_dxf(td, "ct.dxf",
+                         lambda msp: msp.add_lwpolyline([(1, 0), (100, 0), (100, 100), (1, 1)]))
             self.assertEqual(checks.check_ct_mirror(p), [])
 
     def test_ct_mirror_bad(self):
         with tempfile.TemporaryDirectory() as td:
-            p = self._make_dxf(td, "ct2.dxf",
-                               lambda msp: msp.add_lwpolyline([(-100, 0), (-1, 0), (-1, 100), (-100, 1)]))
+            p = make_dxf(td, "ct2.dxf",
+                         lambda msp: msp.add_lwpolyline([(-100, 0), (-1, 0), (-1, 100), (-100, 1)]))
             issues = checks.check_ct_mirror(p)
             self.assertTrue(any(i.rule == "ct_mirror" for i in issues))
             self.assertIn("0 的左侧", issues[0].message)
@@ -96,7 +88,7 @@ class TestChecks(unittest.TestCase):
 class TestDocReuse(unittest.TestCase):
     def test_solid_from_doc_matches_public(self):
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf(td, "s.dxf",
+            p = make_dxf(td, "s.dxf",
                           lambda msp: msp.add_solid([(0, 0), (1, 0), (0, 1), (1, 1)]))
             doc, error = checks.load_dxf(p)
             self.assertIsNone(error)
@@ -113,11 +105,11 @@ class TestDocReuse(unittest.TestCase):
 
     def test_check_items_reads_each_dxf_once(self):
         with tempfile.TemporaryDirectory() as td:
-            p1 = _make_dxf(td, "m-cb-.dxf",
+            p1 = make_dxf(td, "m-cb-.dxf",
                            lambda msp: msp.add_lwpolyline([(-100, 0), (-1, 0), (-1, 100)]))
-            p2 = _make_dxf(td, "m-ct-.dxf",
+            p2 = make_dxf(td, "m-ct-.dxf",
                            lambda msp: msp.add_lwpolyline([(1, 0), (100, 0), (100, 100)]))
-            p3 = _make_dxf(td, "m.dxf",
+            p3 = make_dxf(td, "m.dxf",
                            lambda msp: msp.add_lwpolyline([(0, 0), (245, 0), (245, 100)]))
             calls = []
             real = checks._read_dxf
@@ -134,7 +126,7 @@ class TestDocReuse(unittest.TestCase):
 
     def test_render_dxf_accepts_parsed_doc(self):
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf(td, "r.dxf",
+            p = make_dxf(td, "r.dxf",
                           lambda msp: msp.add_lwpolyline([(0, 0), (10, 0), (10, 10)], close=True))
             doc = ezdxf.readfile(str(p))
             out = Path(td) / "r.png"
@@ -232,7 +224,7 @@ class TestBottomCombined(unittest.TestCase):
         from core.service import check_items
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf(td, "m-ym-2-.dxf",
+            p = make_dxf(td, "m-ym-2-.dxf",
                           lambda msp: msp.add_lwpolyline([(-240, 0), (-10, 0), (-10, 200)]))
             r = check_items([("M", "A0", p, "jg", [])], False, None)[0]
             self.assertEqual(r.status, "ok", [i.message for i in r.issues])
@@ -328,15 +320,6 @@ class TestDrillHoleCompare(unittest.TestCase):
             self.assertIn("Line×2", issues[0].message)
 
 
-def _make_dxf_doc(td, name, build):
-    """build(doc) 里可同时创建块定义和模型空间实体。"""
-    doc = ezdxf.new()
-    build(doc)
-    p = Path(td) / name
-    doc.saveas(p)
-    return p
-
-
 def _doc_bbox(path):
     doc, error = checks.load_dxf(path)
     if error is not None:
@@ -359,7 +342,7 @@ class TestBlockReferenceGeometry(unittest.TestCase):
             msp.add_blockref("SEG", (120, 0))
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "ins-translate.dxf", build)
+            p = make_dxf_doc(td, "ins-translate.dxf", build)
             self.assertEqual(_doc_bbox(p), (0.0, 0.0, 240.0, 0.0))
             self.assertEqual(checks.check_board_dxf(p), [])
 
@@ -370,7 +353,7 @@ class TestBlockReferenceGeometry(unittest.TestCase):
             doc.modelspace().add_blockref("SEG", (0, 0), dxfattribs={"xscale": 2})
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "ins-scale.dxf", build)
+            p = make_dxf_doc(td, "ins-scale.dxf", build)
             self.assertEqual(_doc_bbox(p), (0.0, 0.0, 240.0, 0.0))
             self.assertEqual(checks.check_board_dxf(p), [])
 
@@ -382,7 +365,7 @@ class TestBlockReferenceGeometry(unittest.TestCase):
                 "L", (50, 50), dxfattribs={"rotation": 90, "xscale": 2})
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "ins-rotate.dxf", build)
+            p = make_dxf_doc(td, "ins-rotate.dxf", build)
             xmin, ymin, xmax, ymax = _doc_bbox(p)
             self.assertAlmostEqual(xmin, 40.0, places=6)
             self.assertAlmostEqual(ymin, 50.0, places=6)
@@ -398,7 +381,7 @@ class TestBlockReferenceGeometry(unittest.TestCase):
             msp.add_blockref("SEG", (240, 0), dxfattribs={"xscale": -1})
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "ins-mirror.dxf", build)
+            p = make_dxf_doc(td, "ins-mirror.dxf", build)
             self.assertEqual(_doc_bbox(p), (0.0, 0.0, 240.0, 0.0))
             self.assertEqual(checks.check_board_dxf(p), [])
 
@@ -411,7 +394,7 @@ class TestBlockReferenceGeometry(unittest.TestCase):
             doc.modelspace().add_blockref("OUTER", (100, 0))
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "ins-nested.dxf", build)
+            p = make_dxf_doc(td, "ins-nested.dxf", build)
             self.assertEqual(_doc_bbox(p), (150.0, 0.0, 350.0, 0.0))
 
     def test_unreferenced_block_does_not_affect_board(self):
@@ -421,7 +404,7 @@ class TestBlockReferenceGeometry(unittest.TestCase):
             doc.modelspace().add_lwpolyline([(0, 0), (100, 0)])
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "unused-block.dxf", build)
+            p = make_dxf_doc(td, "unused-block.dxf", build)
             self.assertEqual(_doc_bbox(p), (0.0, 0.0, 100.0, 0.0))
             issues = checks.check_board_dxf(p)
             self.assertEqual([i.rule for i in issues], ["board"])
@@ -434,7 +417,7 @@ class TestBlockReferenceGeometry(unittest.TestCase):
             doc.modelspace().add_lwpolyline([(0, 0), (100, 0)])
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "unused-solid.dxf", build)
+            p = make_dxf_doc(td, "unused-solid.dxf", build)
             self.assertEqual(checks.check_solid(p), [])
 
     def test_inserted_block_solid_is_checked(self):
@@ -444,7 +427,7 @@ class TestBlockReferenceGeometry(unittest.TestCase):
             doc.modelspace().add_blockref("SOLIDBLK", (10, 10))
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "block-solid.dxf", build)
+            p = make_dxf_doc(td, "block-solid.dxf", build)
             issues = checks.check_solid(p)
             self.assertTrue(any(i.rule == "solid" for i in issues))
 
@@ -457,7 +440,7 @@ class TestBlockReferenceGeometry(unittest.TestCase):
             msp.add_blockref("POS", (0, 0))
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "block-mirror.dxf", build)
+            p = make_dxf_doc(td, "block-mirror.dxf", build)
             issues = checks.check_mirror(p)
             self.assertEqual([i.rule for i in issues], ["mirror"])
             self.assertIn("跨越 x=0", issues[0].message)
@@ -473,7 +456,7 @@ class TestBlockReferenceGeometry(unittest.TestCase):
             msp.add_blockref("TEXTMARK", (60, 100))
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "block-text.dxf", build)
+            p = make_dxf_doc(td, "block-text.dxf", build)
             issues = checks.check_ct_text_mirror(p)
             self.assertTrue(any(i.rule == "ct_text_mirror" for i in issues))
 
@@ -488,7 +471,7 @@ class TestRealGeometryExtents(unittest.TestCase):
             msp.add_circle((225, 0), 10)
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "circle-extents.dxf", build)
+            p = make_dxf_doc(td, "circle-extents.dxf", build)
             self.assertEqual(_doc_bbox(p), (0.0, -10.0, 235.0, 10.0))
             self.assertEqual(checks.check_board_dxf(p), [])
 
@@ -499,7 +482,7 @@ class TestRealGeometryExtents(unittest.TestCase):
             msp.add_arc((225, 0), 10, 0, 90)
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "arc-extents.dxf", build)
+            p = make_dxf_doc(td, "arc-extents.dxf", build)
             self.assertEqual(_doc_bbox(p), (0.0, 0.0, 235.0, 10.0))
             self.assertEqual(checks.check_board_dxf(p), [])
 
@@ -510,7 +493,7 @@ class TestRealGeometryExtents(unittest.TestCase):
             msp.add_ellipse((225, 0), major_axis=(10, 0), ratio=0.5)
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "ellipse-extents.dxf", build)
+            p = make_dxf_doc(td, "ellipse-extents.dxf", build)
             self.assertEqual(_doc_bbox(p), (0.0, -5.0, 235.0, 5.0))
             self.assertEqual(checks.check_board_dxf(p), [])
 
@@ -520,7 +503,7 @@ class TestRealGeometryExtents(unittest.TestCase):
                 [(0, 0, 0, 0, 1), (100, 0, 0, 0, 1)], format="xyseb")
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "bulge-extents.dxf", build)
+            p = make_dxf_doc(td, "bulge-extents.dxf", build)
             self.assertEqual(_doc_bbox(p), (0.0, -50.0, 100.0, 0.0))
 
     def test_old_polyline_bulge_uses_arc_boundary(self):
@@ -529,7 +512,7 @@ class TestRealGeometryExtents(unittest.TestCase):
                 [(0, 0, 0, 0, 1), (100, 0, 0, 0, 1)], format="xyseb")
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "polyline-extents.dxf", build)
+            p = make_dxf_doc(td, "polyline-extents.dxf", build)
             self.assertEqual(_doc_bbox(p), (0.0, -50.0, 100.0, 0.0))
 
     def test_insert_entity_points_include_block_extents(self):
@@ -539,7 +522,7 @@ class TestRealGeometryExtents(unittest.TestCase):
             doc.modelspace().add_blockref("SEG", (50, 0), dxfattribs={"xscale": 2})
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "insert-points.dxf", build)
+            p = make_dxf_doc(td, "insert-points.dxf", build)
             doc, error = checks.load_dxf(p)
             self.assertIsNone(error)
             insert = list(doc.modelspace())[0]
@@ -551,7 +534,7 @@ class TestRealGeometryExtents(unittest.TestCase):
             doc.modelspace().add_spline([(0, 0), (50, 100), (100, -100), (150, 0)])
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "spline-extents.dxf", build)
+            p = make_dxf_doc(td, "spline-extents.dxf", build)
             _xmin, _ymin, xmax, ymax = _doc_bbox(p)
             self.assertAlmostEqual(xmax, 150.0, places=6)
             self.assertGreater(ymax, 100.0)  # 曲线越过控制点，取真实边界
@@ -567,7 +550,7 @@ class TestCoverageDiagnostics(unittest.TestCase):
             msp.add_xline((0, 0), (1, 0))
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "coverage-xline.dxf", build)
+            p = make_dxf_doc(td, "coverage-xline.dxf", build)
             issues = checks.check_board_dxf(p)
             self.assertEqual(len(issues), 1)
             self.assertEqual(issues[0].rule, "error")
@@ -580,7 +563,7 @@ class TestCoverageDiagnostics(unittest.TestCase):
             msp.add_blockref("MISSING", (0, 0))
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "coverage-missing.dxf", build)
+            p = make_dxf_doc(td, "coverage-missing.dxf", build)
             issues = checks.check_board_dxf(p)
             self.assertEqual(len(issues), 1)
             self.assertEqual(issues[0].rule, "error")
@@ -591,11 +574,73 @@ class TestCoverageDiagnostics(unittest.TestCase):
             doc.modelspace().add_blockref("MISSING", (0, 0))
 
         with tempfile.TemporaryDirectory() as td:
-            p = _make_dxf_doc(td, "coverage-solid.dxf", build)
+            p = make_dxf_doc(td, "coverage-solid.dxf", build)
             issues = checks.check_solid(p)
             self.assertEqual(len(issues), 1)
             self.assertEqual(issues[0].rule, "error")
             self.assertIn("覆盖不足", issues[0].message)
+
+
+class TestConnectorGapIndex(unittest.TestCase):
+    """P2-36：断口网格索引与逐对比较结果一致，分量判定保持原语义。"""
+
+    @staticmethod
+    def _brute_force_gaps(ents):
+        eps = []
+        for idx, (p1, p2) in enumerate(ents):
+            eps.append((p1[0], p1[1], idx))
+            eps.append((p2[0], p2[1], idx))
+        gaps = []
+        n = len(eps)
+        for i in range(n):
+            x1, y1, a = eps[i]
+            for j in range(i + 1, n):
+                x2, y2, b = eps[j]
+                if a == b:
+                    continue
+                d = math.hypot(x2 - x1, y2 - y1)
+                if checks.GAP_MIN <= d <= checks.GAP_MAX:
+                    gaps.append(((x1 + x2) / 2, (y1 + y2) / 2, a, b))
+        return gaps
+
+    def test_grid_gaps_match_bruteforce(self):
+        rng = random.Random(20261116)
+        ents = []
+        for _ in range(60):
+            x = rng.uniform(0.0, 10.0)
+            y = rng.uniform(0.0, 10.0)
+            ents.append(((x, y), (x + rng.uniform(0.01, 0.5), y + rng.uniform(-0.2, 0.2))))
+        for i in range(0, 30, 2):
+            a, b = ents[i]
+            ents[i + 1] = ((a[0] + 0.35, a[1]), (b[0] + 0.35, b[1] + 1.0))
+
+        self.assertEqual(checks._find_gaps(ents), self._brute_force_gaps(ents))
+
+    @staticmethod
+    def _gko2(td, chains):
+        def build(doc):
+            doc.layers.new("GKO2")
+            msp = doc.modelspace()
+            for y, gap_count in chains:
+                x = 0.0
+                for _ in range(gap_count + 1):
+                    msp.add_line((x, y), (x + 5.0, y), dxfattribs={"layer": "GKO2"})
+                    x += 5.35
+
+        return make_dxf_doc(td, "M-gko2-.dxf", build)
+
+    def test_only_small_units_reports_shortage(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._gko2(td, [(0.0, 2)])
+            issues = checks.check_connector(path)
+
+            self.assertEqual([i.rule for i in issues], ["connector"])
+            self.assertIn("1 个单元", issues[0].message)
+
+    def test_small_unit_next_to_big_unit_keeps_original_verdict(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._gko2(td, [(0.0, 4), (50.0, 2)])
+            self.assertEqual(checks.check_connector(path), [])
 
 
 if __name__ == "__main__":

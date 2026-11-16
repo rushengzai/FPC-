@@ -11,6 +11,7 @@ Excellon 与 tests/test_checks.py 的 _write_excellon 同口径）。
 
 from __future__ import annotations
 
+import os
 import re
 import tempfile
 import unittest
@@ -21,7 +22,9 @@ from unittest import mock
 import ezdxf
 
 from core import checks
-from core.service import check_items
+from core.scanner import ModelFiles
+from core.service import check_items, scan_and_check
+from helpers import make_dxf
 
 
 GERBER_TEMPLATE = (
@@ -51,14 +54,6 @@ def _write_excellon(path: Path, holes) -> Path:
     lines.append("M30")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="ascii")
-    return path
-
-
-def _make_dxf(td, name: str, build):
-    doc = ezdxf.new()
-    build(doc.modelspace())
-    path = Path(td) / name
-    doc.saveas(path)
     return path
 
 
@@ -149,7 +144,7 @@ class TestCheckFailurePaths(unittest.TestCase):
 
     def test_connector_without_gko_layer_requires_confirmation(self):
         with tempfile.TemporaryDirectory() as td:
-            path = _make_dxf(td, "no-gko.dxf",
+            path = make_dxf(td, "no-gko.dxf",
                              lambda msp: msp.add_lwpolyline([(0, 0), (100, 0), (100, 100)]))
 
             issues = checks.check_connector(path)
@@ -197,10 +192,33 @@ class TestCheckItemsFailurePaths(unittest.TestCase):
             self.assertEqual((result.model, result.version, result.kind), ("M9", "A0", "jg"))
             self.assertEqual(result.path, path)
             self.assertEqual(result.status, "error")
-            self.assertFalse(result.ok)
             self.assertTrue(result.issues)
             self.assertTrue(all(issue.rule == "error" for issue in result.issues))
             self.assertTrue(result.issues[0].message.startswith("无法解析 DXF："))
+
+    def test_dxf_parse_failure_reads_once_and_skips_preview(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "broken.dxf"
+            path.write_text("this is not a dxf file\n", encoding="ascii")
+            preview_dir = Path(td) / "previews"
+            calls = []
+            real_read = checks._read_dxf
+
+            def counting_read(p):
+                calls.append(p)
+                return real_read(p)
+
+            with mock.patch.object(checks, "_read_dxf", counting_read):
+                results = check_items([("M9", "A0", path, "jg", [])], False, preview_dir)
+
+            self.assertEqual(len(results), 1)
+            result = results[0]
+            self.assertEqual(result.status, "error")
+            self.assertEqual(len(result.issues), 1)
+            self.assertTrue(result.issues[0].message.startswith("无法解析 DXF："))
+            self.assertEqual(len(calls), 1)
+            self.assertIsNone(result.preview)
+            self.assertFalse(preview_dir.exists())
 
     def test_corrupt_files_do_not_interrupt_batch(self):
         with tempfile.TemporaryDirectory() as td:
@@ -214,7 +232,7 @@ class TestCheckItemsFailurePaths(unittest.TestCase):
             bad_drl = ver / "DRL" / "bad.drl"
             bad_drl.parent.mkdir(parents=True, exist_ok=True)
             bad_drl.write_text("not excellon\n", encoding="ascii")
-            good_jg = _make_dxf(
+            good_jg = make_dxf(
                 td, "good.dxf", lambda msp: msp.add_lwpolyline([(0, 0), (245, 0), (245, 100)]))
             good_drl = _write_excellon(ver / "DRL" / "good.drl", [(2.0, 10.0), (246.0, 20.0)])
             paths = [bad_jg, bad_gbr, bad_drl, good_jg, good_drl]
@@ -237,7 +255,7 @@ class TestCheckItemsFailurePaths(unittest.TestCase):
 
     def test_preview_render_failure_keeps_conclusion(self):
         with tempfile.TemporaryDirectory() as td:
-            path = _make_dxf(td, "single.dxf",
+            path = make_dxf(td, "single.dxf",
                              lambda msp: msp.add_lwpolyline([(0, 0), (100, 0)]))
             preview_dir = Path(td) / "previews"
 
@@ -253,11 +271,11 @@ class TestCheckItemsFailurePaths(unittest.TestCase):
 
     def test_preview_render_failure_does_not_interrupt_batch(self):
         with tempfile.TemporaryDirectory() as td:
-            bad_one = _make_dxf(td, "bad1.dxf",
+            bad_one = make_dxf(td, "bad1.dxf",
                                 lambda msp: msp.add_lwpolyline([(0, 0), (100, 0)]))
-            bad_two = _make_dxf(td, "bad2.dxf",
+            bad_two = make_dxf(td, "bad2.dxf",
                                 lambda msp: msp.add_lwpolyline([(0, 0), (90, 0)]))
-            good = _make_dxf(td, "good.dxf",
+            good = make_dxf(td, "good.dxf",
                              lambda msp: msp.add_lwpolyline([(0, 0), (245, 0), (245, 100)]))
             preview_dir = Path(td) / "previews"
             items = [("M", "A0", bad_one, "jg", []),
@@ -274,7 +292,7 @@ class TestCheckItemsFailurePaths(unittest.TestCase):
 
     def test_preview_generated_for_bad_dxf(self):
         with tempfile.TemporaryDirectory() as td:
-            path = _make_dxf(td, "single.dxf",
+            path = make_dxf(td, "single.dxf",
                              lambda msp: msp.add_lwpolyline([(0, 0), (100, 0)]))
             preview_dir = Path(td) / "previews"
 
@@ -287,13 +305,65 @@ class TestCheckItemsFailurePaths(unittest.TestCase):
 
     def test_ok_dxf_has_no_preview(self):
         with tempfile.TemporaryDirectory() as td:
-            path = _make_dxf(td, "wide.dxf",
+            path = make_dxf(td, "wide.dxf",
                              lambda msp: msp.add_lwpolyline([(0, 0), (245, 0), (245, 100)]))
 
             result = check_items([("M", "A0", path, "jg", [])], False, Path(td) / "previews")[0]
 
             self.assertEqual(result.status, "ok")
             self.assertIsNone(result.preview)
+
+
+class TestMinutesOption(unittest.TestCase):
+    """P2-35：minutes 只允许 None 或正数；cutoff 每次扫描只算一次；stat 失败进入诊断。"""
+
+    def test_invalid_minutes_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            for bad in (0, -1, -0.5, "10", float("nan")):
+                with self.assertRaises(ValueError):
+                    scan_and_check(td, minutes=bad)
+
+    def test_cutoff_computed_once_per_scan(self):
+        with tempfile.TemporaryDirectory() as td:
+            jg = Path(td) / "M1" / "A0" / "JG"
+            jg.mkdir(parents=True)
+            (jg / "a.dxf").write_text("x", encoding="ascii")
+            (jg / "b.dxf").write_text("x", encoding="ascii")
+
+            with mock.patch("core.service.time.time", return_value=1000.0) as now:
+                results = scan_and_check(td, minutes=10)
+
+            self.assertEqual(len(results), 2)
+            self.assertEqual(now.call_count, 1)
+
+    def test_positive_minutes_filters_old_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            jg = Path(td) / "M1" / "A0" / "JG"
+            jg.mkdir(parents=True)
+            old = jg / "old.dxf"
+            old.write_text("x", encoding="ascii")
+            os.utime(old, (1, 1))
+            new = jg / "new.dxf"
+            new.write_text("x", encoding="ascii")
+
+            with mock.patch("core.service.time.time", return_value=1_000_000_000.0):
+                results = scan_and_check(td, minutes=10)
+
+            self.assertEqual([r.path for r in results], [new])
+
+    def test_stat_failure_becomes_error_result(self):
+        with tempfile.TemporaryDirectory() as td:
+            missing = Path(td) / "M1" / "A0" / "JG" / "gone.dxf"
+            model = ModelFiles(model="M1", version="A0", root=Path(td), jg=[missing])
+            with mock.patch("core.service.collect_models", return_value=[model]):
+                results = scan_and_check(td, minutes=10)
+
+            self.assertEqual(len(results), 1)
+            result = results[0]
+            self.assertEqual((result.model, result.version, result.kind), ("M1", "A0", "jg"))
+            self.assertEqual(result.path, missing)
+            self.assertEqual(result.status, "error")
+            self.assertTrue(result.issues[0].message.startswith("无法读取文件状态："))
 
 
 if __name__ == "__main__":

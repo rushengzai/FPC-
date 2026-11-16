@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from core.scanner import collect_models, latest_version_label
+from core.scanner import _latest_version, collect_models
 
 try:
     from ui import monitor
@@ -125,7 +125,7 @@ class TestCollectModels(unittest.TestCase):
             self.assertEqual(mf.gerber, [gbr])
             self.assertEqual(mf.drl, [drl])
 
-    def test_latest_version_label(self):
+    def test_latest_version_ignores_non_version_dirs(self):
         with tempfile.TemporaryDirectory() as td:
             model = Path(td) / "M1"
             for version in ("A0", "B0", "C0"):
@@ -133,8 +133,8 @@ class TestCollectModels(unittest.TestCase):
             empty = Path(td) / "empty"
             empty.mkdir()
 
-            self.assertEqual(latest_version_label(model), "C0")
-            self.assertEqual(latest_version_label(empty), "")
+            self.assertEqual(_latest_version(model), model / "C0")
+            self.assertIsNone(_latest_version(empty))
 
     def test_missing_root_returns_empty(self):
         with tempfile.TemporaryDirectory() as td:

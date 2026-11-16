@@ -88,8 +88,3 @@ def collect_models(root: Path) -> list[ModelFiles]:
         if mf.jg or mf.gerber or mf.drl:
             result.append(mf)
     return result
-
-
-def latest_version_label(model_dir: Path) -> str:
-    v = _latest_version(model_dir)
-    return v.name if v else ""

@@ -20,7 +20,3 @@ class FileResult:
     status: str = "ok"        # ok / bad / error
     issues: list[Issue] = field(default_factory=list)
     preview: Path | None = None
-
-    @property
-    def ok(self) -> bool:
-        return self.status == "ok"

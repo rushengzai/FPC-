@@ -17,8 +17,9 @@ GAP_MAX = config.CONNECTOR_GAP_MAX
 
 # ------------------------------------------------------------------ 工具
 _MAX_BLOCK_DEPTH = 64
-_GEOMETRY_TYPES = (set(config.SHAPE_TYPES) | set(FILL_TYPES)
-                   | {"POINT", "REGION", "3DSOLID", "BODY", "MESH", "SURFACE",
+_GEOMETRY_TYPES = (FILL_TYPES
+                   | {"LWPOLYLINE", "POLYLINE", "LINE", "CIRCLE", "ARC", "SPLINE", "ELLIPSE",
+                      "POINT", "REGION", "3DSOLID", "BODY", "MESH", "SURFACE",
                       "XLINE", "RAY"})
 
 
@@ -27,8 +28,14 @@ def _note_unsupported(counter, kind):
         counter[kind] = counter.get(kind, 0) + 1
 
 
+def _parse_error(exc, prefix: str = "无法解析 DXF") -> list[Issue]:
+    """统一的“文件无法解析”错误（DXF/GKO/Gerber/钻孔文件共用，前缀保持原文案）。"""
+    return [Issue("error", f"{prefix}：{exc}")]
+
+
 def _unsupported_detail(unsupported):
-    return "，".join(f"{kind}×{count}" for kind, count in sorted(unsupported.items()))
+    # Counter/dict 与 (kind, count) 元组列表都能格式化
+    return "，".join(f"{kind}×{count}" for kind, count in sorted(dict(unsupported).items()))
 
 
 def _iter_entities(doc, unsupported=None):
@@ -262,7 +269,7 @@ def load_dxf(path: Path):
 # ------------------------------------------------------------------ 1 实心
 def _solid_from_doc(doc, dxf_error=None) -> list[Issue]:
     if doc is None:
-        return [Issue("error", f"无法解析 DXF：{dxf_error}")]
+        return _parse_error(dxf_error)
     found = Counter()
     points = []
     unsupported = Counter()
@@ -293,7 +300,7 @@ def check_solid(path: Path) -> list[Issue]:
 # ------------------------------------------------------------------ 2 底层镜像
 def _mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
     if doc is None:
-        return [Issue("error", f"无法解析 DXF：{dxf_error}")]
+        return _parse_error(dxf_error)
     xs = []
     ys = []
     for x, y in _visible_points(doc):
@@ -301,7 +308,7 @@ def _mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
         ys.append(y)
     if not xs:
         return [Issue("error", "文件里没有可识别的图形")]
-    center = (sum(xs) / len(xs), sum(ys) / len(ys)) if ys else (0.0, 0.0)
+    center = (sum(xs) / len(xs), sum(ys) / len(ys))
     if max(xs) <= config.MIRROR_TOL:
         return []
     if min(xs) >= -config.MIRROR_TOL:
@@ -317,7 +324,7 @@ def check_mirror(path: Path) -> list[Issue]:
 # ------------------------------------------------------------------ 2b CT 位置镜像
 def _ct_mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
     if doc is None:
-        return [Issue("error", f"无法解析 DXF：{dxf_error}")]
+        return _parse_error(dxf_error)
     points = _visible_points(doc)
     if not points:
         return [Issue("error", "文件里没有可识别的图形")]
@@ -335,25 +342,38 @@ def check_ct_mirror(path: Path) -> list[Issue]:
     return _ct_mirror_from_doc(doc, exc)
 
 
-# ------------------------------------------------------------------ 2c CT 文字镜像
-def _ct_text_mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
-    """顶层文字标记（0.2mm 小圆拼接的料号字）正常位于图形右侧；跑到左侧说明整图被镜像。"""
+# ------------------------------------------------------------------ 2c 文字镜像
+TEXT_MARKER_R_MIN = 0.15  # mm，料号文字由 0.2mm 小圆拼接
+TEXT_MARKER_R_MAX = 0.22
+
+
+def _text_marker_xs(doc):
+    """文字标记小圆的 x 坐标与全部圆心的 x 坐标；doc 为空时返回两个空列表。
+
+    只遍历一次实体，CT/底层两条文字口径共用，避免重复扫描和重复半径判断。
+    """
     if doc is None:
-        return []
+        return [], []
     text_xs = []
     all_xs = []
     for e in _iter_entities(doc):
         if e.dxftype() != "CIRCLE":
             continue
         try:
-            r = e.dxf.radius
-            c = e.dxf.center
+            radius = e.dxf.radius
+            center = e.dxf.center
         except Exception:
             continue
-        all_xs.append(c.x)
-        if 0.15 <= r <= 0.22:
-            text_xs.append(c.x)
-    if not text_xs or not all_xs:
+        all_xs.append(center.x)
+        if TEXT_MARKER_R_MIN <= radius <= TEXT_MARKER_R_MAX:
+            text_xs.append(center.x)
+    return text_xs, all_xs
+
+
+def _ct_text_mirror_from_doc(doc) -> list[Issue]:
+    """顶层文字标记（0.2mm 小圆拼接的料号字）正常位于图形右侧；跑到左侧说明整图被镜像。"""
+    text_xs, all_xs = _text_marker_xs(doc)
+    if not text_xs:
         return []
     bbox_center = (min(all_xs) + max(all_xs)) / 2
     text_center = sum(text_xs) / len(text_xs)
@@ -367,29 +387,15 @@ def _ct_text_mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
 def check_ct_text_mirror(path: Path) -> list[Issue]:
     doc, exc = load_dxf(path)
     if exc:
-        return [Issue("error", f"无法解析 DXF：{exc}")]
-    return _ct_text_mirror_from_doc(doc, exc)
+        return _parse_error(exc)
+    return _ct_text_mirror_from_doc(doc)
 
 
 # ------------------------------------------------------------------ 2d 底层文字镜像
-def _bottom_text_mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
+def _bottom_text_mirror_from_doc(doc) -> list[Issue]:
     """底层文字标记（0.2mm 小圆拼接的料号字）正常位于图形左侧；跑到右侧说明整图没镜像。"""
-    if doc is None:
-        return []
-    text_xs = []
-    all_xs = []
-    for e in _iter_entities(doc):
-        if e.dxftype() != "CIRCLE":
-            continue
-        try:
-            r = e.dxf.radius
-            c = e.dxf.center
-        except Exception:
-            continue
-        all_xs.append(c.x)
-        if 0.15 <= r <= 0.22:
-            text_xs.append(c.x)
-    if not text_xs or not all_xs:
+    text_xs, all_xs = _text_marker_xs(doc)
+    if not text_xs:
         return []
     bbox_center = (min(all_xs) + max(all_xs)) / 2
     text_center = sum(text_xs) / len(text_xs)
@@ -400,17 +406,10 @@ def _bottom_text_mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
     return []
 
 
-def check_bottom_text_mirror(path: Path) -> list[Issue]:
-    doc, exc = load_dxf(path)
-    if exc:
-        return [Issue("error", f"无法解析 DXF：{exc}")]
-    return _bottom_text_mirror_from_doc(doc, exc)
-
-
 # ------------------------------------------------------------------ 3 整板（DXF）
 def _board_from_doc(doc, dxf_error=None) -> list[Issue]:
     if doc is None:
-        return [Issue("error", f"无法解析 DXF：{dxf_error}")]
+        return _parse_error(dxf_error)
     unsupported = Counter()
     points = _visible_points(doc, unsupported)
     if unsupported:
@@ -439,7 +438,7 @@ def check_board_gerber(path: Path) -> list[Issue]:
         g = gerbonara.GerberFile.open(str(path))
         (xmin, _ymin), (xmax, _ymax) = g.bounding_box(unit=MM)
     except Exception as exc:
-        return [Issue("error", f"无法解析 Gerber：{exc}")]
+        return _parse_error(exc, "无法解析 Gerber")
     width = xmax - xmin
     if width >= config.BOARD_MIN_WIDTH:
         return []
@@ -486,17 +485,6 @@ def _drill_scan_cached(path_str: str, _mtime_ns: int, _size: int):
 def _drill_scan(path: Path):
     st = path.stat()
     return _drill_scan_cached(str(path), st.st_mtime_ns, st.st_size)
-
-
-@lru_cache(maxsize=64)
-def _drill_bbox_cached(path_str: str, _mtime_ns: int, _size: int):
-    """兼容旧接口：缓存键仍是路径 + mtime + size。"""
-    return _drill_scan_cached(path_str, _mtime_ns, _size)[1]
-
-
-def _drill_bbox(path: Path):
-    st = path.stat()
-    return _drill_bbox_cached(str(path), st.st_mtime_ns, st.st_size)
 
 
 def _is_ratio_file(name: str) -> bool:
@@ -556,10 +544,9 @@ def _find_drill_base(path: Path, all_drill: list[Path]) -> Path | None:
 
 
 def _unsupported_message(label: str, unsupported) -> str:
-    detail = "，".join(f"{kind}×{count}" for kind, count in unsupported)
     total = sum(count for _kind, count in unsupported)
     return (f"无法判定：{label}含 {total} 个无法提取孔位坐标的对象"
-            f"（{detail}），逐孔比对无法覆盖，需人工确认")
+            f"（{_unsupported_detail(unsupported)}），逐孔比对无法覆盖，需人工确认")
 
 
 def _match_drill_holes(base_holes, ratio_holes, fx: float, fy: float):
@@ -624,7 +611,7 @@ def check_drill(path: Path, all_drill: list[Path]) -> list[Issue]:
     try:
         holes, bbox, unsupported = _drill_scan(path)
     except Exception as exc:
-        return [Issue("error", f"无法解析钻孔文件：{exc}")]
+        return _parse_error(exc, "无法解析钻孔文件")
 
     m = RATIO_RE.search(name)
     if not m:
@@ -686,43 +673,61 @@ def check_drill(path: Path, all_drill: list[Path]) -> list[Issue]:
 
 
 # ------------------------------------------------------------------ 6 连接位
-def _entities(doc, layer: str):
-    """同一图层内的轮廓实体（每个多段线/线段取首尾端点，实体级断口分析）。"""
-    ents = []
+GAP_CELL = 0.5  # mm，端点网格边长；大于 GAP_MAX，相邻 3×3 桶即可覆盖全部可能配对
+
+
+def _endpoints_by_layer(doc):
+    """一次遍历模型空间，按图层收集轮廓实体端点：{layer: [((x1,y1),(x2,y2)), ...]}。"""
+    by_layer = {}
     for e in doc.modelspace():
-        if e.dxf.layer != layer:
-            continue
         t = e.dxftype()
+        if t not in ("LINE", "LWPOLYLINE"):
+            continue
         try:
             if t == "LINE":
-                ents.append(((e.dxf.start.x, e.dxf.start.y), (e.dxf.end.x, e.dxf.end.y)))
-            elif t == "LWPOLYLINE":
+                seg = ((e.dxf.start.x, e.dxf.start.y), (e.dxf.end.x, e.dxf.end.y))
+            else:
                 pts = [(p[0], p[1]) for p in e.get_points()]
-                if len(pts) >= 2:
-                    ents.append((pts[0], pts[-1]))
+                if len(pts) < 2:
+                    continue
+                seg = (pts[0], pts[-1])
         except Exception:
-            pass
-    return ents
+            continue
+        by_layer.setdefault(e.dxf.layer, []).append(seg)
+    return by_layer
 
 
 def _find_gaps(ents):
-    """返回同一图层内的实体间断口：[(gx, gy, ent_a_index, ent_b_index)]。"""
+    """返回同一图层内的实体间断口：[(gx, gy, ent_a_index, ent_b_index)]。
+
+    端点按 GAP_CELL 网格分桶，只比较同桶和相邻 8 个桶；GAP_MAX < GAP_CELL，
+    距离在 [GAP_MIN, GAP_MAX] 内的两个端点必然落在 3×3 范围内，不会漏配。
+    结果按端点序号排序，与逐对比较的旧实现顺序一致。
+    """
     eps = []
     for idx, (p1, p2) in enumerate(ents):
         eps.append((p1[0], p1[1], idx))
         eps.append((p2[0], p2[1], idx))
-    gaps = []
-    n = len(eps)
-    for i in range(n):
-        x1, y1, a = eps[i]
-        for j in range(i + 1, n):
-            x2, y2, b = eps[j]
-            if a == b:
-                continue
-            d = math.hypot(x2 - x1, y2 - y1)
-            if GAP_MIN <= d <= GAP_MAX:
-                gaps.append(((x1 + x2) / 2, (y1 + y2) / 2, a, b))
-    return gaps
+    grid = defaultdict(list)
+    for pos, (x, y, _idx) in enumerate(eps):
+        grid[(math.floor(x / GAP_CELL), math.floor(y / GAP_CELL))].append(pos)
+    found = []
+    for i, (x1, y1, a) in enumerate(eps):
+        gx = math.floor(x1 / GAP_CELL)
+        gy = math.floor(y1 / GAP_CELL)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for j in grid.get((gx + dx, gy + dy), ()):
+                    if j <= i:
+                        continue
+                    x2, y2, b = eps[j]
+                    if a == b:
+                        continue
+                    d = math.hypot(x2 - x1, y2 - y1)
+                    if GAP_MIN <= d <= GAP_MAX:
+                        found.append((i, j, (x1 + x2) / 2, (y1 + y2) / 2, a, b))
+    found.sort()
+    return [(gx, gy, a, b) for _i, _j, gx, gy, a, b in found]
 
 
 def _pick_connector_layer(doc, gko_path: Path) -> tuple[str | None, str]:
@@ -742,11 +747,11 @@ def _pick_connector_layer(doc, gko_path: Path) -> tuple[str | None, str]:
 
 def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> list[Issue]:
     if doc is None:
-        return [Issue("error", f"无法解析 GKO：{dxf_error}")]
+        return _parse_error(dxf_error, "无法解析 GKO")
     target, detail = _pick_connector_layer(doc, gko_path or Path(""))
     if target is None:
         return [Issue("connector", detail)]
-    ents = _entities(doc, target)
+    ents = _endpoints_by_layer(doc).get(target, [])
     if not ents:
         return [Issue("connector", f"连接位图层 {target} 没有轮廓实体，无法判定")]
     gaps = _find_gaps(ents)
@@ -768,28 +773,14 @@ def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> list[Issue]:
     for _gx, _gy, a, b in gaps:
         union(a, b)
     comp_gaps = Counter()
-    comp_center = {}
-    for gx, gy, a, b in gaps:
-        r = find(a)
-        comp_gaps[r] += 1
-        comp_center.setdefault(r, []).append((gx, gy))
-    counts = sorted(comp_gaps.values())
-    if counts and min(counts) < config.CONNECTOR_MIN_PER_UNIT:
-        small = [r for r, c in comp_gaps.items() if c < config.CONNECTOR_MIN_PER_UNIT]
-        big = [r for r, c in comp_gaps.items() if c >= config.CONNECTOR_MIN_PER_UNIT]
-        bad_units = 0
-        for r in small:
-            if not comp_center.get(r) or not big:
-                bad_units += 1
-                continue
-            cx = sum(p[0] for p in comp_center[r]) / len(comp_center[r])
-            cy = sum(p[1] for p in comp_center[r]) / len(comp_center[r])
-            best = min(big, key=lambda b: (sum(p[0] for p in comp_center[b]) / len(comp_center[b]) - cx) ** 2
-                       + (sum(p[1] for p in comp_center[b]) / len(comp_center[b]) - cy) ** 2)
-            if comp_gaps[r] + comp_gaps[best] < config.CONNECTOR_MIN_PER_UNIT:
-                bad_units += 1
-        if bad_units:
-            return [Issue("connector", f"有 {bad_units} 个单元连接位不足 {config.CONNECTOR_MIN_PER_UNIT} 个")]
+    for _gx, _gy, a, b in gaps:
+        comp_gaps[find(a)] += 1
+    if min(comp_gaps.values()) < config.CONNECTOR_MIN_PER_UNIT:
+        # “小分量向相邻大分量借断口”的回退不可达：大分量本身已 ≥ MIN，
+        # 两者相加不可能 < MIN；保持原判定，只有全部分量都偏小才报错。
+        if all(count < config.CONNECTOR_MIN_PER_UNIT for count in comp_gaps.values()):
+            return [Issue("connector",
+                          f"有 {len(comp_gaps)} 个单元连接位不足 {config.CONNECTOR_MIN_PER_UNIT} 个")]
     return []
 
 

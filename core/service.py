@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import re
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -28,10 +28,8 @@ def _is_connector_target(path: Path) -> bool:
     if "gko2" in stem:
         return True
     if "gko1" in stem:
-        try:
-            return not any("gko2" in p.stem.lower() for p in path.parent.glob("*.dxf"))
-        except OSError:
-            return True
+        # Path.glob 内部已吞掉 OSError（目录不可读/不存在时返回空），无需回退分支
+        return not any("gko2" in p.stem.lower() for p in path.parent.glob("*.dxf"))
     return True
 
 
@@ -105,6 +103,39 @@ def _cached_doc(cache: dict, path: Path):
     return hit
 
 
+def _validate_minutes(minutes):
+    """minutes 只接受 None（全部）或正数；0、负数和其它类型明确报错，不再当成“全部”。"""
+    if minutes is None:
+        return None
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not (minutes > 0):
+        raise ValueError("minutes 必须是 None 或正数，收到：{!r}".format(minutes))
+    return minutes
+
+
+def _filter_recent(files, cutoff, model: str, version: str, kind: str):
+    """按 cutoff 过滤文件；stat 失败的文件生成 error 结果（诊断），不再静默丢弃。"""
+    if cutoff is None:
+        return list(files), []
+    kept = []
+    failed = []
+    for path in files:
+        try:
+            mtime = path.stat().st_mtime
+        except OSError as exc:
+            failed.append(FileResult(
+                model=model,
+                version=version,
+                path=path,
+                kind=kind,
+                status="error",
+                issues=[Issue("error", f"无法读取文件状态：{exc}")],
+            ))
+            continue
+        if mtime >= cutoff:
+            kept.append(path)
+    return kept, failed
+
+
 def check_items(items, connector_mode: bool = False, preview_dir: Path | None = None) -> list[FileResult]:
     """items: [(model, version, path, kind, all_drl)]"""
     items = list(items)
@@ -116,56 +147,48 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
         res = FileResult(model=model, version=version, path=path, kind=kind)
         if kind == "jg":
             doc, dxf_error = _cached_doc(docs, path)
-            issues = checks._solid_from_doc(doc, dxf_error) + checks._board_from_doc(doc, dxf_error)
-            if _is_bottom(path.name):
-                pos_issues = checks._mirror_from_doc(doc, dxf_error)
-                text_issues = checks._bottom_text_mirror_from_doc(doc, dxf_error)
-                issues += _combine_bottom_issues(pos_issues, text_issues)
-            if _is_ct(path.stem):
-                pos_issues = checks._ct_mirror_from_doc(doc, dxf_error)
-                text_issues = checks._ct_text_mirror_from_doc(doc, dxf_error)
-                issues += _combine_ct_issues(pos_issues, text_issues)
-            if connector_mode and _is_connector_target(path):
-                issues += checks._connector_from_doc(doc, dxf_error, path)
-        elif kind == "gerber":
-            issues = checks.check_board_gerber(path)
-        else:
-            issues = checks.check_drill(path, all_drl or [path])
-        res.issues = issues
-        res.status = _status(issues)
-        if kind == "jg":
-            res.preview = _render_preview(model, path, issues, preview_dir, doc)
+            if dxf_error is not None:
+                # 解析失败只报一次：跳过全部规则和预览，避免重复 error 和二次解析
+                res.issues = checks._parse_error(dxf_error)
+                res.status = "error"
+            else:
+                issues = checks._solid_from_doc(doc) + checks._board_from_doc(doc)
+                if _is_bottom(path.name):
+                    issues += _combine_bottom_issues(
+                        checks._mirror_from_doc(doc),
+                        checks._bottom_text_mirror_from_doc(doc))
+                if _is_ct(path.stem):
+                    issues += _combine_ct_issues(
+                        checks._ct_mirror_from_doc(doc),
+                        checks._ct_text_mirror_from_doc(doc))
+                if connector_mode and _is_connector_target(path):
+                    issues += checks._connector_from_doc(doc, None, path)
+                res.issues = issues
+                res.status = _status(issues)
+                res.preview = _render_preview(model, path, issues, preview_dir, doc)
             pending[path] -= 1
             if pending[path] <= 0:
                 docs.pop(path, None)
+        elif kind == "gerber":
+            res.issues = checks.check_board_gerber(path)
+            res.status = _status(res.issues)
+        else:
+            res.issues = checks.check_drill(path, all_drl or [path])
+            res.status = _status(res.issues)
         results.append(res)
     return results
 
 
 def scan_and_check(root: str, connector_mode: bool = False, preview_dir: Path | None = None,
                    minutes=None) -> list[FileResult]:
-    import time
-
-    def _filter(files):
-        if not minutes:
-            return files
-        cutoff = time.time() - minutes * 60
-        out = []
-        for f in files:
-            try:
-                if f.stat().st_mtime >= cutoff:
-                    out.append(f)
-            except OSError:
-                pass
-        return out
-
+    minutes = _validate_minutes(minutes)
+    cutoff = None if minutes is None else time.time() - minutes * 60
     models = collect_models(Path(root))
     items = []
+    diagnostics = []
     for mf in models:
-        for p in _filter(mf.jg):
-            items.append((mf.model, mf.version, p, "jg", mf.drl))
-        for p in _filter(mf.gerber):
-            items.append((mf.model, mf.version, p, "gerber", mf.drl))
-        for p in _filter(mf.drl):
-            items.append((mf.model, mf.version, p, "drl", mf.drl))
-    return check_items(items, connector_mode, preview_dir)
+        for kind, files in (("jg", mf.jg), ("gerber", mf.gerber), ("drl", mf.drl)):
+            recent, failed = _filter_recent(files, cutoff, mf.model, mf.version, kind)
+            diagnostics.extend(failed)
+            items.extend((mf.model, mf.version, path, kind, mf.drl) for path in recent)
+    return diagnostics + check_items(items, connector_mode, preview_dir)
