@@ -34,6 +34,7 @@ from core.models import FileResult
 from core.service import check_items, scan_and_check
 from ui.monitor import FileStamp, MonitorScanWorker, MonitorState, prime_state
 from ui.settings_dialog import SettingsDialog
+from ui.single_instance import SingleInstanceGuard
 from ui.style import STYLE, card_shadow
 
 STATUS_TEXT = {"ok": "合格", "bad": "不合格", "error": "读取失败"}
@@ -43,6 +44,9 @@ AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTOSTART_NAME = "FPCInspect"
 
 MONITOR_TASK_KINDS = ("monitor-prime", "monitor-tick", "incremental")
+
+# 一次通知里最多列出的不合格文件数；其余只报数量。
+NOTIFY_LIST_LIMIT = 5
 
 
 def _log_exception(exc: BaseException) -> None:
@@ -63,10 +67,11 @@ def set_autostart(enabled: bool) -> bool:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE) as key:
             if enabled:
+                # 登录自启只进托盘，不把主窗口弹到桌面上。
                 if getattr(sys, "frozen", False):
-                    cmd = f'"{sys.executable}"'
+                    cmd = f'"{sys.executable}" --background'
                 else:
-                    cmd = f'"{sys.executable}" "{Path(sys.argv[0]).resolve()}"'
+                    cmd = f'"{sys.executable}" "{Path(sys.argv[0]).resolve()}" --background'
                 winreg.SetValueEx(key, AUTOSTART_NAME, 0, winreg.REG_SZ, cmd)
             else:
                 try:
@@ -140,6 +145,10 @@ class Worker(QObject):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
+        # 单实例：抢不到本地监听说明已有程序在运行，通知它唤醒主窗口后本进程退出。
+        self._instance_guard = SingleInstanceGuard()
+        if not self._instance_guard.try_acquire():
+            raise SystemExit(0)
         self.setWindowTitle("鑫盈通达 FPC 工程自检工具")
         self.resize(1340, 800)
         self._cfg = config.load()
@@ -158,15 +167,31 @@ class MainWindow(QMainWindow):
         self._shutting_down = False
         self._stuck_threads: list[QThread] = []
         self._preview_dir = Path(tempfile.gettempdir()) / "fpc_inspect_preview"
+        self._notify_box = None
+        self._tray_available = False
+        self._background_arg = any(arg == "--background" for arg in sys.argv[1:])
+        self._background_start = False
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._monitor_tick)
         self._build_ui()
         self._setup_tray()
+        self._background_start = bool(self._background_arg and self._tray_available)
         self._apply_config(self._cfg)
+        self._instance_guard.activated.connect(self._show_window)
+        if self._background_start:
+            self.statusBar().showMessage("已按 --background 启动：仅驻留托盘，双击托盘图标打开主窗口")
+        elif not self._tray_available:
+            self.statusBar().showMessage("系统托盘不可用：关闭窗口将直接退出程序")
         app = QApplication.instance()
         if app is not None:
             # 兜底：无论从托盘还是系统退出，都先等后台任务收尾。
             app.aboutToQuit.connect(self._wait_current_task)
+
+    def show(self) -> None:
+        """--background 启动时只驻留托盘，app.py 里的 win.show() 不会弹出主窗口。"""
+        if self._background_start and self._tray_available:
+            return
+        super().show()
 
     # ------------------------------------------------------------------ UI
     def _app_icon(self) -> QIcon:
@@ -314,22 +339,28 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("就绪")
 
     def _setup_tray(self) -> None:
+        self._tray_available = bool(QSystemTrayIcon.isSystemTrayAvailable())
         self.tray = QSystemTrayIcon(self._app_icon(), self)
         self.tray.setToolTip("鑫盈通达 FPC 工程自检工具")
-        menu = QMenu()
-        show_action = menu.addAction("显示主窗口")
-        show_action.triggered.connect(self._show_window)
-        self.monitor_action = menu.addAction("开始监控")
+        # 菜单和动作都挂在 MainWindow 上，避免局部变量被回收后菜单失效。
+        self.tray_menu = QMenu(self)
+        self.show_action = self.tray_menu.addAction("显示主窗口")
+        self.show_action.triggered.connect(self._show_window)
+        self.monitor_action = self.tray_menu.addAction("开始监控")
         self.monitor_action.triggered.connect(self._on_tray_monitor)
-        menu.addSeparator()
-        settings_action = menu.addAction("设置")
-        settings_action.triggered.connect(self._open_settings)
-        menu.addSeparator()
-        quit_action = menu.addAction("退出")
-        quit_action.triggered.connect(self._quit_app)
-        self.tray.setContextMenu(menu)
+        self.tray_menu.addSeparator()
+        self.settings_action = self.tray_menu.addAction("设置")
+        self.settings_action.triggered.connect(self._open_settings)
+        self.tray_menu.addSeparator()
+        self.quit_action = self.tray_menu.addAction("退出")
+        self.quit_action.triggered.connect(self._quit_app)
+        self.tray.setContextMenu(self.tray_menu)
         self.tray.activated.connect(self._on_tray_activated)
-        self.tray.show()
+        if self._tray_available:
+            self.tray.show()
+        else:
+            # 托盘不可用时不能把窗口藏起来，否则用户无法找回；关闭窗口直接退出。
+            self.statusBar().showMessage("系统托盘不可用：关闭窗口将直接退出程序")
 
     def _apply_config(self, cfg: dict) -> None:
         self._cfg = cfg
@@ -417,32 +448,34 @@ class MainWindow(QMainWindow):
         thread.started.connect(worker.run)
         worker.finished.connect(on_finished)
         worker.failed.connect(on_failed)
-        # 线程结束后由 Qt 回收 worker / QThread，避免跨线程 delete。
-        thread.finished.connect(worker.deleteLater)
+        # 标准收尾链：结果信号 → thread.quit() → worker/thread deleteLater。
+        # 完成回调跑在 GUI 线程，这里不能 wait()，否则会冻结界面。
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(self._on_worker_thread_finished)
         thread.finished.connect(thread.deleteLater)
         thread.start()
         return True
 
+    def _on_worker_thread_finished(self) -> None:
+        """线程真正退出后再清引用，避免 worker 在 deleteLater 前被 Python 回收。"""
+        thread = self.sender()
+        if thread is self._thread:
+            self._thread = None
+            self._worker = None
+            self._task_kind = ""
+
     def _finish_worker(self) -> None:
-        """当前任务已经发回结果，退出其线程并清空引用。"""
-        thread = self._thread
-        self._thread = None
-        self._worker = None
-        self._task_kind = ""
-        if thread is None:
-            return
-        thread.quit()
-        if not thread.wait(5000):
-            thread.requestInterruption()
-            if not thread.wait(2000):
-                _log_exception(RuntimeError("后台线程未在超时内结束，保留引用等待退出时清理"))
-                self._stuck_threads.append(thread)
+        """结果已回 GUI：只请求退出线程，deleteLater 由信号链收尾。"""
+        if self._thread is not None:
+            self._thread.quit()
 
     def _wait_current_task(self, timeout_ms: int = 10000) -> None:
         """退出前停止并等待当前后台任务，避免销毁仍在运行的 QThread。"""
         thread = self._thread
         self._thread = None
-        self._worker = None
         self._task_kind = ""
         if thread is not None:
             thread.requestInterruption()
@@ -452,6 +485,8 @@ class MainWindow(QMainWindow):
                 # 最后手段：只在进程退出路径使用，避免 Qt 销毁运行中的 QThread。
                 thread.terminate()
                 thread.wait(1000)
+        # 线程停下来之后才释放 worker，防止 Python 在 run() 执行期间回收对象。
+        self._worker = None
         for extra in list(self._stuck_threads):
             extra.requestInterruption()
             if extra.wait(1000):
@@ -504,6 +539,7 @@ class MainWindow(QMainWindow):
         self._hide_loading()
         self._results = list(results)
         self._fill_table()
+        self._notify_bad_results(self._results)
 
     # ------------------------------------------------------------- 监控
     def _on_watch_toggled(self, checked: bool) -> None:
@@ -615,8 +651,8 @@ class MainWindow(QMainWindow):
         self._timer.start()
         self.statusBar().showMessage(self._monitor_status())
         self.tray.setToolTip(f"监控中：{root}")
-        self.tray.showMessage("已开始常驻监控", "只检查新文件；历史资料不重复扫描。",
-                              QSystemTrayIcon.Information, 3000)
+        self._tray_balloon("已开始常驻监控", "只检查新文件；历史资料不重复扫描。",
+                           QSystemTrayIcon.Information, 3000)
         if recent:
             self._show_loading(f"发现 {recent} 个最近文件，正在确认…")
         else:
@@ -634,7 +670,7 @@ class MainWindow(QMainWindow):
         if kind == "monitor-prime":
             self._stop_monitor()
             self.statusBar().showMessage(f"准备监控失败：{message}")
-            self.tray.showMessage("监控启动失败", message, QSystemTrayIcon.Warning, 5000)
+            self._tray_balloon("监控启动失败", message, QSystemTrayIcon.Warning, 5000)
             return
         if not self._first_tick_done:
             self._first_tick_done = True
@@ -699,10 +735,7 @@ class MainWindow(QMainWindow):
         else:
             self.summary.setText("监控中，等待新文件…")
         if notify:
-            bad = [r for r in results if r.status == "bad"]
-            if bad:
-                lines = [f"{r.model}：{r.path.name}" for r in bad[:5]]
-                self._notify("发现不合格文件", "\n".join(lines))
+            self._notify_bad_results(results)
 
     def _on_incremental_failed(self, scan_id: int, message: str) -> None:
         self._queued_stamps = {}
@@ -716,23 +749,68 @@ class MainWindow(QMainWindow):
             self.summary.setText("监控中，等待重试…")
         self.statusBar().showMessage(f"检查失败，稍后重试：{message}")
 
-    def _notify(self, title: str, msg: str) -> None:
-        mode = self._cfg.get("notify", "balloon")
-        if mode == "off":
+    def _notify_mode(self) -> str:
+        return str(self._cfg.get("notify", "balloon") or "balloon")
+
+    def _notifications_enabled(self) -> bool:
+        return self._notify_mode() != "off"
+
+    def _tray_balloon(self, title: str, msg: str,
+                      icon=QSystemTrayIcon.Information, msecs: int = 3000) -> None:
+        """所有气泡都走这里：不提醒或托盘不可用时完全不弹。"""
+        if not self._notifications_enabled() or not self._tray_available:
             return
-        if mode == "dialog":
-            box = QMessageBox()
-            box.setWindowTitle(title)
-            box.setText(msg)
-            box.setIcon(QMessageBox.Warning)
-            box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
-            box.setAttribute(Qt.WA_DeleteOnClose, True)
-            self._notify_box = box
-            box.show()
-            box.raise_()
-            box.activateWindow()
+        try:
+            self.tray.showMessage(title, msg, icon, msecs)
+        except Exception:
+            pass
+
+    def _bad_results_message(self, bad) -> str:
+        lines = [f"{r.model}：{r.path.name}" for r in bad[:NOTIFY_LIST_LIMIT]]
+        remaining = len(bad) - NOTIFY_LIST_LIMIT
+        if remaining > 0:
+            lines.append(f"另有 {remaining} 个未列出")
+        return "\n".join(lines)
+
+    def _notify_bad_results(self, results) -> None:
+        """一次扫描最多一个通知；超过上限只列前几条并说明剩余数量。"""
+        if not self._notifications_enabled():
+            return
+        bad = [r for r in results if r.status == "bad"]
+        if bad:
+            self._notify("发现不合格文件", self._bad_results_message(bad))
+
+    def _notify(self, title: str, msg: str) -> None:
+        if not self._notifications_enabled():
+            return
+        if self._notify_mode() == "dialog":
+            self._show_notify_dialog(title, msg)
         else:
-            self.tray.showMessage(title, msg, QSystemTrayIcon.Warning, 8000)
+            self._tray_balloon(title, msg, QSystemTrayIcon.Warning, 8000)
+
+    def _show_notify_dialog(self, title: str, msg: str) -> None:
+        # 同一时间只保留一个结果弹窗。
+        if self._notify_box is not None:
+            try:
+                self._notify_box.close()
+            except Exception:
+                pass
+            self._notify_box = None
+        box = QMessageBox()
+        box.setWindowTitle(title)
+        box.setText(msg)
+        box.setIcon(QMessageBox.Warning)
+        # 非模态 + 置顶可见；不 setFocus / activateWindow，避免打断用户正在做的事。
+        box.setWindowModality(Qt.NonModal)
+        box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        box.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        box.setAttribute(Qt.WA_DeleteOnClose, True)
+        box.finished.connect(self._on_notify_box_closed)
+        self._notify_box = box
+        box.show()
+
+    def _on_notify_box_closed(self, _result: int = 0) -> None:
+        self._notify_box = None
 
     # ----------------------------------------------------------------- 结果
     def _fill_table(self) -> None:
@@ -830,17 +908,26 @@ class MainWindow(QMainWindow):
         self._invalidate_active_scan()
         self._wait_current_task()
         self.tray.hide()
-        QApplication.instance().quit()
+        if self._instance_guard is not None:
+            self._instance_guard.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def closeEvent(self, event) -> None:
+        if self._shutting_down:
+            event.accept()
+            return
+        if not self._tray_available or not QSystemTrayIcon.isSystemTrayAvailable():
+            # 托盘不可用时隐藏窗口就再也找不回来：关闭窗口直接退出。
+            self.statusBar().showMessage("系统托盘不可用，程序退出")
+            event.accept()
+            self._quit_app()
+            return
         # 关闭窗口 = 缩到托盘常驻，托盘菜单里"退出"才真正结束程序
         event.ignore()
         self.hide()
         msg = ("已最小化到托盘，监控继续运行。" if self._monitor_active
                else "已最小化到托盘，双击图标可恢复。")
-        self.tray.showMessage(
-            "鑫盈通达 FPC 工程自检工具",
-            msg,
-            QSystemTrayIcon.Information,
-            3000,
-        )
+        self._tray_balloon("鑫盈通达 FPC 工程自检工具", msg,
+                           QSystemTrayIcon.Information, 3000)
