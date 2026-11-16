@@ -366,24 +366,52 @@ class MainWindow(QMainWindow):
             self._timer.stop()
             self.start_btn.setText("开始扫描")
             self.monitor_action.setText("开始监控")
+            self.tray.setToolTip("鑫盈通达 FPC 工程自检工具")
             self.statusBar().showMessage("监控已停止")
             return
         root = self.path_edit.text().strip()
         if not root or not Path(root).is_dir():
             QMessageBox.warning(self, "路径无效", "请选择存在的扫描目录。")
             return
-        self._known.clear()
-        self._prime_known(root)
+        try:
+            self._known.clear()
+            self._prime_known(root)
+        except Exception as exc:
+            self.statusBar().showMessage(f"准备监控失败：{exc}")
+            return
         self._timer.start()
         self.start_btn.setText("停止监控")
         self.monitor_action.setText("停止监控")
         self.rb_watch.setChecked(True)
+        self.tray.setToolTip(f"监控中：{root}")
+        self.tray.showMessage("已开始常驻监控", "只检查最新建立的文件，历史资料不重复扫描。",
+                              QSystemTrayIcon.MessageIcon.Information, 3000)
         self.statusBar().showMessage(f"监控中：{root}（每 {self._timer.interval() // 1000} 秒检查一次）")
-        self._start_scan()
+        self._scan_latest(root)
+
+    def _scan_latest(self, root: str) -> None:
+        """启动监控时只检查最近 10 分钟内新建/修改的文件。"""
+        self.table.setRowCount(0)
+        self._results.clear()
+        self.preview.clear()
+        self.summary.setText("正在检查最新文件…")
+        self.start_btn.setEnabled(False)
+        self.loading_row.setVisible(True)
+        self.spinner.start()
+        self._worker = Worker(root, bool(self.ship_combo.currentData()), 10, str(self._preview_dir))
+        self._thread = QThread(self)
+        self._worker.moveToThread(self._thread)
+        self._thread.started.connect(self._worker.run)
+        self._worker.finished.connect(self._on_done)
+        self._thread.start()
 
     def _prime_known(self, root: str) -> None:
         self._known.clear()
-        for mf in collect_models(Path(root)):
+        try:
+            models = collect_models(Path(root))
+        except Exception:
+            return
+        for mf in models:
             for p in mf.jg + mf.gerber + mf.drl:
                 try:
                     self._known[str(p)] = p.stat().st_mtime
@@ -391,6 +419,12 @@ class MainWindow(QMainWindow):
                     pass
 
     def _monitor_tick(self) -> None:
+        try:
+            self._monitor_tick_impl()
+        except Exception:
+            pass
+
+    def _monitor_tick_impl(self) -> None:
         if self._thread is not None:
             return
         root = self.path_edit.text().strip()
