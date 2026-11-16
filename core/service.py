@@ -94,7 +94,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                 text_issues = checks._ct_text_mirror_from_doc(doc, dxf_error)
                 issues += _combine_ct_issues(pos_issues, text_issues)
             if connector_mode and _is_connector_target(path):
-                issues += checks._connector_from_doc(doc, dxf_error)
+                issues += checks._connector_from_doc(doc, dxf_error, path)
         elif kind == "gerber":
             issues = checks.check_board_gerber(path)
         else:

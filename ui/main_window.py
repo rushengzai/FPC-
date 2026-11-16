@@ -108,16 +108,17 @@ class Spinner(QWidget):
 
 
 class Worker(QObject):
-    finished = Signal(object)
-    failed = Signal(str)
+    finished = Signal(int, object)
+    failed = Signal(int, str)
 
-    def __init__(self, root=None, connector=False, minutes=None, preview_dir=None, items=None):
+    def __init__(self, root=None, connector=False, minutes=None, preview_dir=None, items=None, scan_id=0):
         super().__init__()
         self.root = root
         self.connector = connector
         self.minutes = minutes
         self.preview_dir = preview_dir
         self.items = items
+        self.scan_id = scan_id
 
     def run(self):
         try:
@@ -127,9 +128,9 @@ class Worker(QObject):
                 results = scan_and_check(self.root, self.connector, Path(self.preview_dir), self.minutes)
         except Exception as exc:
             _log_exception(exc)
-            self.failed.emit(f"{type(exc).__name__}: {exc}")
+            self.failed.emit(self.scan_id, f"{type(exc).__name__}: {exc}")
             return
-        self.finished.emit(results)
+        self.finished.emit(self.scan_id, results)
 
 
 class MainWindow(QMainWindow):
@@ -141,6 +142,8 @@ class MainWindow(QMainWindow):
         self._results: list[FileResult] = []
         self._known: dict[str, float] = {}
         self._syncing = False
+        self._scan_seq = 0
+        self._active_scan = 0
         self._thread: QThread | None = None
         self._worker: Worker | None = None
         self._preview_dir = Path(tempfile.gettempdir()) / "fpc_inspect_preview"
@@ -343,7 +346,14 @@ class MainWindow(QMainWindow):
             return
         self._start_scan()
 
+    def _next_scan_id(self) -> int:
+        self._scan_seq += 1
+        self._active_scan = self._scan_seq
+        return self._scan_seq
+
     def _start_scan(self) -> None:
+        if self._thread is not None:
+            return
         root = self.path_edit.text().strip()
         if not root or not Path(root).is_dir():
             QMessageBox.warning(self, "路径无效", "请选择存在的扫描目录。")
@@ -356,7 +366,8 @@ class MainWindow(QMainWindow):
         self.loading_row.setVisible(True)
         self.spinner.start()
         self._worker = Worker(root, bool(self.ship_combo.currentData()),
-                              self.time_combo.currentData(), str(self._preview_dir))
+                              self.time_combo.currentData(), str(self._preview_dir),
+                              scan_id=self._next_scan_id())
         self._thread = QThread(self)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
@@ -364,7 +375,9 @@ class MainWindow(QMainWindow):
         self._worker.failed.connect(self._on_scan_failed)
         self._thread.start()
 
-    def _on_scan_failed(self, message: str) -> None:
+    def _on_scan_failed(self, scan_id: int, message: str) -> None:
+        if scan_id != self._active_scan:
+            return
         self.start_btn.setEnabled(True)
         self.spinner.stop()
         self.loading_row.setVisible(False)
@@ -380,7 +393,9 @@ class MainWindow(QMainWindow):
             self._thread = None
             self._worker = None
 
-    def _on_done(self, results) -> None:
+    def _on_done(self, scan_id: int, results) -> None:
+        if scan_id != self._active_scan:
+            return
         self.start_btn.setEnabled(True)
         self.spinner.stop()
         self.loading_row.setVisible(False)
@@ -462,7 +477,8 @@ class MainWindow(QMainWindow):
         self.start_btn.setEnabled(False)
         self.loading_row.setVisible(True)
         self.spinner.start()
-        self._worker = Worker(root, bool(self.ship_combo.currentData()), 10, str(self._preview_dir))
+        self._worker = Worker(root, bool(self.ship_combo.currentData()), 10, str(self._preview_dir),
+                              scan_id=self._next_scan_id())
         self._thread = QThread(self)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
@@ -515,15 +531,19 @@ class MainWindow(QMainWindow):
         self._start_incremental(changed)
 
     def _start_incremental(self, items) -> None:
+        if self._thread is not None:
+            return
         self._worker = Worker(items=items, connector=bool(self.ship_combo.currentData()),
-                              preview_dir=str(self._preview_dir))
+                              preview_dir=str(self._preview_dir), scan_id=self._next_scan_id())
         self._thread = QThread(self)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.finished.connect(self._on_incremental_done)
         self._thread.start()
 
-    def _on_incremental_done(self, results) -> None:
+    def _on_incremental_done(self, scan_id: int, results) -> None:
+        if scan_id != self._active_scan:
+            return
         self._append_results(results)
         bad = [r for r in results if r.status == "bad"]
         if bad:
