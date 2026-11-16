@@ -174,6 +174,42 @@ def check_ct_text_mirror(path: Path) -> list[Issue]:
     return _ct_text_mirror_from_doc(doc, exc)
 
 
+# ------------------------------------------------------------------ 2d 底层文字镜像
+def _bottom_text_mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
+    """底层文字标记（0.2mm 小圆拼接的料号字）正常位于图形左侧；跑到右侧说明整图没镜像。"""
+    if doc is None:
+        return []
+    text_xs = []
+    all_xs = []
+    for e in doc.modelspace():
+        if e.dxftype() != "CIRCLE":
+            continue
+        try:
+            r = e.dxf.radius
+            c = e.dxf.center
+        except Exception:
+            continue
+        all_xs.append(c.x)
+        if 0.15 <= r <= 0.22:
+            text_xs.append(c.x)
+    if not text_xs or not all_xs:
+        return []
+    bbox_center = (min(all_xs) + max(all_xs)) / 2
+    text_center = sum(text_xs) / len(text_xs)
+    if text_center > bbox_center + 5.0:
+        return [Issue("bottom_text_mirror",
+                      "底层资料文字标记未镜像（料号文字跑到图形右侧）",
+                      [(text_center, 0.0)])]
+    return []
+
+
+def check_bottom_text_mirror(path: Path) -> list[Issue]:
+    doc, exc = load_dxf(path)
+    if exc:
+        return [Issue("error", f"无法解析 DXF：{exc}")]
+    return _bottom_text_mirror_from_doc(doc, exc)
+
+
 # ------------------------------------------------------------------ 3 整板（DXF）
 def _board_from_doc(doc, dxf_error=None) -> list[Issue]:
     if doc is None:
@@ -212,13 +248,51 @@ def check_board_gerber(path: Path) -> list[Issue]:
 
 
 # ------------------------------------------------------------------ 5 钻带比例
+DRILL_HOLE_TOL = 0.02       # 逐孔比对：单孔允许偏差（mm），方案 A 由工艺确认
+DRILL_MATCH_RADIUS = 0.20   # 逐孔配对搜索半径（mm），超出即视为无法配对
+
+
 @lru_cache(maxsize=64)
-def _drill_bbox_cached(path_str: str, _mtime_ns: int, _size: int):
+def _drill_scan_cached(path_str: str, _mtime_ns: int, _size: int):
+    """读取一次钻孔文件，返回 (孔位, 包围盒, 无法提取坐标的对象统计)。
+
+    孔位按 gerbonara 对象顺序返回，单位统一为 mm；包围盒仍由 gerbonara 按全部
+    对象计算，保留 1:1 文件原有的 x 跨度判定口径。缓存键为路径 + mtime + size，
+    比例文件或其 1:1 基准被修改后会自动失效。
+    """
     import gerbonara
     from gerbonara.utils import MM
     g = gerbonara.ExcellonFile.open(path_str)
-    (xmin, ymin), (xmax, ymax) = g.bounding_box(unit=MM)
-    return xmin, ymin, xmax, ymax
+    holes = []
+    unsupported = Counter()
+    for obj in g.objects:
+        cls = type(obj).__name__
+        if cls == "Flash" and hasattr(obj, "x") and hasattr(obj, "y"):
+            try:
+                unit = getattr(obj, "unit", None)
+                holes.append((float(MM.convert_from(unit, obj.x)),
+                              float(MM.convert_from(unit, obj.y))))
+            except Exception:
+                unsupported[f"{cls}(坐标读取失败)"] += 1
+            continue
+        # 槽孔等非 Flash 对象无法作为圆孔参与逐孔比对，明确记账而不是静默跳过
+        unsupported[cls] += 1
+    bbox = g.bounding_box(unit=MM)
+    if bbox is not None:
+        (xmin, ymin), (xmax, ymax) = bbox
+        bbox = (float(xmin), float(ymin), float(xmax), float(ymax))
+    return tuple(holes), bbox, tuple(sorted(unsupported.items()))
+
+
+def _drill_scan(path: Path):
+    st = path.stat()
+    return _drill_scan_cached(str(path), st.st_mtime_ns, st.st_size)
+
+
+@lru_cache(maxsize=64)
+def _drill_bbox_cached(path_str: str, _mtime_ns: int, _size: int):
+    """兼容旧接口：缓存键仍是路径 + mtime + size。"""
+    return _drill_scan_cached(path_str, _mtime_ns, _size)[1]
 
 
 def _drill_bbox(path: Path):
@@ -230,41 +304,186 @@ def _is_ratio_file(name: str) -> bool:
     return bool(RATIO_RE.search(name))
 
 
+def _drill_lot(name: str) -> str:
+    """取料号：去掉比例标记后、第一个空格前的部分（大小写不敏感）。"""
+    stem = RATIO_RE.sub("", Path(name).stem).strip()
+    m = re.match(r"(\S+)", stem)
+    return (m.group(1) if m else stem).upper()
+
+
+def _drill_base_stem(name: str) -> str:
+    """去掉比例标记后的文件名主干，用于优先选择同名 1:1 文件。"""
+    return RATIO_RE.sub("", Path(name).stem).strip().lower()
+
+
+def _drl_root(path: Path) -> Path:
+    """返回文件所属的 DRL 目录树根；文件名里没有 DRL 目录时退回所在目录。"""
+    for parent in path.parents:
+        if parent.name.lower() == "drl":
+            return parent
+    return path.parent
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return a == b
+
+
+def _find_drill_base(path: Path, all_drill: list[Path]) -> Path | None:
+    """在同一个 DRL 目录树里找同料号、非比例、非 FR4 的 1:1 钻带。"""
+    lot = _drill_lot(path.name)
+    stem = _drill_base_stem(path.name)
+    root = _drl_root(path)
+    candidates = []
+    for other in all_drill or []:
+        if _same_path(other, path):
+            continue
+        if _is_ratio_file(other.name) or "FR4" in other.name.upper():
+            continue
+        if _drill_lot(other.name) != lot:
+            continue
+        if _drl_root(other) != root:
+            continue
+        candidates.append(other)
+    if not candidates:
+        return None
+    # 优先同目录、同名主干；再按路径排序，保证同一批文件里结果稳定
+    candidates.sort(key=lambda p: (p.parent != path.parent,
+                                   _drill_base_stem(p.name) != stem,
+                                   str(p).lower()))
+    return candidates[0]
+
+
+def _unsupported_message(label: str, unsupported) -> str:
+    detail = "，".join(f"{kind}×{count}" for kind, count in unsupported)
+    total = sum(count for _kind, count in unsupported)
+    return (f"无法判定：{label}含 {total} 个无法提取孔位坐标的对象"
+            f"（{detail}），逐孔比对无法覆盖，需人工确认")
+
+
+def _match_drill_holes(base_holes, ratio_holes, fx: float, fy: float):
+    """把比例文件孔位与“1:1 孔位 × 涨缩系数”的期望坐标做一对一配对。
+
+    匹配策略（方案 A）：
+    1. 期望坐标以原点为基准：expected = (base_x * fx, base_y * fy)，不做平移/旋转；
+       这与文件名 X+1.0Y+3.0（万分之一涨缩）的定义一致。
+    2. 同序快速路径：两文件孔数相同且逐孔同序偏差都 ≤ DRILL_HOLE_TOL 时直接通过；
+       真实 CAM 输出通常保持孔序，可避免不必要的匹配开销。
+    3. 否则用 DRILL_MATCH_RADIUS 网格索引比例文件孔位，对每个期望点只取附近
+       3×3 网格的候选，所有候选边按距离升序做全局贪心，一孔只配一次；这样
+       孔序变化或局部重排也能正确配对。
+    4. 配对半径内找不到的孔返回为“无法配对”，绝不静默丢弃。
+
+    返回 (配对列表[(base_idx, ratio_idx, 偏差)], 无法配对的期望点列表,
+          未使用的比例孔索引)。
+    """
+    expected = [(x * fx, y * fy) for x, y in base_holes]
+    pairs = []
+    if len(expected) == len(ratio_holes):
+        same_order = [(i, i, math.hypot(ratio_holes[i][0] - expected[i][0],
+                                        ratio_holes[i][1] - expected[i][1]))
+                      for i in range(len(expected))]
+        if all(d <= DRILL_HOLE_TOL for _bi, _ri, d in same_order):
+            return same_order, [], []
+
+    cell = DRILL_MATCH_RADIUS
+    grid = defaultdict(list)
+    for ri, (rx, ry) in enumerate(ratio_holes):
+        grid[(int(math.floor(rx / cell)), int(math.floor(ry / cell)))].append(ri)
+
+    edges = []
+    for bi, (ex, ey) in enumerate(expected):
+        gx = int(math.floor(ex / cell))
+        gy = int(math.floor(ey / cell))
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for ri in grid.get((gx + dx, gy + dy), ()):
+                    rx, ry = ratio_holes[ri]
+                    d = math.hypot(rx - ex, ry - ey)
+                    if d <= DRILL_MATCH_RADIUS:
+                        edges.append((d, bi, ri))
+    edges.sort()
+    used_base = set()
+    used_ratio = set()
+    for d, bi, ri in edges:
+        if bi in used_base or ri in used_ratio:
+            continue
+        used_base.add(bi)
+        used_ratio.add(ri)
+        pairs.append((bi, ri, d))
+    unpaired = [expected[i] for i in range(len(expected)) if i not in used_base]
+    leftover = [i for i in range(len(ratio_holes)) if i not in used_ratio]
+    return pairs, unpaired, leftover
+
+
 def check_drill(path: Path, all_drill: list[Path]) -> list[Issue]:
     name = path.name
     if "FR4" in name.upper():
         return []  # 局部补强钻带不查比例
     try:
-        xmin, ymin, xmax, ymax = _drill_bbox(path)
+        holes, bbox, unsupported = _drill_scan(path)
     except Exception as exc:
         return [Issue("error", f"无法解析钻孔文件：{exc}")]
-    w = xmax - xmin
-    h = ymax - ymin
+
     m = RATIO_RE.search(name)
-    if m:
-        base = None
-        for other in all_drill:
-            if other == path or _is_ratio_file(other.name) or "FR4" in other.name.upper():
-                continue
-            base = other
-            break
-        if base is None:
-            return [Issue("error", "找不到同料号的 1:1 钻带作基准")]
-        try:
-            bx1, by1, bx2, by2 = _drill_bbox(base)
-        except Exception as exc:
-            return [Issue("error", f"1:1 基准文件无法解析：{exc}")]
-        bw = bx2 - bx1
-        bh = by2 - by1
-        expect_w = bw * config.DRILL_X_FACTOR
-        expect_h = bh * config.DRILL_Y_FACTOR
-        if abs(w - expect_w) > config.DRILL_TOL or abs(h - expect_h) > config.DRILL_TOL:
-            return [Issue("ratio", f"比例错误：x 应为 {expect_w:.2f}mm（实际 {w:.2f}），y 应为 {expect_h:.2f}mm（实际 {h:.2f}）")]
+    if not m:
+        # 1:1 文件保留原规则：x 跨度必须在 244~250mm
+        if bbox is None:
+            return [Issue("error", "无法判定：钻孔文件里没有可识别的图形")]
+        xmin, _ymin, xmax, _ymax = bbox
+        w = xmax - xmin
+        lo, hi = config.DRILL_1TO1_RANGE
+        if lo <= w <= hi:
+            return []
+        return [Issue("ratio", f"1:1 钻带比例不对（x 跨度 {w:.1f}mm，应在 {lo:.0f}~{hi:.0f}mm）")]
+
+    # 比例文件：逐孔比对，任何不能完成比对的情况都必须明确报“无法判定”
+    if unsupported:
+        return [Issue("error", _unsupported_message("比例文件", unsupported))]
+    if not holes:
+        return [Issue("error", "无法判定：比例文件里没有可提取的孔位，需人工确认")]
+    base = _find_drill_base(path, all_drill)
+    if base is None:
+        return [Issue("error",
+                      f"无法判定：找不到同料号（{_drill_lot(name)}）的 1:1 钻带作基准，需人工确认")]
+    try:
+        base_holes, _base_bbox, base_unsupported = _drill_scan(base)
+    except Exception as exc:
+        return [Issue("error", f"无法判定：1:1 基准文件无法解析（{base.name}）：{exc}")]
+    if base_unsupported:
+        return [Issue("error", _unsupported_message(f"1:1 基准文件（{base.name}）", base_unsupported))]
+    if not base_holes:
+        return [Issue("error", f"无法判定：1:1 基准文件（{base.name}）里没有可提取的孔位")]
+    if len(holes) != len(base_holes):
+        return [Issue("error",
+                      f"无法判定：孔数不一致（比例文件 {len(holes)}，1:1 基准 {len(base_holes)}），"
+                      f"不能逐孔比对，需人工确认")]
+
+    pairs, unpaired, leftover = _match_drill_holes(
+        base_holes, holes, config.DRILL_X_FACTOR, config.DRILL_Y_FACTOR)
+    if unpaired or leftover:
+        point = unpaired[0] if unpaired else holes[leftover[0]]
+        return [Issue("error",
+                      f"无法判定：有 {len(unpaired)} 个孔无法与 1:1 基准配对"
+                      f"（比例文件多余 {len(leftover)} 个；配对半径 {DRILL_MATCH_RADIUS:.2f}mm），"
+                      f"需人工确认（示例坐标 {point[0]:.3f},{point[1]:.3f}）",
+                      [point])]
+
+    bad = [(bi, ri, d) for bi, ri, d in pairs if d > DRILL_HOLE_TOL]
+    if not bad:
         return []
-    lo, hi = config.DRILL_1TO1_RANGE
-    if lo <= w <= hi:
-        return []
-    return [Issue("ratio", f"1:1 钻带比例不对（x 跨度 {w:.1f}mm，应在 {lo:.0f}~{hi:.0f}mm）")]
+    bi, ri, d = max(bad, key=lambda t: t[2])
+    bx, by = base_holes[bi]
+    ex, ey = bx * config.DRILL_X_FACTOR, by * config.DRILL_Y_FACTOR
+    rx, ry = holes[ri]
+    return [Issue(
+        "ratio",
+        f"比例错误：逐孔比对 {len(bad)} 个孔偏差超过 {DRILL_HOLE_TOL:.2f}mm"
+        f"（最大 {d:.3f}mm）；首个超差孔 基准({bx:.3f},{by:.3f}) "
+        f"期望({ex:.3f},{ey:.3f}) 实际({rx:.3f},{ry:.3f})",
+        [(rx, ry)])]
 
 
 # ------------------------------------------------------------------ 6 连接位

@@ -48,6 +48,30 @@ def _combine_ct_issues(pos_issues: list[Issue], text_issues: list[Issue]) -> lis
     return [Issue("ct_mirror", message, points[:2])]
 
 
+def _combine_bottom_issues(pos_issues: list[Issue], text_issues: list[Issue]) -> list[Issue]:
+    """底层镜像两条口径并行：位置和文字都正常才算合格，任一条判未镜像即不合格。
+
+    两条结论不一致时，说明里要写清楚哪条判了正常、哪条判了未镜像。
+    无法解析、没有可识别图形这类“判定不了”的原始错误直接透传，不包装成镜像结论。
+    """
+    errors = [i for i in pos_issues + text_issues if i.rule == "error"]
+    if errors:
+        return errors
+    if not pos_issues and not text_issues:
+        return []
+    points = []
+    for issue in (pos_issues + text_issues):
+        points.extend(issue.points[:1])
+    if pos_issues and text_issues:
+        message = ("底层镜像（两条口径均判定为未镜像）：位置判定 - " + pos_issues[0].message
+                   + "；文字判定 - " + text_issues[0].message)
+    elif text_issues:
+        message = "底层镜像（位置判定正常，但文字判定未镜像）：" + text_issues[0].message
+    else:
+        message = "底层镜像（文字判定正常，但位置判定未镜像）：" + pos_issues[0].message
+    return [Issue("mirror", message, points[:2])]
+
+
 def _status(issues: list[Issue]) -> str:
     if any(i.rule == "error" for i in issues):
         return "error"
@@ -88,7 +112,9 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
             doc, dxf_error = _cached_doc(docs, path)
             issues = checks._solid_from_doc(doc, dxf_error) + checks._board_from_doc(doc, dxf_error)
             if _is_bottom(path.name):
-                issues += checks._mirror_from_doc(doc, dxf_error)
+                pos_issues = checks._mirror_from_doc(doc, dxf_error)
+                text_issues = checks._bottom_text_mirror_from_doc(doc, dxf_error)
+                issues += _combine_bottom_issues(pos_issues, text_issues)
             if "ct" in path.stem.lower():
                 pos_issues = checks._ct_mirror_from_doc(doc, dxf_error)
                 text_issues = checks._ct_text_mirror_from_doc(doc, dxf_error)
