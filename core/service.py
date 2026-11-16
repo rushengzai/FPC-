@@ -72,6 +72,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                 issues += checks._mirror_from_doc(doc, dxf_error)
             if "ct" in path.stem.lower():
                 issues += checks._ct_mirror_from_doc(doc, dxf_error)
+                issues += checks._ct_text_mirror_from_doc(doc, dxf_error)
             if connector_mode and _is_connector_target(path):
                 issues += checks._connector_from_doc(doc, dxf_error)
         elif kind == "gerber":

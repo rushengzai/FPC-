@@ -113,6 +113,42 @@ def _mirror_from_doc(doc, error=None) -> list[Issue]:
     return [Issue("mirror", "镜像异常：图形跨越 x=0 两侧", [center])]
 
 
+# ------------------------------------------------------------------ 2c CT 文字镜像
+def _ct_text_mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
+    """顶层文字标记（0.2mm 小圆拼接的料号字）正常位于图形左侧；跑到右侧说明整图被镜像。"""
+    if doc is None:
+        return []
+    text_xs = []
+    all_xs = []
+    for e in doc.modelspace():
+        if e.dxftype() != "CIRCLE":
+            continue
+        try:
+            r = e.dxf.radius
+            c = e.dxf.center
+        except Exception:
+            continue
+        all_xs.append(c.x)
+        if 0.15 <= r <= 0.22:
+            text_xs.append(c.x)
+    if not text_xs or not all_xs:
+        return []
+    bbox_center = (min(all_xs) + max(all_xs)) / 2
+    text_center = sum(text_xs) / len(text_xs)
+    if text_center > bbox_center + 5.0:
+        return [Issue("ct_text_mirror",
+                      "顶层资料文字标记被镜像（料号文字跑到图形右侧）",
+                      [(text_center, 0.0)])]
+    return []
+
+
+def check_ct_text_mirror(path: Path) -> list[Issue]:
+    doc, exc = load_dxf(path)
+    if exc:
+        return [Issue("error", f"无法解析 DXF：{exc}")]
+    return _ct_text_mirror_from_doc(doc, exc)
+
+
 # ------------------------------------------------------------------ 2b CT 镜像
 def check_ct_mirror(path: Path) -> list[Issue]:
     """顶层 CT 资料应位于 x 轴正区：整体在 0 左侧=被镜像，跨越 x=0=异常。"""
