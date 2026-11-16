@@ -126,6 +126,7 @@ class MainWindow(QMainWindow):
         self._cfg = config.load()
         self._results: list[FileResult] = []
         self._known: dict[str, float] = {}
+        self._syncing = False
         self._thread: QThread | None = None
         self._worker: Worker | None = None
         self._preview_dir = Path(tempfile.gettempdir()) / "fpc_inspect_preview"
@@ -194,6 +195,7 @@ class MainWindow(QMainWindow):
         self.rb_manual = QRadioButton("手动扫描")
         self.rb_watch = QRadioButton("常驻监控")
         self.rb_manual.setChecked(True)
+        self.rb_watch.toggled.connect(self._on_watch_toggled)
         row2.addWidget(self.rb_manual)
         row2.addWidget(self.rb_watch)
         row2.addSpacing(20)
@@ -286,7 +288,7 @@ class MainWindow(QMainWindow):
         show_action = menu.addAction("显示主窗口")
         show_action.triggered.connect(self._show_window)
         self.monitor_action = menu.addAction("开始监控")
-        self.monitor_action.triggered.connect(self._toggle_monitor)
+        self.monitor_action.triggered.connect(self._on_tray_monitor)
         menu.addSeparator()
         settings_action = menu.addAction("设置")
         settings_action.triggered.connect(self._open_settings)
@@ -361,13 +363,28 @@ class MainWindow(QMainWindow):
             self._worker = None
 
     # ------------------------------------------------------------- 监控
+    def _on_watch_toggled(self, checked: bool) -> None:
+        if self._syncing:
+            return
+        if checked:
+            self._start_monitor()
+        else:
+            self._stop_monitor()
+
+    def _on_tray_monitor(self) -> None:
+        if self._timer.isActive():
+            self._stop_monitor()
+        else:
+            self._start_monitor()
+
     def _toggle_monitor(self) -> None:
         if self._timer.isActive():
-            self._timer.stop()
-            self.start_btn.setText("开始扫描")
-            self.monitor_action.setText("开始监控")
-            self.tray.setToolTip("鑫盈通达 FPC 工程自检工具")
-            self.statusBar().showMessage("监控已停止")
+            self._stop_monitor()
+        else:
+            self._start_monitor()
+
+    def _start_monitor(self) -> None:
+        if self._timer.isActive():
             return
         root = self.path_edit.text().strip()
         if not root or not Path(root).is_dir():
@@ -380,17 +397,33 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"准备监控失败：{exc}")
             return
         self._timer.start()
+        self._syncing = True
+        self.rb_watch.setChecked(True)
+        self._syncing = False
         self.start_btn.setText("停止监控")
         self.monitor_action.setText("停止监控")
-        self.rb_watch.setChecked(True)
         self.tray.setToolTip(f"监控中：{root}")
         self.tray.showMessage("已开始常驻监控", "只检查最新建立的文件，历史资料不重复扫描。",
                               QSystemTrayIcon.MessageIcon.Information, 3000)
         self.statusBar().showMessage(f"监控中：{root}（每 {self._timer.interval() // 1000} 秒检查一次）")
         self._scan_latest(root)
 
+    def _stop_monitor(self) -> None:
+        if not self._timer.isActive():
+            return
+        self._timer.stop()
+        self._syncing = True
+        self.rb_manual.setChecked(True)
+        self._syncing = False
+        self.start_btn.setText("开始扫描")
+        self.monitor_action.setText("开始监控")
+        self.tray.setToolTip("鑫盈通达 FPC 工程自检工具")
+        self.statusBar().showMessage("监控已停止")
+
     def _scan_latest(self, root: str) -> None:
         """启动监控时只检查最近 10 分钟内新建/修改的文件。"""
+        if self._thread is not None:
+            return
         self.table.setRowCount(0)
         self._results.clear()
         self.preview.clear()
