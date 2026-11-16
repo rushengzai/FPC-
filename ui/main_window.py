@@ -161,6 +161,10 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._setup_tray()
         self._apply_config(self._cfg)
+        app = QApplication.instance()
+        if app is not None:
+            # 兜底：无论从托盘还是系统退出，都先等后台任务收尾。
+            app.aboutToQuit.connect(self._wait_current_task)
 
     # ------------------------------------------------------------------ UI
     def _app_icon(self) -> QIcon:
@@ -582,7 +586,14 @@ class MainWindow(QMainWindow):
         if scan_id != self._active_scan or not self._monitor_active or self._shutting_down:
             return
         snapshot = getattr(bundle, "snapshot", {}) if bundle is not None else {}
-        recent = prime_state(self._monitor, snapshot)
+        baseline_known = getattr(bundle, "baseline_known", None) if bundle is not None else None
+        if baseline_known is None:
+            # 兼容旧结果对象；正常路径由后台线程算好基线。
+            recent = prime_state(self._monitor, snapshot)
+        else:
+            self._monitor.known = dict(baseline_known)
+            self._monitor.pending = dict(getattr(bundle, "baseline_pending", {}) or {})
+            recent = int(getattr(bundle, "recent_count", len(self._monitor.pending)))
         root = self.path_edit.text().strip()
         self.table.setRowCount(0)
         self._results.clear()
@@ -812,7 +823,8 @@ class MainWindow(QMainWindow):
         # 关闭窗口 = 缩到托盘常驻，托盘菜单里"退出"才真正结束程序
         event.ignore()
         self.hide()
-        msg = "已最小化到托盘，监控继续运行。" if self._timer.isActive() else "已最小化到托盘，双击图标可恢复。"
+        msg = ("已最小化到托盘，监控继续运行。" if self._monitor_active
+               else "已最小化到托盘，双击图标可恢复。")
         self.tray.showMessage(
             "鑫盈通达 FPC 工程自检工具",
             msg,

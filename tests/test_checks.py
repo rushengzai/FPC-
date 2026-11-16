@@ -448,6 +448,20 @@ class TestBlockReferenceGeometry(unittest.TestCase):
             issues = checks.check_solid(p)
             self.assertTrue(any(i.rule == "solid" for i in issues))
 
+    def test_insert_geometry_counts_for_mirror(self):
+        def build(doc):
+            pos = doc.blocks.new("POS")
+            pos.add_lwpolyline([(100, 0), (200, 0)])
+            msp = doc.modelspace()
+            msp.add_lwpolyline([(-100, 0), (-1, 0)])
+            msp.add_blockref("POS", (0, 0))
+
+        with tempfile.TemporaryDirectory() as td:
+            p = _make_dxf_doc(td, "block-mirror.dxf", build)
+            issues = checks.check_mirror(p)
+            self.assertEqual([i.rule for i in issues], ["mirror"])
+            self.assertIn("跨越 x=0", issues[0].message)
+
     def test_text_marker_in_inserted_block_is_visible(self):
         def build(doc):
             mark = doc.blocks.new("TEXTMARK")
@@ -517,6 +531,20 @@ class TestRealGeometryExtents(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p = _make_dxf_doc(td, "polyline-extents.dxf", build)
             self.assertEqual(_doc_bbox(p), (0.0, -50.0, 100.0, 0.0))
+
+    def test_insert_entity_points_include_block_extents(self):
+        def build(doc):
+            block = doc.blocks.new("SEG")
+            block.add_lwpolyline([(0, 0), (100, 0)])
+            doc.modelspace().add_blockref("SEG", (50, 0), dxfattribs={"xscale": 2})
+
+        with tempfile.TemporaryDirectory() as td:
+            p = _make_dxf_doc(td, "insert-points.dxf", build)
+            doc, error = checks.load_dxf(p)
+            self.assertIsNone(error)
+            insert = list(doc.modelspace())[0]
+            self.assertEqual(checks._bbox(checks._entity_points(insert)),
+                             (50.0, 0.0, 250.0, 0.0))
 
     def test_spline_uses_curve_boundary_not_control_points(self):
         def build(doc):

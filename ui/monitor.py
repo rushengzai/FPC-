@@ -85,6 +85,10 @@ class SnapshotBundle:
 
     snapshot: dict = field(default_factory=dict)
     plan: Optional[MonitorPlan] = None
+    # prime 模式下由后台线程算好的启动基线
+    baseline_known: dict = field(default_factory=dict)
+    baseline_pending: dict = field(default_factory=dict)
+    recent_count: int = 0
     elapsed_ms: float = 0.0
     thread_name: str = ""
 
@@ -225,10 +229,21 @@ class MonitorScanWorker(QObject):
         started = time.perf_counter()
         try:
             snapshot = collect_snapshot(self.root, self._should_cancel)
-            plan = None if self.prime else plan_snapshot(self._known, self._pending, snapshot)
+            baseline = None
+            recent = 0
+            if self.prime:
+                # 启动基线也在这里算，避免主线程遍历大目录的快照字典。
+                baseline = MonitorState()
+                recent = prime_state(baseline, snapshot, self.recent_minutes)
+                plan = None
+            else:
+                plan = plan_snapshot(self._known, self._pending, snapshot)
             bundle = SnapshotBundle(
                 snapshot=snapshot,
                 plan=plan,
+                baseline_known=baseline.known if baseline is not None else {},
+                baseline_pending=baseline.pending if baseline is not None else {},
+                recent_count=recent,
                 elapsed_ms=(time.perf_counter() - started) * 1000.0,
                 thread_name=threading.current_thread().name,
             )
@@ -243,6 +258,7 @@ class MonitorScanWorker(QObject):
         debug_log(
             f"snapshot scan#{self.scan_id} files={len(snapshot)} "
             f"items={len(plan.items) if plan is not None else 0} "
+            f"recent={bundle.recent_count} "
             f"elapsed={bundle.elapsed_ms:.0f}ms"
         )
         self.finished.emit(self.scan_id, bundle)

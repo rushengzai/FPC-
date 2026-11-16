@@ -24,7 +24,7 @@ _GEOMETRY_TYPES = (set(config.SHAPE_TYPES) | set(FILL_TYPES)
 
 def _note_unsupported(counter, kind):
     if counter is not None:
-        counter[kind] += 1
+        counter[kind] = counter.get(kind, 0) + 1
 
 
 def _unsupported_detail(unsupported):
@@ -116,6 +116,59 @@ def _arc_points(e):
     return points
 
 
+def _is_wcs_plane(e):
+    """实体是否落在 WCS 的 XY 平面（常规 DXF 绝大多数实体都是）。"""
+    try:
+        ext = e.dxf.extrusion
+        return (abs(ext.x) < 1e-9 and abs(ext.y) < 1e-9
+                and abs(abs(ext.z) - 1.0) < 1e-9)
+    except Exception:
+        return True
+
+
+def _is_wcs_normal(e):
+    """实体 OCS 是否与 WCS 完全重合（extrusion 为 +Z）。"""
+    try:
+        ext = e.dxf.extrusion
+        return (abs(ext.x) < 1e-9 and abs(ext.y) < 1e-9
+                and abs(ext.z - 1.0) < 1e-9)
+    except Exception:
+        return True
+
+
+def _lwpolyline_points(e):
+    """无 bulge/宽度的 LWPOLYLINE 直接用顶点；否则返回 None 交给 bbox。"""
+    pts = list(e.get_points())
+    if any(abs(float(p[2])) > 1e-12 or abs(float(p[3])) > 1e-12
+           or abs(float(p[4])) > 1e-12 for p in pts):
+        return None
+    if _is_wcs_normal(e):
+        return [(p[0], p[1]) for p in pts]
+    z = float(getattr(e.dxf, "elevation", 0.0))
+    out = []
+    for p in pts:
+        q = _ocs_point(e, p[0], p[1], z)
+        out.append((q[0], q[1]))
+    return out
+
+
+def _polyline_points(e):
+    """无 bulge/宽度的 POLYLINE 直接用顶点；否则返回 None 交给 bbox。"""
+    verts = list(e.vertices)
+    if any(abs(float(v.dxf.bulge)) > 1e-12
+           or abs(float(v.dxf.start_width)) > 1e-12
+           or abs(float(v.dxf.end_width)) > 1e-12 for v in verts):
+        return None
+    if getattr(e, "is_3d_polyline", False) or _is_wcs_normal(e):
+        return [(v.dxf.location.x, v.dxf.location.y) for v in verts]
+    out = []
+    for v in verts:
+        loc = v.dxf.location
+        q = _ocs_point(e, loc.x, loc.y, loc.z)
+        out.append((q[0], q[1]))
+    return out
+
+
 def _vertices_points(e):
     try:
         if e.dxftype() == "LWPOLYLINE":
@@ -136,22 +189,42 @@ def _vertices_points(e):
 def _entity_points(e):
     """返回实体真实边界的采样点；无法提取时返回 []。
 
-    圆/圆弧按几何范围取点；椭圆、多段线、样条等交给 ezdxf.bbox 求真实
-    边界（含 bulge、曲线段），避免只取圆心或控制点导致范围被低估。
+    圆/圆弧按几何范围取点；无 bulge 的多段线直接用顶点；椭圆、含 bulge
+    的多段线、样条等交给 ezdxf.bbox 求真实边界，避免只取圆心或控制点
+    导致范围被低估。快速路径只处理没有宽度/凸度的简单几何，结果与 bbox
+    一致，同时避免每个实体都走一次昂贵的 disassemble。
     """
     t = e.dxftype()
+    if t == "INSERT":
+        return _bbox_points(e)
     if t not in _GEOMETRY_TYPES:
         return []
+    try:
+        if t == "LINE":
+            return [(e.dxf.start.x, e.dxf.start.y), (e.dxf.end.x, e.dxf.end.y)]
+        if t == "POINT":
+            return [(e.dxf.location.x, e.dxf.location.y)]
+        if t == "CIRCLE":
+            if _is_wcs_plane(e):
+                return _circle_points(e)
+            return _bbox_points(e) or _circle_points(e)
+        if t == "ARC":
+            if _is_wcs_plane(e):
+                return _arc_points(e)
+            return _bbox_points(e) or _arc_points(e)
+        if t == "LWPOLYLINE":
+            points = _lwpolyline_points(e)
+            if points:
+                return points
+        if t == "POLYLINE":
+            points = _polyline_points(e)
+            if points:
+                return points
+    except Exception:
+        pass
     points = _bbox_points(e)
     if points:
         return points
-    try:
-        if t == "CIRCLE":
-            return _circle_points(e)
-        if t == "ARC":
-            return _arc_points(e)
-    except Exception:
-        return []
     return _vertices_points(e)
 
 
