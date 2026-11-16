@@ -56,7 +56,8 @@ def _log_exception(exc: BaseException) -> None:
         pass
 
 
-def set_autostart(enabled: bool) -> None:
+def set_autostart(enabled: bool) -> bool:
+    """设置开机自启；返回注册表是否真正写入成功。"""
     import winreg
 
     try:
@@ -72,8 +73,9 @@ def set_autostart(enabled: bool) -> None:
                     winreg.DeleteValue(key, AUTOSTART_NAME)
                 except FileNotFoundError:
                     pass
+        return True
     except Exception:
-        pass
+        return False
 
 
 class Spinner(QWidget):
@@ -346,12 +348,23 @@ class MainWindow(QMainWindow):
 
     def _open_settings(self) -> None:
         dlg = SettingsDialog(self, config.load())
-        if dlg.exec():
-            cfg = dlg.result_config()
-            config.save(cfg)
-            self._apply_config(cfg)
-            set_autostart(bool(cfg.get("auto_start")))
+        if not dlg.exec():
+            return
+        cfg = dlg.result_config()
+        saved = config.save(cfg)
+        auto_ok = set_autostart(bool(cfg.get("auto_start")))
+        self._apply_config(cfg)
+        if saved and auto_ok:
             self.statusBar().showMessage("设置已保存")
+            return
+        problems = []
+        if not saved:
+            problems.append("设置文件写入失败")
+        if not auto_ok:
+            problems.append("开机自启动注册失败")
+        message = "；".join(problems)
+        self.statusBar().showMessage(f"设置保存失败：{message}")
+        QMessageBox.warning(self, "设置未完全保存", message)
 
     def _on_start(self) -> None:
         if self.rb_watch.isChecked():

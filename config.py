@@ -55,8 +55,10 @@ def load() -> dict:
     return data
 
 
-def save(data: dict) -> None:
+def save(data: dict) -> bool:
+    """写入设置；返回是否真正写盘成功（供界面显示真实结果）。"""
     try:
         _config_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
     except Exception:
-        pass
+        return False
