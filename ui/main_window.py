@@ -524,15 +524,13 @@ class MainWindow(QMainWindow):
         QApplication.instance().quit()
 
     def closeEvent(self, event) -> None:
-        if self._timer.isActive():
-            event.ignore()
-            self.hide()
-            self.tray.showMessage(
-                "鑫盈通达 FPC 工程自检工具",
-                "已最小化到托盘，监控继续运行。",
-                QSystemTrayIcon.MessageIcon.Information,
-                3000,
-            )
-        else:
-            self.tray.hide()
-            event.accept()
+        # 关闭窗口 = 缩到托盘常驻，托盘菜单里"退出"才真正结束程序
+        event.ignore()
+        self.hide()
+        msg = "已最小化到托盘，监控继续运行。" if self._timer.isActive() else "已最小化到托盘，双击图标可恢复。"
+        self.tray.showMessage(
+            "鑫盈通达 FPC 工程自检工具",
+            msg,
+            QSystemTrayIcon.MessageIcon.Information,
+            3000,
+        )
