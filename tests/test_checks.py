@@ -133,5 +133,54 @@ class TestDocReuse(unittest.TestCase):
             self.assertTrue(out.exists())
 
 
+class TestCtCombined(unittest.TestCase):
+    def _make(self, td, name, line_pts, text_xs, shape_xs):
+        doc = ezdxf.new()
+        msp = doc.modelspace()
+        msp.add_lwpolyline(line_pts)
+        for x in shape_xs:
+            msp.add_circle((x, 50), 0.5)
+        for x in text_xs:
+            msp.add_circle((x, 100), 0.2)
+        p = Path(td) / name
+        doc.saveas(p)
+        return p
+
+    def test_ct_ok(self):
+        from core.service import check_items
+
+        with tempfile.TemporaryDirectory() as td:
+            p = self._make(td, "ct.dxf", [(10, 0), (240, 0), (240, 200)], [200, 205, 210], [10, 240])
+            r = check_items([("M", "A0", p, "jg", [])], False, None)[0]
+            self.assertEqual(r.status, "ok")
+
+    def test_ct_text_mirror_only(self):
+        from core.service import check_items
+
+        with tempfile.TemporaryDirectory() as td:
+            p = self._make(td, "ct.dxf", [(10, 0), (240, 0), (240, 200)], [60, 65, 70], [10, 240])
+            r = check_items([("M", "A0", p, "jg", [])], False, None)[0]
+            self.assertEqual(r.status, "bad")
+            self.assertIn("文字判定", r.issues[0].message)
+            self.assertIn("位置判定正常", r.issues[0].message)
+
+    def test_ct_both_mirror(self):
+        from core.service import check_items
+
+        with tempfile.TemporaryDirectory() as td:
+            p = self._make(td, "ct.dxf", [(-240, 0), (-10, 0), (-10, 200)], [-200, -195, -190], [-240, -10])
+            r = check_items([("M", "A0", p, "jg", [])], False, None)[0]
+            self.assertEqual(r.status, "bad")
+            self.assertIn("均判定为镜像", r.issues[0].message)
+
+
+class TestEmptyAndFailure(unittest.TestCase):
+    def test_empty_dir_returns_empty(self):
+        from core.service import scan_and_check
+
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(scan_and_check(td), [])
+
+
 if __name__ == "__main__":
     unittest.main()

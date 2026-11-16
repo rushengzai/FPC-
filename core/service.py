@@ -29,6 +29,25 @@ def _is_connector_target(path: Path) -> bool:
     return True
 
 
+def _combine_ct_issues(pos_issues: list[Issue], text_issues: list[Issue]) -> list[Issue]:
+    """CT 镜像两条口径并行：都合格才合格，任一条不合格即不合格。
+
+    两条结论不一致时，说明里要写清楚哪条判了镜像、哪条判了正常。
+    """
+    if not pos_issues and not text_issues:
+        return []
+    points = []
+    for issue in (pos_issues + text_issues):
+        points.extend(issue.points[:1])
+    if pos_issues and text_issues:
+        message = "CT 镜像（两条口径均判定为镜像）：位置判定 - " + pos_issues[0].message + "；文字判定 - " + text_issues[0].message
+    elif text_issues:
+        message = "CT 镜像（位置判定正常，但文字判定为镜像）：" + text_issues[0].message
+    else:
+        message = "CT 镜像（文字判定正常，但位置判定为镜像）：" + pos_issues[0].message
+    return [Issue("ct_mirror", message, points[:2])]
+
+
 def _status(issues: list[Issue]) -> str:
     if any(i.rule == "error" for i in issues):
         return "error"
@@ -71,8 +90,9 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
             if _is_bottom(path.name):
                 issues += checks._mirror_from_doc(doc, dxf_error)
             if "ct" in path.stem.lower():
-                issues += checks._ct_mirror_from_doc(doc, dxf_error)
-                issues += checks._ct_text_mirror_from_doc(doc, dxf_error)
+                pos_issues = checks._ct_mirror_from_doc(doc, dxf_error)
+                text_issues = checks._ct_text_mirror_from_doc(doc, dxf_error)
+                issues += _combine_ct_issues(pos_issues, text_issues)
             if connector_mode and _is_connector_target(path):
                 issues += checks._connector_from_doc(doc, dxf_error)
         elif kind == "gerber":

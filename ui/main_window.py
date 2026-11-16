@@ -43,6 +43,17 @@ AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTOSTART_NAME = "FPCInspect"
 
 
+def _log_exception(exc: BaseException) -> None:
+    import traceback
+    try:
+        log = Path(tempfile.gettempdir()) / "fpc_inspect_error.log"
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write("\n--- worker ---\n")
+            traceback.print_exception(type(exc), exc, exc.__traceback__, file=fh)
+    except Exception:
+        pass
+
+
 def set_autostart(enabled: bool) -> None:
     import winreg
 
@@ -98,6 +109,7 @@ class Spinner(QWidget):
 
 class Worker(QObject):
     finished = Signal(object)
+    failed = Signal(str)
 
     def __init__(self, root=None, connector=False, minutes=None, preview_dir=None, items=None):
         super().__init__()
@@ -113,8 +125,10 @@ class Worker(QObject):
                 results = check_items(self.items, self.connector, Path(self.preview_dir))
             else:
                 results = scan_and_check(self.root, self.connector, Path(self.preview_dir), self.minutes)
-        except Exception:
-            results = []
+        except Exception as exc:
+            _log_exception(exc)
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+            return
         self.finished.emit(results)
 
 
@@ -347,7 +361,24 @@ class MainWindow(QMainWindow):
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.finished.connect(self._on_done)
+        self._worker.failed.connect(self._on_scan_failed)
         self._thread.start()
+
+    def _on_scan_failed(self, message: str) -> None:
+        self.start_btn.setEnabled(True)
+        self.spinner.stop()
+        self.loading_row.setVisible(False)
+        self._results = []
+        self.table.setRowCount(0)
+        self.summary.setText("扫描失败")
+        self.preview.setText(f"扫描失败：{message}")
+        self.statusBar().showMessage("扫描失败")
+        if self._thread is not None:
+            self._thread.quit()
+            self._thread.wait(2000)
+            self._thread.deleteLater()
+            self._thread = None
+            self._worker = None
 
     def _on_done(self, results) -> None:
         self.start_btn.setEnabled(True)
@@ -562,9 +593,16 @@ class MainWindow(QMainWindow):
         bad = sum(1 for r in self._results if r.status == "bad")
         err = sum(1 for r in self._results if r.status == "error")
         ok = total - bad - err
+        if total == 0:
+            self.summary.setText("未发现可检查资料")
+            self.preview.setText("未发现可检查资料")
+            self.statusBar().showMessage("扫描完成：未发现可检查资料")
+            return
         self.summary.setText(f"共扫描 {total} 个文件：合格 {ok} 个，不合格 {bad} 个，读取失败 {err} 个")
         self.statusBar().showMessage("扫描完成")
-        if bad:
+        if err > 0:
+            self.preview.setText(f"有 {err} 个文件读取失败，结果不完整，请检查")
+        elif bad > 0:
             self.preview.setText(f"发现 {bad} 个不合格文件，点击对应行查看浏览图")
         else:
             self.preview.setText("全部合格")
