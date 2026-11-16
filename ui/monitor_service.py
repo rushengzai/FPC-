@@ -1,0 +1,252 @@
+"""常驻监控的任务调度：启停、定时快照、增量检查与失败重试。
+
+目录枚举/差异计算在 ui.monitor 的 MonitorScanWorker 里完成；本模块只负责
+调度、把结果应用到界面，以及维护 known/pending 状态。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide2.QtCore import QTimer
+from PySide2.QtWidgets import QMessageBox, QSystemTrayIcon
+
+from ui.monitor import MonitorScanWorker, MonitorState, prime_state
+from ui.scan_controller import MONITOR_TASK_KINDS, Worker
+
+
+class MonitorService:
+    def __init__(self, host, scans, timer):
+        self._host = host
+        self._scans = scans
+        self._timer = timer
+        self.state = MonitorState()
+        self.active = False
+        self.first_tick_done = False
+        self.notify_on_results = True
+        self.queued_stamps: dict = {}
+
+    # ------------------------------------------------------------ 状态
+    def status_text(self) -> str:
+        root = self._host.path_edit.text().strip()
+        interval = max(1, self._timer.interval() // 1000)
+        return f"监控中：{root}（每 {interval} 秒检查一次）"
+
+    def on_watch_toggled(self, checked: bool) -> None:
+        if checked:
+            self.start()
+        else:
+            self.stop()
+
+    def on_tray_monitor(self) -> None:
+        if self.active:
+            self.stop()
+        else:
+            self.start()
+
+    def toggle(self) -> None:
+        if self.active:
+            self.stop()
+        else:
+            self.start()
+
+    def shutdown(self) -> None:
+        """退出路径：只停状态与定时器，不改界面。"""
+        self.active = False
+        self._timer.stop()
+
+    # ------------------------------------------------------------ 启停
+    def start(self) -> None:
+        host = self._host
+        if host._shutting_down or self.active:
+            return
+        if self._scans.busy:
+            host.statusBar().showMessage("正在检查，请稍候再开始监控")
+            host._set_mode(False)
+            return
+        root = host.path_edit.text().strip()
+        if not root or not Path(root).is_dir():
+            QMessageBox.warning(host, "路径无效", "请选择存在的扫描目录。")
+            host._set_mode(False)
+            return
+        self.state.reset()
+        self.active = True
+        self.first_tick_done = False
+        self.queued_stamps = {}
+        host._set_mode(True)
+        host.start_btn.setText("停止监控")
+        host.start_btn.setEnabled(True)
+        host.monitor_action.setText("停止监控")
+        host.tray.setToolTip(f"监控中：{root}")
+        host.statusBar().showMessage("正在准备监控…")
+        host._show_loading("正在准备监控…")
+        # 目录枚举放后台线程，GUI 只等信号。
+        worker = MonitorScanWorker(root, {}, {}, scan_id=self._scans.next_scan_id(), prime=True)
+        if not self._scans.launch(worker, "monitor-prime", self.on_prime, self.on_failed):
+            self.stop()
+
+    def stop(self) -> None:
+        host = self._host
+        was_active = self.active or self._timer.isActive()
+        if not was_active:
+            host._set_mode(False)
+            return
+        self.active = False
+        self._timer.stop()
+        # 关键：让当前 session 失效，迟到结果会被 scan_id 检查丢弃。
+        self._scans.invalidate_active_scan()
+        if self._scans.busy and self._scans.task_kind in MONITOR_TASK_KINDS:
+            self._scans.request_interruption()
+        self.queued_stamps = {}
+        self.first_tick_done = False
+        host._set_mode(False)
+        host.start_btn.setText("开始扫描")
+        host.start_btn.setEnabled(True)
+        host.monitor_action.setText("开始监控")
+        host.tray.setToolTip("鑫盈通达 FPC 工程自检工具")
+        host._hide_loading()
+        host.statusBar().showMessage("监控已停止")
+
+    # ------------------------------------------------------------ 定时快照
+    def tick(self) -> None:
+        """GUI 定时器只负责调度；枚举/差异计算都在 MonitorScanWorker 中。"""
+        host = self._host
+        if host._shutting_down or not self.active:
+            return
+        if self._scans.busy:
+            return
+        root = host.path_edit.text().strip()
+        if not root:
+            return
+        worker = MonitorScanWorker(
+            root,
+            known=self.state.known_copy(),
+            pending=self.state.pending_copy(),
+            scan_id=self._scans.next_scan_id(),
+        )
+        self._scans.launch(worker, "monitor-tick", self.on_snapshot, self.on_failed)
+
+    def on_prime(self, scan_id: int, bundle) -> None:
+        host = self._host
+        self._scans.finish()
+        if scan_id != self._scans.active_scan or not self.active or host._shutting_down:
+            return
+        snapshot = getattr(bundle, "snapshot", {}) if bundle is not None else {}
+        baseline_known = getattr(bundle, "baseline_known", None) if bundle is not None else None
+        if baseline_known is None:
+            # 兼容旧结果对象；正常路径由后台线程算好基线。
+            recent = prime_state(self.state, snapshot)
+        else:
+            self.state.known = dict(baseline_known)
+            self.state.pending = dict(getattr(bundle, "baseline_pending", {}) or {})
+            recent = int(getattr(bundle, "recent_count", len(self.state.pending)))
+        root = host.path_edit.text().strip()
+        host._results.clear()
+        host.preview.clear()
+        self.first_tick_done = False
+        self._timer.start()
+        host.statusBar().showMessage(self.status_text())
+        host.tray.setToolTip(f"监控中：{root}")
+        host._tray_balloon("已开始常驻监控", "只检查新文件；历史资料不重复扫描。",
+                           QSystemTrayIcon.Information, 3000)
+        if recent:
+            host._show_loading(f"发现 {recent} 个最近文件，正在确认…")
+        else:
+            host._hide_loading()
+        # 立即做第二张快照，对最近文件做“连续两次一致”的稳定性确认。
+        QTimer.singleShot(0, self.tick)
+
+    def on_failed(self, scan_id: int, message: str) -> None:
+        host = self._host
+        kind = self._scans.task_kind
+        self._scans.finish()
+        if scan_id != self._scans.active_scan or host._shutting_down:
+            return
+        if not self.active:
+            return
+        if kind == "monitor-prime":
+            self.stop()
+            host.statusBar().showMessage(f"准备监控失败：{message}")
+            host._tray_balloon("监控启动失败", message, QSystemTrayIcon.Warning, 5000)
+            return
+        if not self.first_tick_done:
+            self.first_tick_done = True
+            host._hide_loading()
+            host.summary.setText("监控中，等待重试…")
+        host.statusBar().showMessage(f"监控检查失败，稍后重试：{message}")
+
+    def on_snapshot(self, scan_id: int, bundle) -> None:
+        host = self._host
+        self._scans.finish()
+        if scan_id != self._scans.active_scan or not self.active or host._shutting_down:
+            return
+        plan = getattr(bundle, "plan", None) if bundle is not None else None
+        if plan is None:
+            return
+        self.state.apply_plan(plan)
+        first = not self.first_tick_done
+        self.first_tick_done = True
+        if plan.items:
+            if first:
+                host._show_loading(f"正在检查 {len(plan.items)} 个文件…")
+                host.summary.setText("正在检查最近文件…")
+            else:
+                host.statusBar().showMessage(f"发现 {len(plan.items)} 个新文件，检查中…")
+            self.start_incremental(plan.items, plan.stamps, notify=not first)
+        elif first:
+            host._hide_loading()
+            if self.state.pending:
+                host.summary.setText("监控中，等待文件稳定…")
+                host.preview.setText("监控中，等待文件稳定…")
+            else:
+                host.summary.setText("监控中，等待新文件…")
+                host.preview.setText("监控中，等待新文件…")
+
+    # ------------------------------------------------------------ 增量检查
+    def start_incremental(self, items, stamps, notify: bool = True) -> bool:
+        host = self._host
+        if self._scans.busy or host._shutting_down:
+            return False
+        self.queued_stamps = dict(stamps)
+        self.notify_on_results = bool(notify)
+        worker = Worker(items=items, connector=bool(host.ship_combo.currentData()),
+                        preview_dir=str(host._preview_dir), scan_id=self._scans.next_scan_id())
+        return self._scans.launch(worker, "incremental",
+                                  self.on_incremental_done, self.on_incremental_failed)
+
+    def on_incremental_done(self, scan_id: int, results) -> None:
+        host = self._host
+        queued = self.queued_stamps
+        self.queued_stamps = {}
+        notify = self.notify_on_results
+        self._scans.finish()
+        if scan_id != self._scans.active_scan or not self.active or host._shutting_down:
+            return
+        results = list(results or [])
+        by_path = {str(r.path): r for r in results}
+        for key, stamp in queued.items():
+            result = by_path.get(key)
+            # 只有检查成功（ok / bad）才写 known；error 留在 pending 下一轮重试。
+            if result is not None and result.status != "error":
+                self.state.mark_checked(key, stamp)
+        host._hide_loading()
+        if results:
+            host._results.append(results, incremental=True)
+            host.statusBar().showMessage(self.status_text())
+        else:
+            host.summary.setText("监控中，等待新文件…")
+        if notify:
+            host._notify_bad_results(results)
+
+    def on_incremental_failed(self, scan_id: int, message: str) -> None:
+        host = self._host
+        self.queued_stamps = {}
+        self._scans.finish()
+        if scan_id != self._scans.active_scan or not self.active or host._shutting_down:
+            return
+        # 保持 pending 不动，下一轮快照稳定后会再次检查。
+        if not self.first_tick_done:
+            self.first_tick_done = True
+            host._hide_loading()
+            host.summary.setText("监控中，等待重试…")
+        host.statusBar().showMessage(f"检查失败，稍后重试：{message}")
