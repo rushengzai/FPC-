@@ -16,33 +16,155 @@ GAP_MAX = config.CONNECTOR_GAP_MAX
 
 
 # ------------------------------------------------------------------ 工具
-def _iter_entities(doc):
-    for e in doc.modelspace():
-        yield e
-    for block in doc.blocks:
-        if block.name.startswith("*"):
-            continue
-        for e in block:
+_MAX_BLOCK_DEPTH = 64
+_GEOMETRY_TYPES = (set(config.SHAPE_TYPES) | set(FILL_TYPES)
+                   | {"POINT", "REGION", "3DSOLID", "BODY", "MESH", "SURFACE",
+                      "XLINE", "RAY"})
+
+
+def _note_unsupported(counter, kind):
+    if counter is not None:
+        counter[kind] += 1
+
+
+def _unsupported_detail(unsupported):
+    return "，".join(f"{kind}×{count}" for kind, count in sorted(unsupported.items()))
+
+
+def _iter_entities(doc, unsupported=None):
+    """遍历可见几何：从模型空间出发，遇到 INSERT 递归展开块内实体。
+
+    块内实体经 ezdxf 的 virtual_entities() 应用插入点、旋转、x/y/z 缩放、
+    镜像和 OCS 变换；未被 INSERT 引用的块定义不会出现在结果里。无法展开的
+    块引用记入 unsupported（Counter），不静默丢弃。
+    """
+    yield from _iter_entities_in(doc.modelspace(), unsupported, 0, ())
+
+
+def _iter_entities_in(entities, unsupported, depth, block_stack):
+    for e in entities:
+        if e.dxftype() != "INSERT":
             yield e
+            continue
+        name = ""
+        try:
+            name = str(e.dxf.name)
+        except Exception:
+            pass
+        if depth >= _MAX_BLOCK_DEPTH or name in block_stack:
+            _note_unsupported(unsupported, "INSERT(循环引用或嵌套过深)")
+            continue
+        try:
+            children = list(e.virtual_entities())
+        except Exception:
+            _note_unsupported(unsupported, f"INSERT({name or '?'}无法展开)")
+            continue
+        if not children:
+            continue
+        yield from _iter_entities_in(children, unsupported, depth + 1,
+                                     block_stack + (name,))
 
 
-def _entity_points(e):
-    t = e.dxftype()
+def _bbox_points(e):
+    """用 ezdxf.bbox 求实体真实边界；返回四个角点，失败时返回 []。"""
     try:
-        if t == "LWPOLYLINE":
+        from ezdxf import bbox as ezbbox
+        box = ezbbox.extents([e], fast=False)
+    except Exception:
+        return []
+    if not box.has_data:
+        return []
+    xmin, ymin = float(box.extmin.x), float(box.extmin.y)
+    xmax, ymax = float(box.extmax.x), float(box.extmax.y)
+    return [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)]
+
+
+def _ocs_point(e, x, y, z=0.0):
+    try:
+        p = e.ocs().to_wcs((x, y, z))
+        return (p.x, p.y, p.z)
+    except Exception:
+        return (x, y, z)
+
+
+def _circle_points(e):
+    c = e.dxf.center
+    p = _ocs_point(e, c.x, c.y, c.z)
+    r = float(e.dxf.radius)
+    return [(p[0] - r, p[1] - r), (p[0] + r, p[1] - r),
+            (p[0] + r, p[1] + r), (p[0] - r, p[1] + r)]
+
+
+def _arc_points(e):
+    """按 DXF 逆时针角度范围取起点、终点和经过的象限点。"""
+    c = e.dxf.center
+    r = float(e.dxf.radius)
+    start = float(e.dxf.start_angle) % 360.0
+    end = float(e.dxf.end_angle) % 360.0
+    sweep = (end - start) % 360.0
+    if sweep == 0.0:
+        sweep = 360.0
+    angles = [start, end]
+    for cardinal in (0.0, 90.0, 180.0, 270.0):
+        if (cardinal - start) % 360.0 <= sweep:
+            angles.append(cardinal)
+    points = []
+    for angle in angles:
+        rad = math.radians(angle)
+        p = _ocs_point(e, c.x + r * math.cos(rad), c.y + r * math.sin(rad), c.z)
+        points.append((p[0], p[1]))
+    return points
+
+
+def _vertices_points(e):
+    try:
+        if e.dxftype() == "LWPOLYLINE":
             return [(p[0], p[1]) for p in e.get_points()]
-        if t == "POLYLINE":
+        if e.dxftype() == "POLYLINE":
             return [(v.dxf.location.x, v.dxf.location.y) for v in e.vertices]
-        if t == "LINE":
+        if e.dxftype() == "LINE":
             return [(e.dxf.start.x, e.dxf.start.y), (e.dxf.end.x, e.dxf.end.y)]
-        if t in ("CIRCLE", "ARC"):
-            c = e.dxf.center
-            return [(c.x, c.y)]
-        if t == "SPLINE":
+        if e.dxftype() == "POINT":
+            return [(e.dxf.location.x, e.dxf.location.y)]
+        if e.dxftype() == "SPLINE":
             return [(p[0], p[1]) for p in e.control_points]
     except Exception:
         pass
     return []
+
+
+def _entity_points(e):
+    """返回实体真实边界的采样点；无法提取时返回 []。
+
+    圆/圆弧按几何范围取点；椭圆、多段线、样条等交给 ezdxf.bbox 求真实
+    边界（含 bulge、曲线段），避免只取圆心或控制点导致范围被低估。
+    """
+    t = e.dxftype()
+    if t not in _GEOMETRY_TYPES:
+        return []
+    points = _bbox_points(e)
+    if points:
+        return points
+    try:
+        if t == "CIRCLE":
+            return _circle_points(e)
+        if t == "ARC":
+            return _arc_points(e)
+    except Exception:
+        return []
+    return _vertices_points(e)
+
+
+def _visible_points(doc, unsupported=None):
+    """可见实体的边界点；无法提取边界的几何实体记入 unsupported。"""
+    points = []
+    for e in _iter_entities(doc, unsupported):
+        pts = _entity_points(e)
+        if pts:
+            points.extend(pts)
+        elif e.dxftype() in _GEOMETRY_TYPES:
+            _note_unsupported(unsupported, f"{e.dxftype()}(无边界)")
+    return points
 
 
 def _bbox(points):
@@ -70,8 +192,9 @@ def _solid_from_doc(doc, dxf_error=None) -> list[Issue]:
         return [Issue("error", f"无法解析 DXF：{dxf_error}")]
     found = Counter()
     points = []
+    unsupported = Counter()
     try:
-        for e in _iter_entities(doc):
+        for e in _iter_entities(doc, unsupported):
             if e.dxftype() in FILL_TYPES:
                 found[e.dxftype()] += 1
                 pts = _entity_points(e)
@@ -79,10 +202,14 @@ def _solid_from_doc(doc, dxf_error=None) -> list[Issue]:
                     points.append(pts[0])
     except Exception as exc:
         return [Issue("error", f"读取实体失败：{exc}")]
+    issues = []
     if found:
         detail = "，".join(f"{k}×{v}" for k, v in sorted(found.items()))
-        return [Issue("solid", f"图形是实心的，请重新导出（{detail}）", points)]
-    return []
+        issues.append(Issue("solid", f"图形是实心的，请重新导出（{detail}）", points))
+    if unsupported:
+        detail = _unsupported_detail(unsupported)
+        issues.append(Issue("error", f"无法判定：{detail}，实心检查覆盖不足，需人工确认"))
+    return issues
 
 
 def check_solid(path: Path) -> list[Issue]:
@@ -96,10 +223,9 @@ def _mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
         return [Issue("error", f"无法解析 DXF：{dxf_error}")]
     xs = []
     ys = []
-    for e in doc.modelspace():
-        for x, y in _entity_points(e):
-            xs.append(x)
-            ys.append(y)
+    for x, y in _visible_points(doc):
+        xs.append(x)
+        ys.append(y)
     if not xs:
         return [Issue("error", "文件里没有可识别的图形")]
     center = (sum(xs) / len(xs), sum(ys) / len(ys)) if ys else (0.0, 0.0)
@@ -119,9 +245,7 @@ def check_mirror(path: Path) -> list[Issue]:
 def _ct_mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
     if doc is None:
         return [Issue("error", f"无法解析 DXF：{dxf_error}")]
-    points = []
-    for e in doc.modelspace():
-        points.extend(_entity_points(e))
+    points = _visible_points(doc)
     if not points:
         return [Issue("error", "文件里没有可识别的图形")]
     xs = [p[0] for p in points]
@@ -145,7 +269,7 @@ def _ct_text_mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
         return []
     text_xs = []
     all_xs = []
-    for e in doc.modelspace():
+    for e in _iter_entities(doc):
         if e.dxftype() != "CIRCLE":
             continue
         try:
@@ -181,7 +305,7 @@ def _bottom_text_mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
         return []
     text_xs = []
     all_xs = []
-    for e in doc.modelspace():
+    for e in _iter_entities(doc):
         if e.dxftype() != "CIRCLE":
             continue
         try:
@@ -214,9 +338,11 @@ def check_bottom_text_mirror(path: Path) -> list[Issue]:
 def _board_from_doc(doc, dxf_error=None) -> list[Issue]:
     if doc is None:
         return [Issue("error", f"无法解析 DXF：{dxf_error}")]
-    points = []
-    for e in _iter_entities(doc):
-        points.extend(_entity_points(e))
+    unsupported = Counter()
+    points = _visible_points(doc, unsupported)
+    if unsupported:
+        detail = _unsupported_detail(unsupported)
+        return [Issue("error", f"无法判定：图形覆盖不足（{detail}），无法提取真实范围，需人工确认")]
     if not points:
         return [Issue("error", "文件里没有可识别的图形")]
     xmin, _ymin, xmax, _ymax = _bbox(points)

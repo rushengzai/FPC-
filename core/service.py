@@ -10,17 +10,14 @@ from .render import render_dxf
 from .scanner import collect_models
 
 
-_BOTTOM_RE = re.compile(r"(?:^|[^a-z0-9])(cb|ym-2|ym2)(?:[^a-z0-9]|$)")
-_CT_RE = re.compile(r"(?:^|[^a-z0-9])ct\d*(?=[^a-z0-9]|$)")
-
-
 def _is_bottom(name: str) -> bool:
-    """按分隔符 token 识别底层文件，避免 Scb 之类的子串误匹配。"""
-    return bool(_BOTTOM_RE.search(name.lower()))
+    """底层文件：文件名含 cb / ym-2 / ym2（料号以 S 结尾时形如 Scb，也属于底层）。"""
+    n = name.lower()
+    return ("cb" in n) or ("ym-2" in n) or ("ym2" in n)
 
 
 def _is_ct(name: str) -> bool:
-    return bool(_CT_RE.search(name.lower()))
+    return "ct" in name.lower()
 
 
 def _is_connector_target(path: Path) -> bool:

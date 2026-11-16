@@ -31,8 +31,8 @@ from PySide2.QtWidgets import (
 
 import config
 from core.models import FileResult
-from core.scanner import collect_models
 from core.service import check_items, scan_and_check
+from ui.monitor import FileStamp, MonitorScanWorker, MonitorState, prime_state
 from ui.settings_dialog import SettingsDialog
 from ui.style import STYLE, card_shadow
 
@@ -41,6 +41,8 @@ STATUS_COLOR = {"ok": "#15803d", "bad": "#dc2626", "error": "#b45309"}
 
 AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTOSTART_NAME = "FPCInspect"
+
+MONITOR_TASK_KINDS = ("monitor-prime", "monitor-tick", "incremental")
 
 
 def _log_exception(exc: BaseException) -> None:
@@ -140,12 +142,19 @@ class MainWindow(QMainWindow):
         self.resize(1340, 800)
         self._cfg = config.load()
         self._results: list[FileResult] = []
-        self._known: dict[str, float] = {}
+        self._monitor = MonitorState()
+        self._monitor_active = False
+        self._first_tick_done = False
+        self._notify_on_results = True
+        self._queued_stamps: dict[str, FileStamp] = {}
         self._syncing = False
         self._scan_seq = 0
         self._active_scan = 0
         self._thread: QThread | None = None
-        self._worker: Worker | None = None
+        self._worker: QObject | None = None
+        self._task_kind = ""
+        self._shutting_down = False
+        self._stuck_threads: list[QThread] = []
         self._preview_dir = Path(tempfile.gettempdir()) / "fpc_inspect_preview"
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._monitor_tick)
@@ -351,8 +360,94 @@ class MainWindow(QMainWindow):
         self._active_scan = self._scan_seq
         return self._scan_seq
 
+    def _invalidate_active_scan(self) -> None:
+        """让当前 session 失效：自增 id，之后到达的旧任务结果一律丢弃。"""
+        self._scan_seq += 1
+        self._active_scan = self._scan_seq
+
+    def _set_mode(self, watch: bool) -> None:
+        self._syncing = True
+        try:
+            if watch:
+                self.rb_watch.setChecked(True)
+            else:
+                self.rb_manual.setChecked(True)
+        finally:
+            self._syncing = False
+
+    def _show_loading(self, text: str = "正在扫描…") -> None:
+        self.loading_label.setText(text)
+        self.loading_row.setVisible(True)
+        self.spinner.start()
+
+    def _hide_loading(self) -> None:
+        self.spinner.stop()
+        self.loading_row.setVisible(False)
+
+    def _monitor_status(self) -> str:
+        root = self.path_edit.text().strip()
+        interval = max(1, self._timer.interval() // 1000)
+        return f"监控中：{root}（每 {interval} 秒检查一次）"
+
+    def _launch_worker(self, worker: QObject, kind: str, on_finished, on_failed) -> bool:
+        if self._thread is not None or self._shutting_down:
+            return False
+        self._task_kind = kind
+        self._worker = worker
+        thread = QThread(self)
+        self._thread = thread
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(on_finished)
+        worker.failed.connect(on_failed)
+        # 线程结束后由 Qt 回收 worker / QThread，避免跨线程 delete。
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.start()
+        return True
+
+    def _finish_worker(self) -> None:
+        """当前任务已经发回结果，退出其线程并清空引用。"""
+        thread = self._thread
+        self._thread = None
+        self._worker = None
+        self._task_kind = ""
+        if thread is None:
+            return
+        thread.quit()
+        if not thread.wait(5000):
+            thread.requestInterruption()
+            if not thread.wait(2000):
+                _log_exception(RuntimeError("后台线程未在超时内结束，保留引用等待退出时清理"))
+                self._stuck_threads.append(thread)
+
+    def _wait_current_task(self, timeout_ms: int = 10000) -> None:
+        """退出前停止并等待当前后台任务，避免销毁仍在运行的 QThread。"""
+        thread = self._thread
+        self._thread = None
+        self._worker = None
+        self._task_kind = ""
+        if thread is not None:
+            thread.requestInterruption()
+            thread.quit()
+            if not thread.wait(timeout_ms):
+                _log_exception(RuntimeError("退出时后台线程未在超时内结束"))
+                # 最后手段：只在进程退出路径使用，避免 Qt 销毁运行中的 QThread。
+                thread.terminate()
+                thread.wait(1000)
+        for extra in list(self._stuck_threads):
+            extra.requestInterruption()
+            if extra.wait(1000):
+                self._stuck_threads.remove(extra)
+
     def _start_scan(self) -> None:
+        if self._shutting_down:
+            return
         if self._thread is not None:
+            self.statusBar().showMessage("正在检查，请稍候…")
+            return
+        if self._monitor_active:
+            self.statusBar().showMessage("请先停止常驻监控")
             return
         root = self.path_edit.text().strip()
         if not root or not Path(root).is_dir():
@@ -363,50 +458,35 @@ class MainWindow(QMainWindow):
         self.preview.clear()
         self.summary.setText("扫描中…")
         self.start_btn.setEnabled(False)
-        self.loading_row.setVisible(True)
-        self.spinner.start()
-        self._worker = Worker(root, bool(self.ship_combo.currentData()),
-                              self.time_combo.currentData(), str(self._preview_dir),
-                              scan_id=self._next_scan_id())
-        self._thread = QThread(self)
-        self._worker.moveToThread(self._thread)
-        self._thread.started.connect(self._worker.run)
-        self._worker.finished.connect(self._on_done)
-        self._worker.failed.connect(self._on_scan_failed)
-        self._thread.start()
+        self._show_loading("正在扫描…")
+        worker = Worker(root, bool(self.ship_combo.currentData()),
+                        self.time_combo.currentData(), str(self._preview_dir),
+                        scan_id=self._next_scan_id())
+        if not self._launch_worker(worker, "scan", self._on_done, self._on_scan_failed):
+            self.start_btn.setEnabled(True)
+            self._hide_loading()
+            self.summary.setText("扫描未启动")
 
     def _on_scan_failed(self, scan_id: int, message: str) -> None:
-        if scan_id != self._active_scan:
+        self._finish_worker()
+        if scan_id != self._active_scan or self._shutting_down:
             return
         self.start_btn.setEnabled(True)
-        self.spinner.stop()
-        self.loading_row.setVisible(False)
+        self._hide_loading()
         self._results = []
         self.table.setRowCount(0)
         self.summary.setText("扫描失败")
         self.preview.setText(f"扫描失败：{message}")
         self.statusBar().showMessage("扫描失败")
-        if self._thread is not None:
-            self._thread.quit()
-            self._thread.wait(2000)
-            self._thread.deleteLater()
-            self._thread = None
-            self._worker = None
 
     def _on_done(self, scan_id: int, results) -> None:
-        if scan_id != self._active_scan:
+        self._finish_worker()
+        if scan_id != self._active_scan or self._shutting_down:
             return
         self.start_btn.setEnabled(True)
-        self.spinner.stop()
-        self.loading_row.setVisible(False)
+        self._hide_loading()
         self._results = list(results)
         self._fill_table()
-        if self._thread is not None:
-            self._thread.quit()
-            self._thread.wait(2000)
-            self._thread.deleteLater()
-            self._thread = None
-            self._worker = None
 
     # ------------------------------------------------------------- 监控
     def _on_watch_toggled(self, checked: bool) -> None:
@@ -418,143 +498,199 @@ class MainWindow(QMainWindow):
             self._stop_monitor()
 
     def _on_tray_monitor(self) -> None:
-        if self._timer.isActive():
+        if self._monitor_active:
             self._stop_monitor()
         else:
             self._start_monitor()
 
     def _toggle_monitor(self) -> None:
-        if self._timer.isActive():
+        if self._monitor_active:
             self._stop_monitor()
         else:
             self._start_monitor()
 
     def _start_monitor(self) -> None:
-        if self._timer.isActive():
+        if self._shutting_down or self._monitor_active:
+            return
+        if self._thread is not None:
+            self.statusBar().showMessage("正在检查，请稍候再开始监控")
+            self._set_mode(False)
             return
         root = self.path_edit.text().strip()
         if not root or not Path(root).is_dir():
             QMessageBox.warning(self, "路径无效", "请选择存在的扫描目录。")
+            self._set_mode(False)
             return
-        try:
-            self._known.clear()
-            self._prime_known(root)
-        except Exception as exc:
-            self.statusBar().showMessage(f"准备监控失败：{exc}")
-            return
-        self._timer.start()
-        self._syncing = True
-        self.rb_watch.setChecked(True)
-        self._syncing = False
+        self._monitor.reset()
+        self._monitor_active = True
+        self._first_tick_done = False
+        self._queued_stamps = {}
+        self._set_mode(True)
         self.start_btn.setText("停止监控")
+        self.start_btn.setEnabled(True)
         self.monitor_action.setText("停止监控")
         self.tray.setToolTip(f"监控中：{root}")
-        self.tray.showMessage("已开始常驻监控", "只检查最新建立的文件，历史资料不重复扫描。",
-                              QSystemTrayIcon.Information, 3000)
-        self.statusBar().showMessage(f"监控中：{root}（每 {self._timer.interval() // 1000} 秒检查一次）")
-        self._scan_latest(root)
+        self.statusBar().showMessage("正在准备监控…")
+        self._show_loading("正在准备监控…")
+        # 目录枚举放后台线程，GUI 只等信号。
+        worker = MonitorScanWorker(root, {}, {}, scan_id=self._next_scan_id(), prime=True)
+        if not self._launch_worker(worker, "monitor-prime",
+                                   self._on_monitor_prime, self._on_monitor_failed):
+            self._stop_monitor()
 
     def _stop_monitor(self) -> None:
-        if not self._timer.isActive():
+        was_active = self._monitor_active or self._timer.isActive()
+        if not was_active:
+            self._set_mode(False)
             return
+        self._monitor_active = False
         self._timer.stop()
-        self._syncing = True
-        self.rb_manual.setChecked(True)
-        self._syncing = False
+        # 关键：让当前 session 失效，迟到结果会被 scan_id 检查丢弃。
+        self._invalidate_active_scan()
+        if self._thread is not None and self._task_kind in MONITOR_TASK_KINDS:
+            self._thread.requestInterruption()
+        self._queued_stamps = {}
+        self._first_tick_done = False
+        self._set_mode(False)
         self.start_btn.setText("开始扫描")
+        self.start_btn.setEnabled(True)
         self.monitor_action.setText("开始监控")
         self.tray.setToolTip("鑫盈通达 FPC 工程自检工具")
+        self._hide_loading()
         self.statusBar().showMessage("监控已停止")
 
-    def _scan_latest(self, root: str) -> None:
-        """启动监控时只检查最近 10 分钟内新建/修改的文件。"""
-        if self._thread is not None:
-            return
-        self.table.setRowCount(0)
-        self._results.clear()
-        self.preview.clear()
-        self.summary.setText("正在检查最新文件…")
-        self.start_btn.setEnabled(False)
-        self.loading_row.setVisible(True)
-        self.spinner.start()
-        self._worker = Worker(root, bool(self.ship_combo.currentData()), 10, str(self._preview_dir),
-                              scan_id=self._next_scan_id())
-        self._thread = QThread(self)
-        self._worker.moveToThread(self._thread)
-        self._thread.started.connect(self._worker.run)
-        self._worker.finished.connect(self._on_done)
-        self._thread.start()
-
-    def _prime_known(self, root: str) -> None:
-        self._known.clear()
-        try:
-            models = collect_models(Path(root))
-        except Exception:
-            return
-        for mf in models:
-            for p in mf.jg + mf.gerber + mf.drl:
-                try:
-                    self._known[str(p)] = p.stat().st_mtime
-                except OSError:
-                    pass
-
     def _monitor_tick(self) -> None:
-        try:
-            self._monitor_tick_impl()
-        except Exception:
-            pass
-
-    def _monitor_tick_impl(self) -> None:
+        """GUI 定时器只负责调度；枚举/差异计算都在 MonitorScanWorker 中。"""
+        if self._shutting_down or not self._monitor_active:
+            return
         if self._thread is not None:
             return
         root = self.path_edit.text().strip()
-        if not root or not Path(root).is_dir():
+        if not root:
             return
-        changed: list[tuple] = []
-        seen = set()
-        for mf in collect_models(Path(root)):
-            for p, kind in [(p, "jg") for p in mf.jg] + [(p, "gerber") for p in mf.gerber] + [(p, "drl") for p in mf.drl]:
-                key = str(p)
-                seen.add(key)
-                try:
-                    mtime = p.stat().st_mtime
-                except OSError:
-                    continue
-                if self._known.get(key) != mtime:
-                    changed.append((mf.model, mf.version, p, kind, mf.drl))
-                self._known[key] = mtime
-        for key in list(self._known):
-            if key not in seen:
-                del self._known[key]
-        if not changed:
-            return
-        self._start_incremental(changed)
+        worker = MonitorScanWorker(
+            root,
+            known=self._monitor.known_copy(),
+            pending=self._monitor.pending_copy(),
+            scan_id=self._next_scan_id(),
+        )
+        self._launch_worker(worker, "monitor-tick",
+                            self._on_monitor_snapshot, self._on_monitor_failed)
 
-    def _start_incremental(self, items) -> None:
-        if self._thread is not None:
+    def _on_monitor_prime(self, scan_id: int, bundle) -> None:
+        self._finish_worker()
+        if scan_id != self._active_scan or not self._monitor_active or self._shutting_down:
             return
-        self._worker = Worker(items=items, connector=bool(self.ship_combo.currentData()),
-                              preview_dir=str(self._preview_dir), scan_id=self._next_scan_id())
-        self._thread = QThread(self)
-        self._worker.moveToThread(self._thread)
-        self._thread.started.connect(self._worker.run)
-        self._worker.finished.connect(self._on_incremental_done)
-        self._thread.start()
+        snapshot = getattr(bundle, "snapshot", {}) if bundle is not None else {}
+        recent = prime_state(self._monitor, snapshot)
+        root = self.path_edit.text().strip()
+        self.table.setRowCount(0)
+        self._results.clear()
+        self.preview.clear()
+        self._first_tick_done = False
+        self._timer.start()
+        self.statusBar().showMessage(self._monitor_status())
+        self.tray.setToolTip(f"监控中：{root}")
+        self.tray.showMessage("已开始常驻监控", "只检查新文件；历史资料不重复扫描。",
+                              QSystemTrayIcon.Information, 3000)
+        if recent:
+            self._show_loading(f"发现 {recent} 个最近文件，正在确认…")
+        else:
+            self._hide_loading()
+        # 立即做第二张快照，对最近文件做“连续两次一致”的稳定性确认。
+        QTimer.singleShot(0, self._monitor_tick)
+
+    def _on_monitor_failed(self, scan_id: int, message: str) -> None:
+        kind = self._task_kind
+        self._finish_worker()
+        if scan_id != self._active_scan or self._shutting_down:
+            return
+        if not self._monitor_active:
+            return
+        if kind == "monitor-prime":
+            self._stop_monitor()
+            self.statusBar().showMessage(f"准备监控失败：{message}")
+            self.tray.showMessage("监控启动失败", message, QSystemTrayIcon.Warning, 5000)
+            return
+        if not self._first_tick_done:
+            self._first_tick_done = True
+            self._hide_loading()
+            self.summary.setText("监控中，等待重试…")
+        self.statusBar().showMessage(f"监控检查失败，稍后重试：{message}")
+
+    def _on_monitor_snapshot(self, scan_id: int, bundle) -> None:
+        self._finish_worker()
+        if scan_id != self._active_scan or not self._monitor_active or self._shutting_down:
+            return
+        plan = getattr(bundle, "plan", None) if bundle is not None else None
+        if plan is None:
+            return
+        self._monitor.apply_plan(plan)
+        first = not self._first_tick_done
+        self._first_tick_done = True
+        if plan.items:
+            if first:
+                self._show_loading(f"正在检查 {len(plan.items)} 个文件…")
+                self.summary.setText("正在检查最近文件…")
+            else:
+                self.statusBar().showMessage(f"发现 {len(plan.items)} 个新文件，检查中…")
+            self._start_incremental(plan.items, plan.stamps, notify=not first)
+        elif first:
+            self._hide_loading()
+            if self._monitor.pending:
+                self.summary.setText("监控中，等待文件稳定…")
+                self.preview.setText("监控中，等待文件稳定…")
+            else:
+                self.summary.setText("监控中，等待新文件…")
+                self.preview.setText("监控中，等待新文件…")
+
+    def _start_incremental(self, items, stamps, notify: bool = True) -> bool:
+        if self._thread is not None or self._shutting_down:
+            return False
+        self._queued_stamps = dict(stamps)
+        self._notify_on_results = bool(notify)
+        worker = Worker(items=items, connector=bool(self.ship_combo.currentData()),
+                        preview_dir=str(self._preview_dir), scan_id=self._next_scan_id())
+        return self._launch_worker(worker, "incremental",
+                                   self._on_incremental_done, self._on_incremental_failed)
 
     def _on_incremental_done(self, scan_id: int, results) -> None:
-        if scan_id != self._active_scan:
+        queued = self._queued_stamps
+        self._queued_stamps = {}
+        notify = self._notify_on_results
+        self._finish_worker()
+        if scan_id != self._active_scan or not self._monitor_active or self._shutting_down:
             return
-        self._append_results(results)
-        bad = [r for r in results if r.status == "bad"]
-        if bad:
-            lines = [f"{r.model}：{r.path.name}" for r in bad[:5]]
-            self._notify("发现不合格文件", "\n".join(lines))
-        if self._thread is not None:
-            self._thread.quit()
-            self._thread.wait(2000)
-            self._thread.deleteLater()
-            self._thread = None
-            self._worker = None
+        results = list(results or [])
+        by_path = {str(r.path): r for r in results}
+        for key, stamp in queued.items():
+            result = by_path.get(key)
+            # 只有检查成功（ok / bad）才写 known；error 留在 pending 下一轮重试。
+            if result is not None and result.status != "error":
+                self._monitor.mark_checked(key, stamp)
+        self._hide_loading()
+        if results:
+            self._append_results(results)
+            self.statusBar().showMessage(self._monitor_status())
+        else:
+            self.summary.setText("监控中，等待新文件…")
+        if notify:
+            bad = [r for r in results if r.status == "bad"]
+            if bad:
+                lines = [f"{r.model}：{r.path.name}" for r in bad[:5]]
+                self._notify("发现不合格文件", "\n".join(lines))
+
+    def _on_incremental_failed(self, scan_id: int, message: str) -> None:
+        self._queued_stamps = {}
+        self._finish_worker()
+        if scan_id != self._active_scan or not self._monitor_active or self._shutting_down:
+            return
+        # 保持 pending 不动，下一轮快照稳定后会再次检查。
+        if not self._first_tick_done:
+            self._first_tick_done = True
+            self._hide_loading()
+            self.summary.setText("监控中，等待重试…")
+        self.statusBar().showMessage(f"检查失败，稍后重试：{message}")
 
     def _notify(self, title: str, msg: str) -> None:
         mode = self._cfg.get("notify", "balloon")
@@ -582,14 +718,25 @@ class MainWindow(QMainWindow):
         self._update_summary()
 
     def _append_results(self, results) -> None:
+        index = {str(r.path): i for i, r in enumerate(self._results)}
         for r in results:
-            self._results.append(r)
-            self._insert_row(r)
+            key = str(r.path)
+            if key in index:
+                row = index[key]
+                self._results[row] = r
+                self._fill_row(row, r)
+            else:
+                index[key] = len(self._results)
+                self._results.append(r)
+                self._insert_row(r)
         self._update_summary()
 
     def _insert_row(self, r: FileResult) -> None:
         row = self.table.rowCount()
         self.table.insertRow(row)
+        self._fill_row(row, r)
+
+    def _fill_row(self, row: int, r: FileResult) -> None:
         self.table.setItem(row, 0, QTableWidgetItem(r.model))
         name_item = QTableWidgetItem(r.path.name)
         name_item.setToolTip(str(r.path))
@@ -653,7 +800,11 @@ class MainWindow(QMainWindow):
             self._show_window()
 
     def _quit_app(self) -> None:
+        self._shutting_down = True
+        self._monitor_active = False
         self._timer.stop()
+        self._invalidate_active_scan()
+        self._wait_current_task()
         self.tray.hide()
         QApplication.instance().quit()
 
