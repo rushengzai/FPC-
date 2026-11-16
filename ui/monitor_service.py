@@ -25,6 +25,8 @@ class MonitorService:
         self.first_tick_done = False
         self.notify_on_results = True
         self.queued_stamps: dict = {}
+        # 旧 Worker 线程清理期间 start_incremental 会被 busy 拒绝：先排队，线程退出后重试。
+        self._deferred = None  # (items, stamps, notify, retries)
 
     # ------------------------------------------------------------ 状态
     def status_text(self) -> str:
@@ -54,6 +56,7 @@ class MonitorService:
         """退出路径：只停状态与定时器，不改界面。"""
         self.active = False
         self._timer.stop()
+        self._deferred = None
 
     # ------------------------------------------------------------ 启停
     def start(self) -> None:
@@ -98,6 +101,7 @@ class MonitorService:
         if self._scans.busy and self._scans.task_kind in MONITOR_TASK_KINDS:
             self._scans.request_interruption()
         self.queued_stamps = {}
+        self._deferred = None
         self.first_tick_done = False
         host._set_mode(False)
         host.start_btn.setText("开始扫描")
@@ -192,7 +196,11 @@ class MonitorService:
                 host.summary.setText("正在检查最近文件…")
             else:
                 host.statusBar().showMessage(f"发现 {len(plan.items)} 个新文件，检查中…")
-            self.start_incremental(plan.items, plan.stamps, notify=not first)
+            notify = not first
+            if not self.start_incremental(plan.items, plan.stamps, notify=notify):
+                # 旧 Worker 线程还没真正退出：排队等线程收尾后立即重试，不丢这次检查。
+                self._deferred = (list(plan.items), dict(plan.stamps), notify, 0)
+                QTimer.singleShot(50, self._retry_deferred)
         elif first:
             host._hide_loading()
             if self.state.pending:
@@ -201,6 +209,26 @@ class MonitorService:
             else:
                 host.summary.setText("监控中，等待新文件…")
                 host.preview.setText("监控中，等待新文件…")
+
+    def _retry_deferred(self) -> None:
+        """被 busy 拒绝的增量检查，在旧线程退出后重试（最多约 5 秒）。"""
+        deferred = self._deferred
+        if deferred is None:
+            return
+        host = self._host
+        if not self.active or host._shutting_down:
+            self._deferred = None
+            return
+        items, stamps, notify, retries = deferred
+        if self.start_incremental(items, stamps, notify):
+            self._deferred = None
+            return
+        if retries >= 100:
+            self._deferred = None
+            host.statusBar().showMessage("监控检查未能启动，稍后重试")
+            return
+        self._deferred = (items, stamps, notify, retries + 1)
+        QTimer.singleShot(50, self._retry_deferred)
 
     # ------------------------------------------------------------ 增量检查
     def start_incremental(self, items, stamps, notify: bool = True) -> bool:
