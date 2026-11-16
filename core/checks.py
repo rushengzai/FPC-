@@ -100,6 +100,27 @@ def check_mirror(path: Path) -> list[Issue]:
     return [Issue("mirror", "镜像异常：图形跨越 x=0 两侧", [center])]
 
 
+# ------------------------------------------------------------------ 2b CT 镜像
+def check_ct_mirror(path: Path) -> list[Issue]:
+    """顶层 CT 资料应位于 x 轴正区：整体在 0 左侧=被镜像，跨越 x=0=异常。"""
+    try:
+        doc = _read_dxf(path)
+    except Exception as exc:
+        return [Issue("error", f"无法解析 DXF：{exc}")]
+    points = []
+    for e in doc.modelspace():
+        points.extend(_entity_points(e))
+    if not points:
+        return [Issue("error", "文件里没有可识别的图形")]
+    xs = [p[0] for p in points]
+    center = (sum(xs) / len(xs), sum(p[1] for p in points) / len(points))
+    if max(xs) <= config.MIRROR_TOL:
+        return [Issue("ct_mirror", "顶层资料被镜像了（图形在 0 的左侧）", [center])]
+    if min(xs) < -config.MIRROR_TOL:
+        return [Issue("ct_mirror", "顶层资料镜像异常（图形跨越 x=0）", [center])]
+    return []
+
+
 # ------------------------------------------------------------------ 3 整板（DXF）
 def check_board_dxf(path: Path) -> list[Issue]:
     try:

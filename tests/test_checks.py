@@ -58,6 +58,20 @@ class TestChecks(unittest.TestCase):
             issues = checks.check_board_dxf(p)
             self.assertTrue(any(i.rule == "board" for i in issues))
 
+    def test_ct_mirror_ok(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = self._make_dxf(td, "ct.dxf",
+                               lambda msp: msp.add_lwpolyline([(1, 0), (100, 0), (100, 100), (1, 1)]))
+            self.assertEqual(checks.check_ct_mirror(p), [])
+
+    def test_ct_mirror_bad(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = self._make_dxf(td, "ct2.dxf",
+                               lambda msp: msp.add_lwpolyline([(-100, 0), (-1, 0), (-1, 100), (-100, 1)]))
+            issues = checks.check_ct_mirror(p)
+            self.assertTrue(any(i.rule == "ct_mirror" for i in issues))
+            self.assertIn("0 的左侧", issues[0].message)
+
     @unittest.skipUnless(GKO2.exists(), "gko2 样例不存在")
     def test_connector_ok(self):
         self.assertEqual(checks.check_connector(GKO2), [])

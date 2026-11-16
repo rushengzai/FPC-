@@ -39,6 +39,8 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
             issues = checks.check_solid(path) + checks.check_board_dxf(path)
             if _is_bottom(path.name):
                 issues += checks.check_mirror(path)
+            if "ct" in path.stem.lower():
+                issues += checks.check_ct_mirror(path)
             if connector_mode and "gko" in path.stem.lower():
                 issues += checks.check_connector(path)
         elif kind == "gerber":
