@@ -135,9 +135,9 @@ def _ct_text_mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
         return []
     bbox_center = (min(all_xs) + max(all_xs)) / 2
     text_center = sum(text_xs) / len(text_xs)
-    if text_center > bbox_center + 5.0:
+    if text_center < bbox_center - 5.0:
         return [Issue("ct_text_mirror",
-                      "顶层资料文字标记被镜像（料号文字跑到图形右侧）",
+                      "顶层资料文字标记被镜像（料号文字跑到图形左侧）",
                       [(text_center, 0.0)])]
     return []
 
