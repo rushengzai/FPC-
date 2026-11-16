@@ -14,6 +14,21 @@ def _is_bottom(name: str) -> bool:
     return ("cb" in n) or ("ym-2" in n) or ("ym2" in n)
 
 
+def _is_connector_target(path: Path) -> bool:
+    """连片出货时只检查 gko2（或唯一的一个 gko），gko1 不检查。"""
+    stem = path.stem.lower()
+    if "gko" not in stem:
+        return False
+    if "gko2" in stem:
+        return True
+    if "gko1" in stem:
+        try:
+            return not any("gko2" in p.stem.lower() for p in path.parent.glob("*.dxf"))
+        except OSError:
+            return True
+    return True
+
+
 def _status(issues: list[Issue]) -> str:
     if any(i.rule == "error" for i in issues):
         return "error"
@@ -57,7 +72,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                 issues += checks._mirror_from_doc(doc, dxf_error)
             if "ct" in path.stem.lower():
                 issues += checks._ct_mirror_from_doc(doc, dxf_error)
-            if connector_mode and "gko" in path.stem.lower():
+            if connector_mode and _is_connector_target(path):
                 issues += checks._connector_from_doc(doc, dxf_error)
         elif kind == "gerber":
             issues = checks.check_board_gerber(path)
@@ -100,10 +115,4 @@ def scan_and_check(root: str, connector_mode: bool = False, preview_dir: Path | 
             items.append((mf.model, mf.version, p, "gerber", mf.drl))
         for p in _filter(mf.drl):
             items.append((mf.model, mf.version, p, "drl", mf.drl))
-        if connector_mode and mf.jg:
-            gko_files = [p for p in mf.jg if "gko" in p.stem.lower()]
-            if gko_files:
-                gko2 = [p for p in gko_files if "gko2" in p.stem.lower()]
-                target = gko2[0] if gko2 else gko_files[0]
-                items.append((mf.model, mf.version, target, "jg", mf.drl))
     return check_items(items, connector_mode, preview_dir)
