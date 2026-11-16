@@ -510,7 +510,16 @@ class MainWindow(QMainWindow):
         if mode == "off":
             return
         if mode == "dialog":
-            QMessageBox.warning(self, title, msg)
+            box = QMessageBox()
+            box.setWindowTitle(title)
+            box.setText(msg)
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+            box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+            self._notify_box = box
+            box.show()
+            box.raise_()
+            box.activateWindow()
         else:
             self.tray.showMessage(title, msg, QSystemTrayIcon.MessageIcon.Warning, 8000)
 

@@ -26,7 +26,13 @@ def _install_excepthook() -> None:
 
 def main() -> int:
     _install_excepthook()
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("XYTD.FPCInspect")
+    except Exception:
+        pass
     app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("FPCInspect")
     win = MainWindow()
     win.show()
