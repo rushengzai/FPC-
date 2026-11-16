@@ -5,70 +5,62 @@ import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRectF, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QFileDialog,
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QRadioButton,
     QSplitter,
+    QSystemTrayIcon,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+import config
 from core.models import FileResult
-from core.service import scan_and_check
+from core.scanner import collect_models
+from core.service import check_items, scan_and_check
+from ui.settings_dialog import SettingsDialog
+from ui.style import STYLE, card_shadow
 
 STATUS_TEXT = {"ok": "合格", "bad": "不合格", "error": "读取失败"}
 STATUS_COLOR = {"ok": "#15803d", "bad": "#dc2626", "error": "#b45309"}
 
-STYLE = """
-QMainWindow { background: #eef3f2; }
-QWidget { font-family: "Microsoft YaHei UI", "Microsoft YaHei"; font-size: 13px; color: #1f2937; }
-QFrame#card { background: #ffffff; border-radius: 14px; }
-QLineEdit { background: #f7faf9; border: 1px solid #dfe8e5; border-radius: 9px; padding: 8px 12px; }
-QLineEdit:focus { border: 1px solid #2b7a78; background: #ffffff; }
-QPushButton { background: #ffffff; border: 1px solid #dfe8e5; border-radius: 9px; padding: 8px 16px; }
-QPushButton:hover { background: #f0f6f4; border-color: #2b7a78; }
-QPushButton:pressed { background: #e4efec; }
-QPushButton#primary { background: #2b7a78; color: #ffffff; border: none; font-weight: 600; }
-QPushButton#primary:hover { background: #236662; }
-QPushButton#primary:pressed { background: #1c524f; }
-QPushButton#primary:disabled { background: #a9c9c4; }
-QComboBox { background: #f7faf9; border: 1px solid #dfe8e5; border-radius: 9px; padding: 6px 12px; }
-QComboBox:hover { border-color: #2b7a78; }
-QComboBox QAbstractItemView { background: #ffffff; border: 1px solid #dfe8e5; selection-background-color: #e6f2ef; selection-color: #1f2937; outline: 0; }
-QRadioButton { spacing: 7px; }
-QTableWidget { background: #ffffff; border: none; alternate-background-color: #f7faf9; }
-QTableWidget::item { padding: 6px 10px; border-bottom: 1px solid #f0f4f3; }
-QTableWidget::item:selected { background: #e6f2ef; color: #1f2937; }
-QHeaderView::section { background: #ffffff; border: none; border-bottom: 1px solid #e2eae7; padding: 10px 10px; font-weight: 600; color: #4b5563; }
-QSplitter::handle { background: transparent; width: 12px; }
-QScrollBar:vertical { background: transparent; width: 9px; margin: 2px; }
-QScrollBar::handle:vertical { background: #cfdbd8; border-radius: 4px; min-height: 32px; }
-QScrollBar::handle:vertical:hover { background: #a9bdb8; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-QScrollBar:horizontal { background: transparent; height: 9px; margin: 2px; }
-QScrollBar::handle:horizontal { background: #cfdbd8; border-radius: 4px; min-width: 32px; }
-QScrollBar::handle:horizontal:hover { background: #a9bdb8; }
-QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
-QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
-QStatusBar { background: transparent; color: #6b7280; }
-QLabel#preview { background: #fbfdfc; border: 1.5px dashed #cfdcd8; border-radius: 14px; color: #8294a0; }
-QLabel#summary { color: #4b5563; }
-"""
+AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_NAME = "FPCInspect"
+
+
+def set_autostart(enabled: bool) -> None:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            if enabled:
+                if getattr(sys, "frozen", False):
+                    cmd = f'"{sys.executable}"'
+                else:
+                    cmd = f'"{sys.executable}" "{Path(sys.argv[0]).resolve()}"'
+                winreg.SetValueEx(key, AUTOSTART_NAME, 0, winreg.REG_SZ, cmd)
+            else:
+                try:
+                    winreg.DeleteValue(key, AUTOSTART_NAME)
+                except FileNotFoundError:
+                    pass
+    except Exception:
+        pass
 
 
 class Spinner(QWidget):
@@ -107,27 +99,23 @@ class Spinner(QWidget):
 class Worker(QObject):
     finished = Signal(object)
 
-    def __init__(self, root: str, connector: bool, minutes, preview_dir: str):
+    def __init__(self, root=None, connector=False, minutes=None, preview_dir=None, items=None):
         super().__init__()
         self.root = root
         self.connector = connector
         self.minutes = minutes
         self.preview_dir = preview_dir
+        self.items = items
 
     def run(self):
         try:
-            results = scan_and_check(self.root, self.connector, Path(self.preview_dir), self.minutes)
+            if self.items is not None:
+                results = check_items(self.items, self.connector, Path(self.preview_dir))
+            else:
+                results = scan_and_check(self.root, self.connector, Path(self.preview_dir), self.minutes)
         except Exception:
             results = []
         self.finished.emit(results)
-
-
-def _shadow(widget: QWidget, blur: int = 26, dy: int = 5) -> None:
-    effect = QGraphicsDropShadowEffect(widget)
-    effect.setBlurRadius(blur)
-    effect.setOffset(0, dy)
-    effect.setColor(QColor(31, 41, 55, 26))
-    widget.setGraphicsEffect(effect)
 
 
 class MainWindow(QMainWindow):
@@ -135,16 +123,29 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("鑫盈通达 FPC 工程自检工具")
         self.resize(1340, 800)
+        self._cfg = config.load()
         self._results: list[FileResult] = []
+        self._known: dict[str, float] = {}
         self._thread: QThread | None = None
         self._worker: Worker | None = None
         self._preview_dir = Path(tempfile.gettempdir()) / "fpc_inspect_preview"
         self._timer = QTimer(self)
-        self._timer.setInterval(10000)
         self._timer.timeout.connect(self._monitor_tick)
         self._build_ui()
+        self._setup_tray()
+        self._apply_config(self._cfg)
 
     # ------------------------------------------------------------------ UI
+    def _app_icon(self) -> QIcon:
+        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+        for name in ("logo_xy.png", "logo.png"):
+            p = base / "assets" / name
+            if p.exists():
+                pix = QPixmap(str(p))
+                if not pix.isNull():
+                    return QIcon(pix)
+        return self.style().standardIcon(self.style().StandardPixmap.SP_ComputerIcon)
+
     def _build_ui(self) -> None:
         central = QWidget()
         self.setCentralWidget(central)
@@ -152,10 +153,9 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(18, 16, 18, 12)
         root.setSpacing(14)
 
-        # ---- 顶部卡片 ----
         top_card = QFrame()
         top_card.setObjectName("card")
-        _shadow(top_card)
+        card_shadow(top_card)
         top = QVBoxLayout(top_card)
         top.setContentsMargins(18, 14, 18, 16)
         top.setSpacing(10)
@@ -174,6 +174,9 @@ class MainWindow(QMainWindow):
         title.setStyleSheet("font-size: 19px; font-weight: 700; color: #0b3d2c; margin-left: 12px;")
         logo_row.addWidget(title)
         logo_row.addStretch(1)
+        self.settings_btn = QPushButton("设置")
+        self.settings_btn.clicked.connect(self._open_settings)
+        logo_row.addWidget(self.settings_btn)
         top.addLayout(logo_row)
 
         row1 = QHBoxLayout()
@@ -217,12 +220,11 @@ class MainWindow(QMainWindow):
         top.addLayout(row2)
         root.addWidget(top_card)
 
-        # ---- 中部：结果 + 预览 ----
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
         left_card = QFrame()
         left_card.setObjectName("card")
-        _shadow(left_card)
+        card_shadow(left_card)
         left = QVBoxLayout(left_card)
         left.setContentsMargins(10, 10, 10, 10)
         self.loading_row = QWidget()
@@ -254,7 +256,7 @@ class MainWindow(QMainWindow):
 
         right_card = QFrame()
         right_card.setObjectName("card")
-        _shadow(right_card)
+        card_shadow(right_card)
         right = QVBoxLayout(right_card)
         right.setContentsMargins(12, 12, 12, 12)
         self.preview = QLabel("点击不合格的文件，这里显示浏览图")
@@ -268,7 +270,6 @@ class MainWindow(QMainWindow):
         splitter.setSizes([780, 540])
         root.addWidget(splitter, 1)
 
-        # ---- 底部 ----
         bottom = QHBoxLayout()
         self.summary = QLabel("尚未扫描")
         self.summary.setObjectName("summary")
@@ -278,11 +279,47 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(STYLE)
         self.statusBar().showMessage("就绪")
 
+    def _setup_tray(self) -> None:
+        self.tray = QSystemTrayIcon(self._app_icon(), self)
+        self.tray.setToolTip("鑫盈通达 FPC 工程自检工具")
+        menu = QMenu()
+        show_action = menu.addAction("显示主窗口")
+        show_action.triggered.connect(self._show_window)
+        self.monitor_action = menu.addAction("开始监控")
+        self.monitor_action.triggered.connect(self._toggle_monitor)
+        menu.addSeparator()
+        settings_action = menu.addAction("设置")
+        settings_action.triggered.connect(self._open_settings)
+        menu.addSeparator()
+        quit_action = menu.addAction("退出")
+        quit_action.triggered.connect(self._quit_app)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self._on_tray_activated)
+        self.tray.show()
+
+    def _apply_config(self, cfg: dict) -> None:
+        self._cfg = cfg
+        root = cfg.get("last_root") or str(Path.home() / "Desktop")
+        self.path_edit.setText(root)
+        idx = self.time_combo.findData(cfg.get("minutes"))
+        if idx >= 0:
+            self.time_combo.setCurrentIndex(idx)
+        self._timer.setInterval(int(cfg.get("watch_interval", 10)) * 1000)
+
     # ------------------------------------------------------------- 动作
     def _browse(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "选择扫描目录", self.path_edit.text())
         if folder:
             self.path_edit.setText(folder)
+
+    def _open_settings(self) -> None:
+        dlg = SettingsDialog(self, config.load())
+        if dlg.exec():
+            cfg = dlg.result_config()
+            config.save(cfg)
+            self._apply_config(cfg)
+            set_autostart(bool(cfg.get("auto_start")))
+            self.statusBar().showMessage("设置已保存")
 
     def _on_start(self) -> None:
         if self.rb_watch.isChecked():
@@ -323,29 +360,128 @@ class MainWindow(QMainWindow):
             self._thread = None
             self._worker = None
 
+    # ------------------------------------------------------------- 监控
+    def _toggle_monitor(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+            self.start_btn.setText("开始扫描")
+            self.monitor_action.setText("开始监控")
+            self.statusBar().showMessage("监控已停止")
+            return
+        root = self.path_edit.text().strip()
+        if not root or not Path(root).is_dir():
+            QMessageBox.warning(self, "路径无效", "请选择存在的扫描目录。")
+            return
+        self._known.clear()
+        self._prime_known(root)
+        self._timer.start()
+        self.start_btn.setText("停止监控")
+        self.monitor_action.setText("停止监控")
+        self.rb_watch.setChecked(True)
+        self.statusBar().showMessage(f"监控中：{root}（每 {self._timer.interval() // 1000} 秒检查一次）")
+        self._start_scan()
+
+    def _prime_known(self, root: str) -> None:
+        self._known.clear()
+        for mf in collect_models(Path(root)):
+            for p in mf.jg + mf.gerber + mf.drl:
+                try:
+                    self._known[str(p)] = p.stat().st_mtime
+                except OSError:
+                    pass
+
+    def _monitor_tick(self) -> None:
+        if self._thread is not None:
+            return
+        root = self.path_edit.text().strip()
+        if not root or not Path(root).is_dir():
+            return
+        changed: list[tuple] = []
+        seen = set()
+        for mf in collect_models(Path(root)):
+            for p, kind in [(p, "jg") for p in mf.jg] + [(p, "gerber") for p in mf.gerber] + [(p, "drl") for p in mf.drl]:
+                key = str(p)
+                seen.add(key)
+                try:
+                    mtime = p.stat().st_mtime
+                except OSError:
+                    continue
+                if self._known.get(key) != mtime:
+                    changed.append((mf.model, mf.version, p, kind, mf.drl))
+                self._known[key] = mtime
+        for key in list(self._known):
+            if key not in seen:
+                del self._known[key]
+        if not changed:
+            return
+        self._start_incremental(changed)
+
+    def _start_incremental(self, items) -> None:
+        self._worker = Worker(items=items, connector=bool(self.ship_combo.currentData()),
+                              preview_dir=str(self._preview_dir))
+        self._thread = QThread(self)
+        self._worker.moveToThread(self._thread)
+        self._thread.started.connect(self._worker.run)
+        self._worker.finished.connect(self._on_incremental_done)
+        self._thread.start()
+
+    def _on_incremental_done(self, results) -> None:
+        self._append_results(results)
+        bad = [r for r in results if r.status == "bad"]
+        if bad:
+            lines = [f"{r.model}：{r.path.name}" for r in bad[:5]]
+            self._notify("发现不合格文件", "\n".join(lines))
+        if self._thread is not None:
+            self._thread.quit()
+            self._thread.wait(2000)
+            self._thread.deleteLater()
+            self._thread = None
+            self._worker = None
+
+    def _notify(self, title: str, msg: str) -> None:
+        mode = self._cfg.get("notify", "balloon")
+        if mode == "off":
+            return
+        if mode == "dialog":
+            QMessageBox.warning(self, title, msg)
+        else:
+            self.tray.showMessage(title, msg, QSystemTrayIcon.MessageIcon.Warning, 8000)
+
+    # ----------------------------------------------------------------- 结果
     def _fill_table(self) -> None:
         self.table.setRowCount(0)
         for r in self._results:
-            row = self.table.rowCount()
-            self.table.insertRow(row)
-            self.table.setItem(row, 0, QTableWidgetItem(r.model))
-            name_item = QTableWidgetItem(r.path.name)
-            name_item.setToolTip(str(r.path))
-            self.table.setItem(row, 1, name_item)
-            status_item = QTableWidgetItem(STATUS_TEXT.get(r.status, r.status))
-            font = status_item.font()
-            font.setPointSize(12)
-            font.setBold(True)
-            status_item.setFont(font)
-            status_item.setForeground(QColor(STATUS_COLOR.get(r.status, "#24292f")))
-            self.table.setItem(row, 2, status_item)
-            seen_msgs = []
-            for issue in r.issues:
-                if issue.message not in seen_msgs:
-                    seen_msgs.append(issue.message)
-            reason = "；".join(seen_msgs)
-            self.table.setItem(row, 3, QTableWidgetItem(reason))
-            self.table.setRowHeight(row, 34)
+            self._insert_row(r)
+        self._update_summary()
+
+    def _append_results(self, results) -> None:
+        for r in results:
+            self._results.append(r)
+            self._insert_row(r)
+        self._update_summary()
+
+    def _insert_row(self, r: FileResult) -> None:
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        self.table.setItem(row, 0, QTableWidgetItem(r.model))
+        name_item = QTableWidgetItem(r.path.name)
+        name_item.setToolTip(str(r.path))
+        self.table.setItem(row, 1, name_item)
+        status_item = QTableWidgetItem(STATUS_TEXT.get(r.status, r.status))
+        font = status_item.font()
+        font.setPointSize(12)
+        font.setBold(True)
+        status_item.setFont(font)
+        status_item.setForeground(QColor(STATUS_COLOR.get(r.status, "#24292f")))
+        self.table.setItem(row, 2, status_item)
+        seen_msgs = []
+        for issue in r.issues:
+            if issue.message not in seen_msgs:
+                seen_msgs.append(issue.message)
+        self.table.setItem(row, 3, QTableWidgetItem("；".join(seen_msgs)))
+        self.table.setRowHeight(row, 34)
+
+    def _update_summary(self) -> None:
         total = len(self._results)
         bad = sum(1 for r in self._results if r.status == "bad")
         err = sum(1 for r in self._results if r.status == "error")
@@ -372,21 +508,31 @@ class MainWindow(QMainWindow):
         else:
             self.preview.setText("该文件没有浏览图")
 
-    # ------------------------------------------------------------- 监控
-    def _toggle_monitor(self) -> None:
-        if self._timer.isActive():
-            self._timer.stop()
-            self.start_btn.setText("开始扫描")
-            self.statusBar().showMessage("监控已停止")
-        else:
-            if not Path(self.path_edit.text().strip()).is_dir():
-                QMessageBox.warning(self, "路径无效", "请选择存在的扫描目录。")
-                return
-            self._timer.start()
-            self.start_btn.setText("停止监控")
-            self.statusBar().showMessage(f"监控中：{self.path_edit.text().strip()}（每 10 秒扫描一次）")
-            self._start_scan()
+    # ------------------------------------------------------------- 窗口与托盘
+    def _show_window(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
 
-    def _monitor_tick(self) -> None:
-        if self._thread is None:
-            self._start_scan()
+    def _on_tray_activated(self, reason) -> None:
+        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+            self._show_window()
+
+    def _quit_app(self) -> None:
+        self._timer.stop()
+        self.tray.hide()
+        QApplication.instance().quit()
+
+    def closeEvent(self, event) -> None:
+        if self._timer.isActive():
+            event.ignore()
+            self.hide()
+            self.tray.showMessage(
+                "鑫盈通达 FPC 工程自检工具",
+                "已最小化到托盘，监控继续运行。",
+                QSystemTrayIcon.MessageIcon.Information,
+                3000,
+            )
+        else:
+            self.tray.hide()
+            event.accept()

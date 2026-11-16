@@ -1,27 +1,11 @@
 from __future__ import annotations
 
-import time
 from pathlib import Path
 
-import config
 from . import checks
 from .models import FileResult, Issue
 from .render import render_dxf
 from .scanner import collect_models
-
-
-def _filter_by_minutes(files: list[Path], minutes):
-    if not minutes:
-        return files
-    cutoff = time.time() - minutes * 60
-    out = []
-    for f in files:
-        try:
-            if f.stat().st_mtime >= cutoff:
-                out.append(f)
-        except OSError:
-            pass
-    return out
 
 
 def _is_bottom(name: str) -> bool:
@@ -29,63 +13,76 @@ def _is_bottom(name: str) -> bool:
     return ("cb" in n) or ("ym-2" in n) or ("ym2" in n)
 
 
+def _status(issues: list[Issue]) -> str:
+    if any(i.rule == "error" for i in issues):
+        return "error"
+    return "bad" if issues else "ok"
+
+
+def _render_preview(model: str, path: Path, issues: list[Issue], preview_dir: Path | None) -> Path | None:
+    if not issues or preview_dir is None:
+        return None
+    try:
+        preview_dir.mkdir(parents=True, exist_ok=True)
+        out = preview_dir / f"{model}_{path.stem}.png"
+        return render_dxf(path, issues, out)
+    except Exception:
+        return None
+
+
+def check_items(items, connector_mode: bool = False, preview_dir: Path | None = None) -> list[FileResult]:
+    """items: [(model, version, path, kind, all_drl)]"""
+    results: list[FileResult] = []
+    for model, version, path, kind, all_drl in items:
+        res = FileResult(model=model, version=version, path=path, kind=kind)
+        if kind == "jg":
+            issues = checks.check_solid(path) + checks.check_board_dxf(path)
+            if _is_bottom(path.name):
+                issues += checks.check_mirror(path)
+            if connector_mode and "gko" in path.stem.lower():
+                issues += checks.check_connector(path)
+        elif kind == "gerber":
+            issues = checks.check_board_gerber(path)
+        else:
+            issues = checks.check_drill(path, all_drl or [path])
+        res.issues = issues
+        res.status = _status(issues)
+        if kind == "jg":
+            res.preview = _render_preview(model, path, issues, preview_dir)
+        results.append(res)
+    return results
+
+
 def scan_and_check(root: str, connector_mode: bool = False, preview_dir: Path | None = None,
                    minutes=None) -> list[FileResult]:
+    import time
+
+    def _filter(files):
+        if not minutes:
+            return files
+        cutoff = time.time() - minutes * 60
+        out = []
+        for f in files:
+            try:
+                if f.stat().st_mtime >= cutoff:
+                    out.append(f)
+            except OSError:
+                pass
+        return out
+
     models = collect_models(Path(root))
-    results: list[FileResult] = []
+    items = []
     for mf in models:
-        jg_files = _filter_by_minutes(mf.jg, minutes)
-        gerber_files = _filter_by_minutes(mf.gerber, minutes)
-        drl_files = _filter_by_minutes(mf.drl, minutes)
-
-        for p in jg_files:
-            res = FileResult(model=mf.model, version=mf.version, path=p, kind="jg")
-            issues = []
-            issues += checks.check_solid(p)
-            issues += checks.check_board_dxf(p)
-            if _is_bottom(p.name):
-                issues += checks.check_mirror(p)
-            res.issues = issues
-            res.status = "error" if any(i.rule == "error" for i in issues) else ("bad" if issues else "ok")
-            if issues and preview_dir is not None:
-                try:
-                    preview_dir.mkdir(parents=True, exist_ok=True)
-                    out = preview_dir / f"{mf.model}_{p.stem}.png"
-                    res.preview = render_dxf(p, issues, out)
-                except Exception:
-                    res.preview = None
-            results.append(res)
-
-        for p in gerber_files:
-            res = FileResult(model=mf.model, version=mf.version, path=p, kind="gerber")
-            issues = checks.check_board_gerber(p)
-            res.issues = issues
-            res.status = "error" if any(i.rule == "error" for i in issues) else ("bad" if issues else "ok")
-            results.append(res)
-
-        for p in drl_files:
-            res = FileResult(model=mf.model, version=mf.version, path=p, kind="drl")
-            issues = checks.check_drill(p, mf.drl)
-            res.issues = issues
-            res.status = "error" if any(i.rule == "error" for i in issues) else ("bad" if issues else "ok")
-            results.append(res)
-
-        # 连片出货：检查 GKO 连接位
+        for p in _filter(mf.jg):
+            items.append((mf.model, mf.version, p, "jg", mf.drl))
+        for p in _filter(mf.gerber):
+            items.append((mf.model, mf.version, p, "gerber", mf.drl))
+        for p in _filter(mf.drl):
+            items.append((mf.model, mf.version, p, "drl", mf.drl))
         if connector_mode and mf.jg:
             gko_files = [p for p in mf.jg if "gko" in p.stem.lower()]
             if gko_files:
                 gko2 = [p for p in gko_files if "gko2" in p.stem.lower()]
                 target = gko2[0] if gko2 else gko_files[0]
-                res = FileResult(model=mf.model, version=mf.version, path=target, kind="jg")
-                issues = checks.check_connector(target)
-                res.issues = issues
-                res.status = "error" if any(i.rule == "error" for i in issues) else ("bad" if issues else "ok")
-                if issues and preview_dir is not None:
-                    try:
-                        preview_dir.mkdir(parents=True, exist_ok=True)
-                        out = preview_dir / f"{mf.model}_{target.stem}_conn.png"
-                        res.preview = render_dxf(target, issues, out)
-                    except Exception:
-                        res.preview = None
-                results.append(res)
-    return results
+                items.append((mf.model, mf.version, target, "jg", mf.drl))
+    return check_items(items, connector_mode, preview_dir)
