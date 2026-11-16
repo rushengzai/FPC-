@@ -31,7 +31,14 @@ class MainWindow(QMainWindow):
         self._instance_guard = SingleInstanceGuard()
         if not self._instance_guard.try_acquire():
             raise SystemExit(0)
-        self.setWindowTitle("鑫盈通达 FPC 工程自检工具")
+        version = ""
+        app = QApplication.instance()
+        if app is not None:
+            version = app.applicationVersion() or ""
+        title = "鑫盈通达 FPC 工程自检工具"
+        if version:
+            title += f" v{version}"
+        self.setWindowTitle(title)
         self.resize(1340, 800)
         self._cfg = config.load()
         self._syncing = False
