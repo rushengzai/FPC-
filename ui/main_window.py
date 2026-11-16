@@ -4,9 +4,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRectF, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (
+from PySide2.QtCore import QObject, QRectF, Qt, QThread, QTimer, Signal
+from PySide2.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide2.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QComboBox,
@@ -87,11 +87,11 @@ class Spinner(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.Antialiasing)
         r = min(self.width(), self.height()) - 4
         rect = QRectF((self.width() - r) / 2, (self.height() - r) / 2, r, r)
         pen = QPen(QColor("#2b7a78"), 3)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setCapStyle(Qt.RoundCap)
         p.setPen(pen)
         p.drawArc(rect, self._angle * 16, 110 * 16)
 
@@ -169,7 +169,7 @@ class MainWindow(QMainWindow):
         logo_pix = QPixmap(str(logo_path)) if logo_path.exists() else QPixmap()
         if not logo_pix.isNull():
             self.logo_label = QLabel()
-            self.logo_label.setPixmap(logo_pix.scaledToHeight(42, Qt.TransformationMode.SmoothTransformation))
+            self.logo_label.setPixmap(logo_pix.scaledToHeight(42, Qt.SmoothTransformation))
             logo_row.addWidget(self.logo_label)
         title = QLabel("鑫盈通达 FPC 工程自检工具")
         title.setStyleSheet("font-size: 19px; font-weight: 700; color: #0b3d2c; margin-left: 12px;")
@@ -222,7 +222,7 @@ class MainWindow(QMainWindow):
         top.addLayout(row2)
         root.addWidget(top_card)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter = QSplitter(Qt.Horizontal)
 
         left_card = QFrame()
         left_card.setObjectName("card")
@@ -244,15 +244,15 @@ class MainWindow(QMainWindow):
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["料号", "文件", "状态", "说明"])
         header = self.table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.Stretch)
         self.table.verticalHeader().setVisible(False)
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(False)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.cellClicked.connect(self._on_row_clicked)
         left.addWidget(self.table)
 
@@ -263,7 +263,7 @@ class MainWindow(QMainWindow):
         right.setContentsMargins(12, 12, 12, 12)
         self.preview = QLabel("点击不合格的文件，这里显示浏览图")
         self.preview.setObjectName("preview")
-        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setAlignment(Qt.AlignCenter)
         self.preview.setMinimumWidth(360)
         right.addWidget(self.preview)
 
@@ -404,7 +404,7 @@ class MainWindow(QMainWindow):
         self.monitor_action.setText("停止监控")
         self.tray.setToolTip(f"监控中：{root}")
         self.tray.showMessage("已开始常驻监控", "只检查最新建立的文件，历史资料不重复扫描。",
-                              QSystemTrayIcon.MessageIcon.Information, 3000)
+                              QSystemTrayIcon.Information, 3000)
         self.statusBar().showMessage(f"监控中：{root}（每 {self._timer.interval() // 1000} 秒检查一次）")
         self._scan_latest(root)
 
@@ -513,15 +513,15 @@ class MainWindow(QMainWindow):
             box = QMessageBox()
             box.setWindowTitle(title)
             box.setText(msg)
-            box.setIcon(QMessageBox.Icon.Warning)
-            box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-            box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+            box.setAttribute(Qt.WA_DeleteOnClose, True)
             self._notify_box = box
             box.show()
             box.raise_()
             box.activateWindow()
         else:
-            self.tray.showMessage(title, msg, QSystemTrayIcon.MessageIcon.Warning, 8000)
+            self.tray.showMessage(title, msg, QSystemTrayIcon.Warning, 8000)
 
     # ----------------------------------------------------------------- 结果
     def _fill_table(self) -> None:
@@ -576,8 +576,8 @@ class MainWindow(QMainWindow):
         if r.preview and r.preview.exists():
             pix = QPixmap(str(r.preview))
             if not pix.isNull():
-                self.preview.setPixmap(pix.scaled(self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio,
-                                                  Qt.TransformationMode.SmoothTransformation))
+                self.preview.setPixmap(pix.scaled(self.preview.size(), Qt.KeepAspectRatio,
+                                                  Qt.SmoothTransformation))
                 return
         if r.issues:
             self.preview.setText("\n".join(i.message for i in r.issues))
@@ -591,7 +591,7 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def _on_tray_activated(self, reason) -> None:
-        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+        if reason == QSystemTrayIcon.DoubleClick:
             self._show_window()
 
     def _quit_app(self) -> None:
@@ -607,6 +607,6 @@ class MainWindow(QMainWindow):
         self.tray.showMessage(
             "鑫盈通达 FPC 工程自检工具",
             msg,
-            QSystemTrayIcon.MessageIcon.Information,
+            QSystemTrayIcon.Information,
             3000,
         )

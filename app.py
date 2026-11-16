@@ -5,7 +5,7 @@ import tempfile
 import traceback
 from pathlib import Path
 
-from PySide6.QtWidgets import QApplication
+from PySide2.QtWidgets import QApplication
 
 from ui.main_window import MainWindow
 
@@ -36,7 +36,7 @@ def main() -> int:
     app.setApplicationName("FPCInspect")
     win = MainWindow()
     win.show()
-    return app.exec()
+    return app.exec_()
 
 
 if __name__ == "__main__":

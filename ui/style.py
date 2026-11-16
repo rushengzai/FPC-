@@ -43,8 +43,8 @@ QMenu::separator { height: 1px; background: #eef2f1; margin: 5px 8px; }
 
 
 def card_shadow(widget):
-    from PySide6.QtGui import QColor
-    from PySide6.QtWidgets import QGraphicsDropShadowEffect
+    from PySide2.QtGui import QColor
+    from PySide2.QtWidgets import QGraphicsDropShadowEffect
 
     effect = QGraphicsDropShadowEffect(widget)
     effect.setBlurRadius(26)
