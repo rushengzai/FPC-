@@ -28,7 +28,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
 SetupIconFile=..\assets\app.ico
-CloseApplications=yes
+; force：旧进程（含托盘常驻）直接结束，避免文件被占用导致安装中断。
+CloseApplications=force
 AppMutex=FPCInspectMutex
 
 [Languages]
@@ -38,7 +39,9 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："; Flags: unchecked
 
 [Files]
-Source: "..\dist\FPCInspect\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; restartreplace / uninsrestartdelete：文件被旧进程或杀软锁定时登记「重启后替换/删除」，
+; 安装流程不再因 MoveFile 错误 5 中断；重启一次完成升级。
+Source: "..\dist\FPCInspect\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs restartreplace uninsrestartdelete
 Source: "..\assets\app.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
