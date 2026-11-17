@@ -20,7 +20,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
 from PySide2.QtCore import QObject, QThread, Signal
 
@@ -85,6 +85,8 @@ class SnapshotBundle:
 
     snapshot: dict = field(default_factory=dict)
     plan: Optional[MonitorPlan] = None
+    # stat 失败的文件：[(path, 原因)]，界面据此提示"暂时无法读取"。
+    diagnostics: list = field(default_factory=list)
     # prime 模式下由后台线程算好的启动基线
     baseline_known: dict = field(default_factory=dict)
     baseline_pending: dict = field(default_factory=dict)
@@ -126,8 +128,11 @@ class MonitorCancelled(Exception):
     """后台快照被 requestInterruption 取消。"""
 
 
-def collect_snapshot(root, should_cancel: Optional[Callable[[], bool]] = None) -> dict:
-    """枚举目录并生成 {str(path): SnapshotEntry}。
+def collect_snapshot(root, should_cancel: Optional[Callable[[], bool]] = None) -> Tuple[dict, list]:
+    """枚举目录并生成 ({str(path): SnapshotEntry}, [(path, 原因)])。
+
+    stat 失败的文件不再静默丢弃，而是进入 diagnostics 交给界面提示；
+    entries 只包含能读到状态的稳定候选文件。
 
     这是阻塞操作，只能在后台线程调用。
     """
@@ -136,6 +141,7 @@ def collect_snapshot(root, should_cancel: Optional[Callable[[], bool]] = None) -
         raise FileNotFoundError(f"扫描目录不存在：{root_path}")
     models = collect_models(root_path)
     entries: dict = {}
+    diagnostics: list = []
     for mf in models:
         if should_cancel is not None and should_cancel():
             raise MonitorCancelled()
@@ -147,7 +153,8 @@ def collect_snapshot(root, should_cancel: Optional[Callable[[], bool]] = None) -
                     raise MonitorCancelled()
                 try:
                     st = path.stat()
-                except OSError:
+                except OSError as exc:
+                    diagnostics.append((path, f"无法读取文件状态：{exc}"))
                     continue
                 entries[str(path)] = SnapshotEntry(
                     model=mf.model,
@@ -157,7 +164,7 @@ def collect_snapshot(root, should_cancel: Optional[Callable[[], bool]] = None) -
                     all_drl=all_drl,
                     stamp=FileStamp.from_stat(st),
                 )
-    return entries
+    return entries, diagnostics
 
 
 def plan_snapshot(known: dict, pending: dict, snapshot: dict) -> MonitorPlan:
@@ -228,7 +235,7 @@ class MonitorScanWorker(QObject):
     def run(self) -> None:
         started = time.perf_counter()
         try:
-            snapshot = collect_snapshot(self.root, self._should_cancel)
+            snapshot, diagnostics = collect_snapshot(self.root, self._should_cancel)
             baseline = None
             recent = 0
             if self.prime:
@@ -241,6 +248,7 @@ class MonitorScanWorker(QObject):
             bundle = SnapshotBundle(
                 snapshot=snapshot,
                 plan=plan,
+                diagnostics=diagnostics,
                 baseline_known=baseline.known if baseline is not None else {},
                 baseline_pending=baseline.pending if baseline is not None else {},
                 recent_count=recent,
@@ -257,6 +265,7 @@ class MonitorScanWorker(QObject):
             return
         debug_log(
             f"snapshot scan#{self.scan_id} files={len(snapshot)} "
+            f"unreadable={len(diagnostics)} "
             f"items={len(plan.items) if plan is not None else 0} "
             f"recent={bundle.recent_count} "
             f"elapsed={bundle.elapsed_ms:.0f}ms"

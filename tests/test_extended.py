@@ -14,8 +14,9 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
-from core.scanner import _latest_version, collect_models
+from core.scanner import ModelFiles, _latest_version, collect_models
 
 try:
     from ui import monitor
@@ -24,8 +25,18 @@ except Exception as exc:  # pragma: no cover - 环境缺少 PySide2 时整体跳
     monitor = None
     MONITOR_IMPORT_ERROR = exc
 
+try:
+    from ui.monitor_service import MonitorService
+    MONITOR_SERVICE_IMPORT_ERROR = None
+except Exception as exc:  # pragma: no cover - 与 ui.monitor 同源
+    MonitorService = None
+    MONITOR_SERVICE_IMPORT_ERROR = exc
+
 MONITOR_REQUIRED = unittest.skipUnless(
     monitor is not None, "ui.monitor 不可用：%s" % (MONITOR_IMPORT_ERROR,))
+MONITOR_SERVICE_REQUIRED = unittest.skipUnless(
+    MonitorService is not None,
+    "ui.monitor_service 不可用：%s" % (MONITOR_SERVICE_IMPORT_ERROR,))
 
 
 def _touch(path: Path, text: str = "x") -> Path:
@@ -371,8 +382,9 @@ class TestCollectSnapshot(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             model_dir, jg, gbr, drl = self._build_tree(td)
 
-            snapshot = monitor.collect_snapshot(model_dir)
+            snapshot, diagnostics = monitor.collect_snapshot(model_dir)
 
+            self.assertEqual(diagnostics, [])
             self.assertEqual(set(snapshot), {str(jg), str(gbr), str(drl)})
             entry = snapshot[str(jg)]
             self.assertEqual((entry.model, entry.version, entry.kind), ("M1", "A0", "jg"))
@@ -383,6 +395,27 @@ class TestCollectSnapshot(unittest.TestCase):
             self.assertEqual(snapshot[str(gbr)].kind, "gerber")
             self.assertEqual(snapshot[str(drl)].kind, "drl")
             self.assertEqual(snapshot[str(drl)].all_drl, (drl,))
+
+    def test_stat_failure_goes_to_diagnostics_not_entries(self):
+        """P2-5.2：stat 失败的文件必须进 diagnostics，不能静默消失。"""
+        with tempfile.TemporaryDirectory() as td:
+            model_dir, jg, gbr, drl = self._build_tree(td)
+            mf = ModelFiles(model="M1", version="A0", root=model_dir / "A0",
+                            jg=[jg], gerber=[gbr], drl=[drl])
+            real_stat = Path.stat
+
+            def flaky_stat(path, *args, **kwargs):
+                if path == gbr:
+                    raise OSError(13, "Permission denied")
+                return real_stat(path, *args, **kwargs)
+
+            with mock.patch.object(monitor, "collect_models", return_value=[mf]), \
+                    mock.patch.object(Path, "stat", flaky_stat):
+                entries, diagnostics = monitor.collect_snapshot(model_dir)
+
+            self.assertEqual(set(entries), {str(jg), str(drl)})
+            self.assertEqual([str(path) for path, _reason in diagnostics], [str(gbr)])
+            self.assertIn("无法读取文件状态", diagnostics[0][1])
 
     def test_missing_root_raises(self):
         with tempfile.TemporaryDirectory() as td:
@@ -395,6 +428,138 @@ class TestCollectSnapshot(unittest.TestCase):
 
             with self.assertRaises(monitor.MonitorCancelled):
                 monitor.collect_snapshot(model_dir, should_cancel=lambda: True)
+
+
+@MONITOR_REQUIRED
+class TestMonitorScanWorkerDiagnostics(unittest.TestCase):
+    """P2-5.2：后台快照线程要把 diagnostics 原样带进 bundle（含 prime 路径）。"""
+
+    def test_prime_run_carries_snapshot_diagnostics(self):
+        worker = monitor.MonitorScanWorker("root", prime=True, scan_id=7)
+        captured = {}
+
+        def on_finished(scan_id, bundle):
+            captured["scan_id"] = scan_id
+            captured["bundle"] = bundle
+
+        worker.finished.connect(on_finished)
+        diagnostics = [(Path("bad.dxf"), "无法读取文件状态：拒绝访问")]
+        with mock.patch.object(monitor, "collect_snapshot",
+                               return_value=({}, diagnostics)):
+            worker.run()
+
+        self.assertEqual(captured["scan_id"], 7)
+        self.assertEqual(captured["bundle"].diagnostics, diagnostics)
+        self.assertIsNone(captured["bundle"].plan)
+
+
+class _FakeScans:
+    """MonitorService 用到的扫描调度器最小替身。"""
+
+    def __init__(self):
+        self.busy = False
+        self.active_scan = 1
+        self.task_kind = "monitor-tick"
+        self.launched = None
+
+    def next_scan_id(self):
+        return 1
+
+    def launch(self, worker, kind, on_ok, on_fail):
+        self.launched = (worker, kind)
+        return True
+
+    def finish(self):
+        pass
+
+
+class _FakeStatusBar:
+    def __init__(self):
+        self.messages = []
+
+    def showMessage(self, message):
+        self.messages.append(message)
+
+
+class _FakeResults:
+    def __init__(self):
+        self.batches = []
+
+    def append(self, results, incremental=False):
+        self.batches.append(list(results))
+
+
+class _FakeMonitorHost:
+    """只实现 MonitorService 会碰到的界面接口，避免启动 QApplication。"""
+
+    def __init__(self):
+        self._shutting_down = False
+        self.path_edit = SimpleNamespace(text=lambda: "D:/scan")
+        self.summary = SimpleNamespace(setText=lambda _text: None)
+        self.preview = SimpleNamespace(setText=lambda _text: None)
+        self.ship_combo = SimpleNamespace(currentData=lambda: False)
+        self._preview_dir = "D:/tmp/preview"
+        self._results = _FakeResults()
+        self._status = _FakeStatusBar()
+        self.balloons = []
+        self.bad_notified = []
+
+    def statusBar(self):
+        return self._status
+
+    def _show_loading(self, _message):
+        pass
+
+    def _hide_loading(self):
+        pass
+
+    def _tray_balloon(self, title, msg, icon=None, msecs=3000):
+        self.balloons.append((title, msg))
+
+    def _notify_bad_results(self, results):
+        self.bad_notified.append(list(results))
+
+
+@MONITOR_SERVICE_REQUIRED
+class TestMonitorServiceDiagnostics(unittest.TestCase):
+    """P2-5.2：读取失败在状态栏提示，error 结果单独聚合气泡。"""
+
+    def _make(self):
+        host = _FakeMonitorHost()
+        scans = _FakeScans()
+        svc = MonitorService(host, scans, SimpleNamespace(interval=lambda: 10000))
+        svc.active = True
+        svc.first_tick_done = True
+        return svc, host
+
+    def test_snapshot_diagnostics_show_in_status_bar(self):
+        svc, host = self._make()
+        bundle = SimpleNamespace(
+            plan=monitor.MonitorPlan(items=[], stamps={}, pending={}, removed=[], total=3),
+            diagnostics=[(Path("a.dxf"), "无法读取文件状态：拒绝访问"),
+                         (Path("b.dxf"), "无法读取文件状态：拒绝访问")],
+        )
+
+        svc.on_snapshot(1, bundle)
+
+        self.assertTrue(host._status.messages)
+        self.assertEqual(host._status.messages[-1], "有 2 个文件暂时无法读取")
+
+    def test_incremental_errors_send_one_aggregated_balloon(self):
+        svc, host = self._make()
+        svc.notify_on_results = True
+        results = [
+            SimpleNamespace(path=Path("a.dxf"), status="error"),
+            SimpleNamespace(path=Path("b.dxf"), status="error"),
+            SimpleNamespace(path=Path("c.dxf"), status="ok"),
+        ]
+
+        svc.on_incremental_done(1, results)
+
+        self.assertEqual(len(host.balloons), 1)
+        title, msg = host.balloons[0]
+        self.assertIn("读取失败", title)
+        self.assertEqual(msg, "发现读取失败：2 个文件")
 
 
 if __name__ == "__main__":

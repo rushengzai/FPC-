@@ -34,6 +34,13 @@ class MonitorService:
         interval = max(1, self._timer.interval() // 1000)
         return f"监控中：{root}（每 {interval} 秒检查一次）"
 
+    def _show_diagnostics(self, diagnostics) -> None:
+        """本轮有 stat 失败的文件时，用一条状态栏提示聚合，不逐文件刷屏。"""
+        count = len(diagnostics or ())
+        if count <= 0:
+            return
+        self._host.statusBar().showMessage(f"有 {count} 个文件暂时无法读取")
+
     def on_watch_toggled(self, checked: bool) -> None:
         if checked:
             self.start()
@@ -136,6 +143,7 @@ class MonitorService:
         if scan_id != self._scans.active_scan or not self.active or host._shutting_down:
             return
         snapshot = getattr(bundle, "snapshot", {}) if bundle is not None else {}
+        diagnostics = getattr(bundle, "diagnostics", None) if bundle is not None else None
         baseline_known = getattr(bundle, "baseline_known", None) if bundle is not None else None
         if baseline_known is None:
             # 兼容旧结果对象；正常路径由后台线程算好基线。
@@ -150,6 +158,7 @@ class MonitorService:
         self.first_tick_done = False
         self._timer.start()
         host.statusBar().showMessage(self.status_text())
+        self._show_diagnostics(diagnostics)
         host.tray.setToolTip(f"监控中：{root}")
         host._tray_balloon("已开始常驻监控", "只检查新文件；历史资料不重复扫描。",
                            QSystemTrayIcon.Information, 3000)
@@ -185,7 +194,9 @@ class MonitorService:
         if scan_id != self._scans.active_scan or not self.active or host._shutting_down:
             return
         plan = getattr(bundle, "plan", None) if bundle is not None else None
+        diagnostics = getattr(bundle, "diagnostics", None) if bundle is not None else None
         if plan is None:
+            self._show_diagnostics(diagnostics)
             return
         self.state.apply_plan(plan)
         first = not self.first_tick_done
@@ -209,6 +220,7 @@ class MonitorService:
             else:
                 host.summary.setText("监控中，等待新文件…")
                 host.preview.setText("监控中，等待新文件…")
+        self._show_diagnostics(diagnostics)
 
     def _retry_deferred(self) -> None:
         """被 busy 拒绝的增量检查，在旧线程退出后重试（最多约 5 秒）。"""
@@ -265,6 +277,13 @@ class MonitorService:
             host.summary.setText("监控中，等待新文件…")
         if notify:
             host._notify_bad_results(results)
+            errors = [r for r in results if getattr(r, "status", "") == "error"]
+            if errors:
+                # 读取/解析失败单独用气泡提醒；一次扫描最多一条，绝不弹模态框。
+                host._tray_balloon(
+                    "监控读取失败",
+                    f"发现读取失败：{len(errors)} 个文件",
+                    QSystemTrayIcon.Warning, 8000)
 
     def on_incremental_failed(self, scan_id: int, message: str) -> None:
         host = self._host
