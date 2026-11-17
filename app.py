@@ -14,6 +14,24 @@ LOG_BACKUP_COUNT = 5             # 保留 5 个历史文件（app.log.1 ~ app.lo
 
 _logger = None
 
+INSTALL_MUTEX_NAME = "FPCInspectMutex"
+_install_mutex_handle = None  # 进程存活期间保持，退出时由系统自动释放
+
+
+def create_install_mutex() -> None:
+    """创建命名互斥体，供 Inno Setup 的 AppMutex 检测程序是否正在运行。
+
+    单实例保护用的是 QLocalServer（命名管道），安装程序认不出来；这里补一个
+    真正的 Windows 命名互斥体。进程退出时句柄关闭、互斥体消失，安装即可继续。
+    """
+    global _install_mutex_handle
+    try:
+        import ctypes
+
+        _install_mutex_handle = ctypes.windll.kernel32.CreateMutexW(None, False, INSTALL_MUTEX_NAME)
+    except Exception:
+        _install_mutex_handle = None
+
 
 def fpc_log_dir() -> Path:
     """日志目录：%LOCALAPPDATA%\\FPCInspect\\logs（可用环境变量 FPC_LOG_DIR 覆盖）。"""
@@ -129,6 +147,7 @@ def main() -> int:
     )
     logger.info("日志文件：%s", fpc_log_path())
     _install_excepthook(logger)
+    create_install_mutex()
     try:
         import ctypes
 

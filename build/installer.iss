@@ -29,6 +29,7 @@ PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
 SetupIconFile=..\assets\app.ico
 CloseApplications=yes
+AppMutex=FPCInspectMutex
 
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
