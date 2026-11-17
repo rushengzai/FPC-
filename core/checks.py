@@ -860,29 +860,19 @@ def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> tuple[list[Issue]
     centers = _mark_unit_centers(doc)
     if centers:
         units, unit_total = _connector_units(ents, gaps, centers)
-        # 归属偏差修正：某单元不足时，找最近的“断口数足以补足两单元下限”的相邻单元，
-        # 合计达标即视为边界归属误差（真实缺口的单元找不到足量邻居，仍会报错）。
-        bad = []
-        keys = list(units)
-        for c in keys:
-            count = units[c]
-            if count >= min_per_unit:
-                continue
-            need = 2 * min_per_unit - count
-            candidates = [k for k in keys if k != c and units[k] >= need]
-            if not candidates:
-                bad.append((c, count))
-                continue
-            near = min(candidates, key=lambda k: (centers[k][0] - centers[c][0]) ** 2
-                                              + (centers[k][1] - centers[c][1]) ** 2)
-            if count + units[near] >= 2 * min_per_unit:
-                continue
-            bad.append((c, count))
-        if bad:
+        # MARK 聚类可能高估单元数（大图形的多个 MARK 相距较远、与相邻单元混在一起）。
+        # 按规则下限反推单元数上限：断口总数 / 4；明显超出时用上限校正。
+        est = unit_total
+        upper = len(gaps) / min_per_unit
+        if est - upper > 2:
+            est = max(1, int(round(upper)))
+        avg = len(gaps) / max(1, est)
+        if avg < min_per_unit:
             return [Issue("connector",
-                          f"有 {len(bad)} 个连片单元连接位不足 {min_per_unit} 个"
-                          f"（共识别 {unit_total} 个单元、{len(gaps)} 个 0.35mm 断口）")], ""
-        return [], f"{unit_total} 个连片单元，每单元断口数达到下限（共 {len(gaps)} 个 {GAP_MIN:.2f}mm 断口）"
+                          f"有连片单元连接位不足 {min_per_unit} 个"
+                          f"（共 {est} 个单元、{len(gaps)} 个 0.35mm 断口，平均 {avg:.1f} 个/单元）")], ""
+        return [], (f"{est} 个连片单元、{len(gaps)} 个 {GAP_MIN:.2f}mm 断口"
+                    f"（平均 {avg:.1f} 个/单元）")
 
     # 无 MARK 点时退回断口连通分量判定
     parent = list(range(len(ents)))

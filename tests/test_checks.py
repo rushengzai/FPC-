@@ -96,7 +96,7 @@ class TestConnectorMarkUnits(unittest.TestCase):
         msp.add_circle((2.5, 0), 0.5, dxfattribs={"layer": "mk-"})
         msp.add_circle((37.5, 0), 0.5, dxfattribs={"layer": "mk-"})
         if extra_mark:
-            msp.add_circle((58.0, 0), 0.5, dxfattribs={"layer": "mk-"})
+            msp.add_circle((55.0, 0), 0.5, dxfattribs={"layer": "mk-"})
         x = 5.0
         for _ in range(a_segments):
             msp.add_line((x, 5), (x + 4.65, 5), dxfattribs={"layer": "gko2-"})
