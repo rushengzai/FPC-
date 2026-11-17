@@ -15,7 +15,7 @@ from core.service import check_items
 from helpers import make_dxf, make_dxf_doc
 
 # 真实样例（存在时才跑连接位测试）
-GKO2 = Path(r"C:\Users\Administrator\Desktop\2S43142A0-S\A0\JG\2S43142A0-S-gko2-.dxf")
+GKO2 = Path(r"E:\资料库\2S43142A0-S\A0\JG\2S43142A0-S-gko2-.dxf")
 
 
 def _write_excellon(path, holes):
@@ -83,6 +83,49 @@ class TestChecks(unittest.TestCase):
     @unittest.skipUnless(GKO2.exists(), "gko2 样例不存在")
     def test_connector_ok(self):
         self.assertEqual(checks.check_connector(GKO2), [])
+
+
+class TestConnectorMarkUnits(unittest.TestCase):
+    """P0-2：按 MARK 点识别连片单元，逐单元统计断口。"""
+
+    def _make(self, td, a_segments, b_segments, extra_mark=False):
+        doc = ezdxf.new()
+        doc.layers.new("mk-")
+        doc.layers.new("gko2-")
+        msp = doc.modelspace()
+        msp.add_circle((2.5, 0), 0.5, dxfattribs={"layer": "mk-"})
+        msp.add_circle((37.5, 0), 0.5, dxfattribs={"layer": "mk-"})
+        if extra_mark:
+            msp.add_circle((58.0, 0), 0.5, dxfattribs={"layer": "mk-"})
+        x = 5.0
+        for _ in range(a_segments):
+            msp.add_line((x, 5), (x + 4.65, 5), dxfattribs={"layer": "gko2-"})
+            x += 5.0
+        x = 40.0
+        for _ in range(b_segments):
+            msp.add_line((x, 5), (x + 4.65, 5), dxfattribs={"layer": "gko2-"})
+            x += 5.0
+        path = Path(td) / "M-gko2-.dxf"
+        doc.saveas(path)
+        return path
+
+    def test_units_all_meet_minimum_ok(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = self._make(td, 5, 5)  # 两个单元各 4 个断口
+            self.assertEqual(checks.check_connector(p), [])
+
+    def test_one_unit_below_minimum_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = self._make(td, 5, 3)  # A 4 个断口、B 只有 2 个
+            issues = checks.check_connector(p)
+            self.assertTrue(issues)
+            self.assertIn("连接位", issues[0].message)
+
+    def test_second_mark_same_unit_merged(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = self._make(td, 5, 5, extra_mark=True)  # 第三个 MARK 距 B 仅 20.5，应独立成簇但不影响判定
+            issues = checks.check_connector(p)
+            self.assertEqual(issues, [])
 
 
 class TestDocReuse(unittest.TestCase):
