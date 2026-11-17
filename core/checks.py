@@ -267,9 +267,9 @@ def load_dxf(path: Path):
 
 
 # ------------------------------------------------------------------ 1 实心
-def _solid_from_doc(doc, dxf_error=None) -> list[Issue]:
+def _solid_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
     if doc is None:
-        return _parse_error(dxf_error)
+        return _parse_error(dxf_error), ""
     found = Counter()
     points = []
     unsupported = Counter()
@@ -289,18 +289,18 @@ def _solid_from_doc(doc, dxf_error=None) -> list[Issue]:
     if unsupported:
         detail = _unsupported_detail(unsupported)
         issues.append(Issue("error", f"无法判定：{detail}，实心检查覆盖不足，需人工确认"))
-    return issues
+    return issues, ("" if issues else "图形为线条导出，无填充实体")
 
 
 def check_solid(path: Path) -> list[Issue]:
     doc, exc = load_dxf(path)
-    return _solid_from_doc(doc, exc)
+    return _solid_from_doc(doc, exc)[0]
 
 
 # ------------------------------------------------------------------ 2 底层镜像
-def _mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
+def _mirror_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
     if doc is None:
-        return _parse_error(dxf_error)
+        return _parse_error(dxf_error), ""
     xs = []
     ys = []
     for x, y in _visible_points(doc):
@@ -310,36 +310,36 @@ def _mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
         return [Issue("error", "文件里没有可识别的图形")]
     center = (sum(xs) / len(xs), sum(ys) / len(ys))
     if max(xs) <= config.MIRROR_TOL:
-        return []
+        return [], "位置判定正常（图形在 x 轴负区）"
     if min(xs) >= -config.MIRROR_TOL:
-        return [Issue("mirror", "底层资料没有做 x 轴镜像（图形在 0 的右侧）", [center])]
-    return [Issue("mirror", "镜像异常：图形跨越 x=0 两侧", [center])]
+        return [Issue("mirror", "底层资料没有做 x 轴镜像（图形在 0 的右侧）", [center])], ""
+    return [Issue("mirror", "镜像异常：图形跨越 x=0 两侧", [center])], ""
 
 
 def check_mirror(path: Path) -> list[Issue]:
     doc, exc = load_dxf(path)
-    return _mirror_from_doc(doc, exc)
+    return _mirror_from_doc(doc, exc)[0]
 
 
 # ------------------------------------------------------------------ 2b CT 位置镜像
-def _ct_mirror_from_doc(doc, dxf_error=None) -> list[Issue]:
+def _ct_mirror_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
     if doc is None:
-        return _parse_error(dxf_error)
+        return _parse_error(dxf_error), ""
     points = _visible_points(doc)
     if not points:
         return [Issue("error", "文件里没有可识别的图形")]
     xs = [p[0] for p in points]
     center = (sum(xs) / len(xs), sum(p[1] for p in points) / len(points))
     if max(xs) <= config.MIRROR_TOL:
-        return [Issue("ct_mirror", "顶层资料被镜像了（图形在 0 的左侧）", [center])]
+        return [Issue("ct_mirror", "顶层资料被镜像了（图形在 0 的左侧）", [center])], ""
     if min(xs) < -config.MIRROR_TOL:
-        return [Issue("ct_mirror", "顶层资料镜像异常（图形跨越 x=0）", [center])]
-    return []
+        return [Issue("ct_mirror", "顶层资料镜像异常（图形跨越 x=0）", [center])], ""
+    return [], "位置判定正常（图形在 x 轴正区）"
 
 
 def check_ct_mirror(path: Path) -> list[Issue]:
     doc, exc = load_dxf(path)
-    return _ct_mirror_from_doc(doc, exc)
+    return _ct_mirror_from_doc(doc, exc)[0]
 
 
 # ------------------------------------------------------------------ 2c 文字镜像
@@ -370,79 +370,79 @@ def _text_marker_xs(doc):
     return text_xs, all_xs
 
 
-def _ct_text_mirror_from_doc(doc) -> list[Issue]:
+def _ct_text_mirror_from_doc(doc) -> tuple[list[Issue], str]:
     """顶层文字标记（0.2mm 小圆拼接的料号字）正常位于图形右侧；跑到左侧说明整图被镜像。"""
     text_xs, all_xs = _text_marker_xs(doc)
     if not text_xs:
-        return []
+        return [], ""
     bbox_center = (min(all_xs) + max(all_xs)) / 2
     text_center = sum(text_xs) / len(text_xs)
     if text_center < bbox_center - 5.0:
         return [Issue("ct_text_mirror",
                       "顶层资料文字标记被镜像（料号文字跑到图形左侧）",
-                      [(text_center, 0.0)])]
-    return []
+                      [(text_center, 0.0)])], ""
+    return [], "文字判定正常（料号文字在图形右侧）"
 
 
 def check_ct_text_mirror(path: Path) -> list[Issue]:
     doc, exc = load_dxf(path)
     if exc:
         return _parse_error(exc)
-    return _ct_text_mirror_from_doc(doc)
+    return _ct_text_mirror_from_doc(doc)[0]
 
 
 # ------------------------------------------------------------------ 2d 底层文字镜像
-def _bottom_text_mirror_from_doc(doc) -> list[Issue]:
+def _bottom_text_mirror_from_doc(doc) -> tuple[list[Issue], str]:
     """底层文字标记（0.2mm 小圆拼接的料号字）正常位于图形左侧；跑到右侧说明整图没镜像。"""
     text_xs, all_xs = _text_marker_xs(doc)
     if not text_xs:
-        return []
+        return [], ""
     bbox_center = (min(all_xs) + max(all_xs)) / 2
     text_center = sum(text_xs) / len(text_xs)
     if text_center > bbox_center + 5.0:
         return [Issue("bottom_text_mirror",
                       "底层资料文字标记未镜像（料号文字跑到图形右侧）",
-                      [(text_center, 0.0)])]
-    return []
+                      [(text_center, 0.0)])], ""
+    return [], "文字判定正常（料号文字在图形左侧）"
 
 
 # ------------------------------------------------------------------ 3 整板（DXF）
-def _board_from_doc(doc, dxf_error=None) -> list[Issue]:
+def _board_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
     if doc is None:
-        return _parse_error(dxf_error)
+        return _parse_error(dxf_error), ""
     unsupported = Counter()
     points = _visible_points(doc, unsupported)
     if unsupported:
         detail = _unsupported_detail(unsupported)
-        return [Issue("error", f"无法判定：图形覆盖不足（{detail}），无法提取真实范围，需人工确认")]
+        return [Issue("error", f"无法判定：图形覆盖不足（{detail}），无法提取真实范围，需人工确认")], ""
     if not points:
-        return [Issue("error", "文件里没有可识别的图形")]
+        return [Issue("error", "文件里没有可识别的图形")], ""
     xmin, _ymin, xmax, _ymax = _bbox(points)
     width = xmax - xmin
     if width >= config.BOARD_MIN_WIDTH:
-        return []
+        return [], f"宽度 {width:.1f}mm，满足整板 {config.BOARD_MIN_WIDTH:.0f}mm 要求"
     center = ((xmin + xmax) / 2, (_ymin + _ymax) / 2)
-    return [Issue("board", f"只导出了单个 PCS（宽度 {width:.1f}mm，应为 {config.BOARD_WIDTH:.0f}mm 整板）", [center])]
+    return [Issue("board", f"只导出了单个 PCS（宽度 {width:.1f}mm，应为 {config.BOARD_WIDTH:.0f}mm 整板）", [center])], ""
 
 
 def check_board_dxf(path: Path) -> list[Issue]:
     doc, exc = load_dxf(path)
-    return _board_from_doc(doc, exc)
+    return _board_from_doc(doc, exc)[0]
 
 
 # ------------------------------------------------------------------ 4 整板（Gerber）
-def check_board_gerber(path: Path) -> list[Issue]:
+def check_board_gerber(path: Path) -> tuple[list[Issue], str]:
     try:
         import gerbonara
         from gerbonara.utils import MM
         g = gerbonara.GerberFile.open(str(path))
         (xmin, _ymin), (xmax, _ymax) = g.bounding_box(unit=MM)
     except Exception as exc:
-        return _parse_error(exc, "无法解析 Gerber")
+        return _parse_error(exc, "无法解析 Gerber"), ""
     width = xmax - xmin
     if width >= config.BOARD_MIN_WIDTH:
-        return []
-    return [Issue("board", f"只导出了单个 PCS（宽度 {width:.1f}mm）")]
+        return [], f"宽度 {width:.1f}mm，满足整板 {config.BOARD_MIN_WIDTH:.0f}mm 要求"
+    return [Issue("board", f"只导出了单个 PCS（宽度 {width:.1f}mm）")], ""
 
 
 # ------------------------------------------------------------------ 5 钻带比例
@@ -604,48 +604,48 @@ def _match_drill_holes(base_holes, ratio_holes, fx: float, fy: float):
     return pairs, unpaired, leftover
 
 
-def check_drill(path: Path, all_drill: list[Path]) -> list[Issue]:
+def check_drill(path: Path, all_drill: list[Path]) -> tuple[list[Issue], str]:
     name = path.name
     if "FR4" in name.upper():
-        return []  # 局部补强钻带不查比例
+        return [], ""  # 局部补强钻带不查比例（明细里标记为不适用）
     try:
         holes, bbox, unsupported = _drill_scan(path)
     except Exception as exc:
-        return _parse_error(exc, "无法解析钻孔文件")
+        return _parse_error(exc, "无法解析钻孔文件"), ""
 
     m = RATIO_RE.search(name)
     if not m:
         # 1:1 文件保留原规则：x 跨度必须在 244~250mm
         if bbox is None:
-            return [Issue("error", "无法判定：钻孔文件里没有可识别的图形")]
+            return [Issue("error", "无法判定：钻孔文件里没有可识别的图形")], ""
         xmin, _ymin, xmax, _ymax = bbox
         w = xmax - xmin
         lo, hi = config.DRILL_1TO1_RANGE
         if lo <= w <= hi:
-            return []
-        return [Issue("ratio", f"1:1 钻带比例不对（x 跨度 {w:.1f}mm，应在 {lo:.0f}~{hi:.0f}mm）")]
+            return [], f"x 跨度 {w:.1f}mm，在 {lo:.0f}~{hi:.0f}mm 范围内"
+        return [Issue("ratio", f"1:1 钻带比例不对（x 跨度 {w:.1f}mm，应在 {lo:.0f}~{hi:.0f}mm）")], ""
 
     # 比例文件：逐孔比对，任何不能完成比对的情况都必须明确报“无法判定”
     if unsupported:
-        return [Issue("error", _unsupported_message("比例文件", unsupported))]
+        return [Issue("error", _unsupported_message("比例文件", unsupported))], ""
     if not holes:
-        return [Issue("error", "无法判定：比例文件里没有可提取的孔位，需人工确认")]
+        return [Issue("error", "无法判定：比例文件里没有可提取的孔位，需人工确认")], ""
     base = _find_drill_base(path, all_drill)
     if base is None:
         return [Issue("error",
-                      f"无法判定：找不到同料号（{_drill_lot(name)}）的 1:1 钻带作基准，需人工确认")]
+                      f"无法判定：找不到同料号（{_drill_lot(name)}）的 1:1 钻带作基准，需人工确认")], ""
     try:
         base_holes, _base_bbox, base_unsupported = _drill_scan(base)
     except Exception as exc:
-        return [Issue("error", f"无法判定：1:1 基准文件无法解析（{base.name}）：{exc}")]
+        return [Issue("error", f"无法判定：1:1 基准文件无法解析（{base.name}）：{exc}")], ""
     if base_unsupported:
-        return [Issue("error", _unsupported_message(f"1:1 基准文件（{base.name}）", base_unsupported))]
+        return [Issue("error", _unsupported_message(f"1:1 基准文件（{base.name}）", base_unsupported))], ""
     if not base_holes:
-        return [Issue("error", f"无法判定：1:1 基准文件（{base.name}）里没有可提取的孔位")]
+        return [Issue("error", f"无法判定：1:1 基准文件（{base.name}）里没有可提取的孔位")], ""
     if len(holes) != len(base_holes):
         return [Issue("error",
                       f"无法判定：孔数不一致（比例文件 {len(holes)}，1:1 基准 {len(base_holes)}），"
-                      f"不能逐孔比对，需人工确认")]
+                      f"不能逐孔比对，需人工确认")], ""
 
     pairs, unpaired, leftover = _match_drill_holes(
         base_holes, holes, config.DRILL_X_FACTOR, config.DRILL_Y_FACTOR)
@@ -655,11 +655,11 @@ def check_drill(path: Path, all_drill: list[Path]) -> list[Issue]:
                       f"无法判定：有 {len(unpaired)} 个孔无法与 1:1 基准配对"
                       f"（比例文件多余 {len(leftover)} 个；配对半径 {DRILL_MATCH_RADIUS:.2f}mm），"
                       f"需人工确认（示例坐标 {point[0]:.3f},{point[1]:.3f}）",
-                      [point])]
+                      [point])], ""
 
     bad = [(bi, ri, d) for bi, ri, d in pairs if d > DRILL_HOLE_TOL]
     if not bad:
-        return []
+        return [], "与全套钻带逐孔比对一致"
     bi, ri, d = max(bad, key=lambda t: t[2])
     bx, by = base_holes[bi]
     ex, ey = bx * config.DRILL_X_FACTOR, by * config.DRILL_Y_FACTOR
@@ -669,7 +669,7 @@ def check_drill(path: Path, all_drill: list[Path]) -> list[Issue]:
         f"比例错误：逐孔比对 {len(bad)} 个孔偏差超过 {DRILL_HOLE_TOL:.2f}mm"
         f"（最大 {d:.3f}mm）；首个超差孔 基准({bx:.3f},{by:.3f}) "
         f"期望({ex:.3f},{ey:.3f}) 实际({rx:.3f},{ry:.3f})",
-        [(rx, ry)])]
+        [(rx, ry)])], ""
 
 
 # ------------------------------------------------------------------ 6 连接位
@@ -745,18 +745,18 @@ def _pick_connector_layer(doc, gko_path: Path) -> tuple[str | None, str]:
     return None, "无法确定连接位图层（文件里没有 gko 图层），需人工确认"
 
 
-def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> list[Issue]:
+def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> tuple[list[Issue], str]:
     if doc is None:
-        return _parse_error(dxf_error, "无法解析 GKO")
+        return _parse_error(dxf_error, "无法解析 GKO"), ""
     target, detail = _pick_connector_layer(doc, gko_path or Path(""))
     if target is None:
-        return [Issue("connector", detail)]
+        return [Issue("connector", detail)], ""
     ents = _endpoints_by_layer(doc).get(target, [])
     if not ents:
-        return [Issue("connector", f"连接位图层 {target} 没有轮廓实体，无法判定")]
+        return [Issue("connector", f"连接位图层 {target} 没有轮廓实体，无法判定")], ""
     gaps = _find_gaps(ents)
     if not gaps:
-        return [Issue("connector", "GKO 上没有找到连接位（0.35mm 断口），不能连片出货")]
+        return [Issue("connector", "GKO 上没有找到连接位（0.35mm 断口），不能连片出货")], ""
     parent = list(range(len(ents)))
 
     def find(x):
@@ -780,10 +780,10 @@ def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> list[Issue]:
         # 两者相加不可能 < MIN；保持原判定，只有全部分量都偏小才报错。
         if all(count < config.CONNECTOR_MIN_PER_UNIT for count in comp_gaps.values()):
             return [Issue("connector",
-                          f"有 {len(comp_gaps)} 个单元连接位不足 {config.CONNECTOR_MIN_PER_UNIT} 个")]
-    return []
+                          f"有 {len(comp_gaps)} 个单元连接位不足 {config.CONNECTOR_MIN_PER_UNIT} 个")], ""
+    return [], f"每个连片单元断口数达到下限（{config.CONNECTOR_MIN_PER_UNIT} 个 {GAP_MIN:.2f}mm 断口）"
 
 
 def check_connector(gko_path: Path) -> list[Issue]:
     doc, exc = load_dxf(gko_path)
-    return _connector_from_doc(doc, exc, gko_path)
+    return _connector_from_doc(doc, exc, gko_path)[0]

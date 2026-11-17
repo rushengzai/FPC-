@@ -5,7 +5,7 @@ from collections import Counter
 from pathlib import Path
 
 from . import checks
-from .models import FileResult, Issue
+from .models import CHECK_NAMES, CheckDetail, FileResult, Issue
 from .render import render_dxf
 from .scanner import collect_models
 
@@ -74,6 +74,75 @@ def _combine_bottom_issues(pos_issues: list[Issue], text_issues: list[Issue]) ->
     else:
         message = "底层镜像（文字判定正常，但位置判定未镜像）：" + pos_issues[0].message
     return [Issue("mirror", message, points[:2])]
+
+
+def _detail(name: str, issues: list[Issue], evidence: str = "", skip_reason: str = "") -> CheckDetail:
+    """按四态口径生成一条检查项明细。"""
+    if skip_reason:
+        return CheckDetail(name, "skip", reason=skip_reason)
+    if not issues:
+        return CheckDetail(name, "pass", evidence=evidence or "通过")
+    if any(i.rule == "error" for i in issues):
+        return CheckDetail(name, "error", evidence=issues[0].message)
+    return CheckDetail(name, "fail", evidence=issues[0].message)
+
+
+def _parse_failure_checks(dxf_error, kind: str) -> list[CheckDetail]:
+    """解析失败：一条 error + 其余项 skip，不显示任何通过。"""
+    if kind == "jg":
+        names = [CHECK_NAMES["solid"], CHECK_NAMES["board"], CHECK_NAMES["mirror"],
+                 CHECK_NAMES["ct_mirror"], CHECK_NAMES["connector"]]
+    elif kind == "gerber":
+        names = [CHECK_NAMES["gerber"]]
+    else:
+        names = [CHECK_NAMES["drill"]]
+    details = [CheckDetail("文件解析", "error", evidence=f"无法解析文件：{dxf_error}")]
+    details.extend(CheckDetail(n, "skip", reason="文件解析失败，未执行") for n in names)
+    return details
+
+
+def _jg_checks(doc, path, connector_mode: bool) -> tuple[list[Issue], list[CheckDetail]]:
+    """DXF 的检查项明细：按触发条件执行，不执行的项写明原因。"""
+    issues: list[Issue] = []
+    details: list[CheckDetail] = []
+
+    solid_issues, solid_ev = checks._solid_from_doc(doc)
+    issues += solid_issues
+    details.append(_detail(CHECK_NAMES["solid"], solid_issues, solid_ev))
+
+    board_issues, board_ev = checks._board_from_doc(doc)
+    issues += board_issues
+    details.append(_detail(CHECK_NAMES["board"], board_issues, board_ev))
+
+    if _is_bottom(path.name):
+        pos, pos_ev = checks._mirror_from_doc(doc)
+        text, text_ev = checks._bottom_text_mirror_from_doc(doc)
+        combined = _combine_bottom_issues(pos, text)
+        issues += combined
+        evidence = f"{pos_ev}；{text_ev}" if not combined else ""
+        details.append(_detail(CHECK_NAMES["mirror"], combined, evidence))
+    else:
+        details.append(_detail(CHECK_NAMES["mirror"], [], skip_reason="非底层文件，不检查底层镜像"))
+
+    if _is_ct(path.stem):
+        pos, pos_ev = checks._ct_mirror_from_doc(doc)
+        text, text_ev = checks._ct_text_mirror_from_doc(doc)
+        combined = _combine_ct_issues(pos, text)
+        issues += combined
+        evidence = f"{pos_ev}；{text_ev}" if not combined else ""
+        details.append(_detail(CHECK_NAMES["ct_mirror"], combined, evidence))
+    else:
+        details.append(_detail(CHECK_NAMES["ct_mirror"], [], skip_reason="非 CT 文件，不检查 CT 镜像"))
+
+    if connector_mode and _is_connector_target(path):
+        conn, conn_ev = checks._connector_from_doc(doc, None, path)
+        issues += conn
+        details.append(_detail(CHECK_NAMES["connector"], conn, conn_ev))
+    elif not connector_mode:
+        details.append(_detail(CHECK_NAMES["connector"], [], skip_reason="单 PCS 出货模式，不检查连接位"))
+    else:
+        details.append(_detail(CHECK_NAMES["connector"], [], skip_reason="该文件不是连接位检查目标（gko1 不检查）"))
+    return issues, details
 
 
 def _status(issues: list[Issue]) -> str:
@@ -151,30 +220,30 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                 # 解析失败只报一次：跳过全部规则和预览，避免重复 error 和二次解析
                 res.issues = checks._parse_error(dxf_error)
                 res.status = "error"
+                res.checks = _parse_failure_checks(dxf_error, "jg")
             else:
-                issues = checks._solid_from_doc(doc) + checks._board_from_doc(doc)
-                if _is_bottom(path.name):
-                    issues += _combine_bottom_issues(
-                        checks._mirror_from_doc(doc),
-                        checks._bottom_text_mirror_from_doc(doc))
-                if _is_ct(path.stem):
-                    issues += _combine_ct_issues(
-                        checks._ct_mirror_from_doc(doc),
-                        checks._ct_text_mirror_from_doc(doc))
-                if connector_mode and _is_connector_target(path):
-                    issues += checks._connector_from_doc(doc, None, path)
+                issues, details = _jg_checks(doc, path, connector_mode)
                 res.issues = issues
                 res.status = _status(issues)
+                res.checks = details
                 res.preview = _render_preview(model, path, issues, preview_dir, doc)
             pending[path] -= 1
             if pending[path] <= 0:
                 docs.pop(path, None)
         elif kind == "gerber":
-            res.issues = checks.check_board_gerber(path)
-            res.status = _status(res.issues)
+            issues, evidence = checks.check_board_gerber(path)
+            res.issues = issues
+            res.status = _status(issues)
+            res.checks = [_detail(CHECK_NAMES["gerber"], issues, evidence)]
         else:
-            res.issues = checks.check_drill(path, all_drl or [path])
-            res.status = _status(res.issues)
+            if "FR4" in path.name.upper():
+                res.status = "ok"
+                res.checks = [CheckDetail(CHECK_NAMES["drill"], "skip", reason="局部补强钻带不查比例")]
+            else:
+                issues, evidence = checks.check_drill(path, all_drl or [path])
+                res.issues = issues
+                res.status = _status(issues)
+                res.checks = [_detail(CHECK_NAMES["drill"], issues, evidence)]
         results.append(res)
     return results
 

@@ -92,7 +92,7 @@ class TestDocReuse(unittest.TestCase):
                           lambda msp: msp.add_solid([(0, 0), (1, 0), (0, 1), (1, 1)]))
             doc, error = checks.load_dxf(p)
             self.assertIsNone(error)
-            self.assertEqual(checks._solid_from_doc(doc), checks.check_solid(p))
+            self.assertEqual(checks._solid_from_doc(doc)[0], checks.check_solid(p))
 
     def test_load_dxf_failure_keeps_message(self):
         with tempfile.TemporaryDirectory() as td:
@@ -100,7 +100,7 @@ class TestDocReuse(unittest.TestCase):
             issues = checks.check_solid(missing)
             self.assertEqual(len(issues), 1)
             self.assertTrue(issues[0].message.startswith("无法解析 DXF："))
-            self.assertEqual(checks._solid_from_doc(None, RuntimeError("boom"))[0].message,
+            self.assertEqual(checks._solid_from_doc(None, RuntimeError("boom"))[0][0].message,
                              "无法解析 DXF：boom")
 
     def test_check_items_reads_each_dxf_once(self):
@@ -257,23 +257,23 @@ class TestDrillHoleCompare(unittest.TestCase):
             drl = Path(td) / "DRL"
             drl.mkdir()
             good = _write_excellon(drl / "LOT F01.DRL", [(2.0, 10.0), (246.0, 20.0)])
-            self.assertEqual(checks.check_drill(good, [good]), [])
+            self.assertEqual(checks.check_drill(good, [good])[0], [])
             bad = _write_excellon(drl / "LOT F02.DRL", [(10.0, 10.0), (240.0, 20.0)])
-            issues = checks.check_drill(bad, [bad])
+            issues = checks.check_drill(bad, [bad])[0]
             self.assertTrue(any(i.rule == "ratio" for i in issues))
 
     def test_ratio_holes_match_ok(self):
         with tempfile.TemporaryDirectory() as td:
             base_holes = [(10.0, 20.0), (30.0, 40.0), (50.0, 60.0)]
             base, ratio = self._pair(td, base_holes, self._scaled(base_holes))
-            self.assertEqual(checks.check_drill(ratio, [ratio, base]), [])
+            self.assertEqual(checks.check_drill(ratio, [ratio, base])[0], [])
 
     def test_ratio_holes_reordered_ok(self):
         with tempfile.TemporaryDirectory() as td:
             base_holes = [(10.0, 20.0), (30.0, 40.0), (50.0, 60.0)]
             ratio_holes = list(reversed(self._scaled(base_holes)))
             base, ratio = self._pair(td, base_holes, ratio_holes)
-            self.assertEqual(checks.check_drill(ratio, [ratio, base]), [])
+            self.assertEqual(checks.check_drill(ratio, [ratio, base])[0], [])
 
     def test_ratio_hole_offset_fails(self):
         with tempfile.TemporaryDirectory() as td:
@@ -281,7 +281,7 @@ class TestDrillHoleCompare(unittest.TestCase):
             ratio_holes = self._scaled(base_holes)
             ratio_holes[2] = (ratio_holes[2][0] + 0.05, ratio_holes[2][1])
             base, ratio = self._pair(td, base_holes, ratio_holes)
-            issues = checks.check_drill(ratio, [ratio, base])
+            issues = checks.check_drill(ratio, [ratio, base])[0]
             self.assertEqual(len(issues), 1)
             self.assertEqual(issues[0].rule, "ratio")
             self.assertIn("逐孔", issues[0].message)
@@ -291,7 +291,7 @@ class TestDrillHoleCompare(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             base_holes = [(10.0, 20.0), (30.0, 40.0), (50.0, 60.0)]
             base, ratio = self._pair(td, base_holes, self._scaled(base_holes)[:2])
-            issues = checks.check_drill(ratio, [ratio, base])
+            issues = checks.check_drill(ratio, [ratio, base])[0]
             self.assertEqual(issues[0].rule, "error")
             self.assertIn("无法判定", issues[0].message)
             self.assertIn("孔数不一致", issues[0].message)
@@ -302,7 +302,7 @@ class TestDrillHoleCompare(unittest.TestCase):
             drl.mkdir()
             ratio = _write_excellon(drl / "LOT F01X+1.0Y+3.0.DRL",
                                     self._scaled([(10.0, 20.0)]))
-            issues = checks.check_drill(ratio, [ratio])
+            issues = checks.check_drill(ratio, [ratio])[0]
             self.assertEqual(issues[0].rule, "error")
             self.assertIn("找不到同料号", issues[0].message)
 
@@ -314,7 +314,7 @@ class TestDrillHoleCompare(unittest.TestCase):
             fake = (tuple([(10.0, 20.0)]), (9.85, 19.85, 10.15, 20.15),
                     (("Line", 2),))
             with mock.patch.object(checks, "_drill_scan", return_value=fake):
-                issues = checks.check_drill(ratio, [ratio])
+                issues = checks.check_drill(ratio, [ratio])[0]
             self.assertEqual(issues[0].rule, "error")
             self.assertIn("无法提取孔位坐标", issues[0].message)
             self.assertIn("Line×2", issues[0].message)

@@ -78,15 +78,33 @@ class ResultStore:
         status_item.setFont(font)
         status_item.setForeground(QColor(STATUS_COLOR.get(r.status, "#24292f")))
         self._table.setItem(row, 2, status_item)
-        seen_msgs = []
-        for issue in r.issues:
-            if issue.message not in seen_msgs:
-                seen_msgs.append(issue.message)
-        message = "；".join(seen_msgs)
+        message = self._detail_summary(r)
         desc_item = QTableWidgetItem(message)
         desc_item.setToolTip(message)
         self._table.setItem(row, 3, desc_item)
         self._set_row_height(row, message)
+
+    def _detail_summary(self, r: FileResult) -> str:
+        """说明列：合格显示覆盖摘要，不合格问题项在前，无法判定保留错误文案。"""
+        checks = list(getattr(r, "checks", []) or [])
+        if not checks:
+            seen = []
+            for issue in r.issues:
+                if issue.message not in seen:
+                    seen.append(issue.message)
+            return "；".join(seen)
+        fails = [c for c in checks if c.verdict in ("fail", "error")]
+        passes = [c for c in checks if c.verdict == "pass"]
+        if r.status == "error":
+            return (fails[0].evidence or fails[0].name) if fails else "读取失败"
+        if fails:
+            parts = [f"{c.name} ✗ {c.evidence}" for c in fails[:2]]
+            if passes:
+                parts.append(f"其余 {len(passes)} 项通过")
+            return "；".join(parts)
+        if passes:
+            return f"已检 {len(passes)} 项：" + " ".join(f"{c.name} ✓" for c in passes)
+        return ""
 
     def _recalc_all_heights(self) -> None:
         for row in range(self._table.rowCount()):
@@ -99,13 +117,17 @@ class ResultStore:
         if not message:
             self._table.setRowHeight(row, 34)
             return
+        import math
+
         fm = QFontMetrics(self._table.font())
         width = self._table.columnWidth(3)
         if width < 120:
             width = 380
-        # 扣掉 QSS padding（左右各 10px）和边框余量，否则会少算一行。
-        rect = fm.boundingRect(0, 0, width - 32, 100000, Qt.TextWordWrap, message)
-        self._table.setRowHeight(row, max(34, rect.height() + 16))
+        # 按文本总宽 / 可用宽估算行数：换行点会有损耗，向上取整并留一行余量更稳。
+        available = max(120, width - 44)
+        total_width = fm.horizontalAdvance(message)
+        lines = max(1, math.ceil(total_width / available)) + 1
+        self._table.setRowHeight(row, max(34, lines * (fm.height() + 2) + 12))
 
     # ------------------------------------------------------------ 统计
     def update_summary(self, incremental: bool = False) -> None:

@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from PySide2.QtCore import Qt, QTimer
-from PySide2.QtGui import QIcon, QPixmap
+from PySide2.QtGui import QColor, QIcon, QPixmap
 from PySide2.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -13,6 +13,7 @@ from PySide2.QtWidgets import (
     QMenu,
     QMessageBox,
     QSystemTrayIcon,
+    QTableWidgetItem,
 )
 
 import config
@@ -308,6 +309,7 @@ class MainWindow(QMainWindow):
         r = self._results.result_at(row)
         if r is None:
             return
+        self._show_details(r)
         if r.preview and r.preview.exists():
             pix = QPixmap(str(r.preview))
             if not pix.isNull():
@@ -318,6 +320,28 @@ class MainWindow(QMainWindow):
             self.preview.setText("\n".join(i.message for i in r.issues))
         else:
             self.preview.setText("该文件没有浏览图")
+
+    def _show_details(self, r) -> None:
+        """右侧明细面板：检查项 / 结论 / 依据或未执行原因。"""
+        table = self.detail_table
+        table.setRowCount(0)
+        checks = list(getattr(r, "checks", []) or [])
+        if not checks:
+            table.setRowCount(1)
+            table.setItem(0, 0, QTableWidgetItem("无检查明细"))
+            return
+        text = {"pass": "✓ 通过", "fail": "✗ 不通过", "error": "! 无法判定", "skip": "— 不适用"}
+        color = {"pass": "#15803d", "fail": "#dc2626", "error": "#b45309", "skip": "#6b7280"}
+        for i, c in enumerate(checks):
+            table.insertRow(i)
+            table.setItem(i, 0, QTableWidgetItem(c.name))
+            verdict = QTableWidgetItem(text.get(c.verdict, c.verdict))
+            verdict.setForeground(QColor(color.get(c.verdict, "#24292f")))
+            table.setItem(i, 1, verdict)
+            detail = c.evidence or c.reason
+            item = QTableWidgetItem(detail)
+            item.setToolTip(detail)
+            table.setItem(i, 2, item)
 
     # ------------------------------------------------------------- 窗口与托盘
     def _show_window(self) -> None:

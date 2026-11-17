@@ -76,13 +76,13 @@ class TestBoardGerber(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             path = _write_gerber(Path(td) / "wide.gbr", 245.0)
 
-            self.assertEqual(checks.check_board_gerber(path), [])
+            self.assertEqual(checks.check_board_gerber(path)[0], [])
 
     def test_single_pcs_gerber_reports_board(self):
         with tempfile.TemporaryDirectory() as td:
             path = _write_gerber(Path(td) / "narrow.gbr", 100.0)
 
-            issues = checks.check_board_gerber(path)
+            issues = checks.check_board_gerber(path)[0]
 
             self.assertEqual(len(issues), 1)
             self.assertEqual(issues[0].rule, "board")
@@ -94,8 +94,8 @@ class TestBoardGerber(unittest.TestCase):
             near_limit = _write_gerber(Path(td) / "near.gbr", 229.9)  # 含光圈半径约 230.0
             below_limit = _write_gerber(Path(td) / "below.gbr", 229.0)
 
-            self.assertEqual(checks.check_board_gerber(near_limit), [])
-            issues = checks.check_board_gerber(below_limit)
+            self.assertEqual(checks.check_board_gerber(near_limit)[0], [])
+            issues = checks.check_board_gerber(below_limit)[0]
             self.assertEqual([i.rule for i in issues], ["board"])
 
     def test_corrupt_gerber_reports_parse_error(self):
@@ -103,7 +103,7 @@ class TestBoardGerber(unittest.TestCase):
             path = Path(td) / "broken.gbr"
             path.write_text("this is not a gerber file\n", encoding="ascii")
 
-            issues = _quiet(checks.check_board_gerber, path)
+            issues = _quiet(checks.check_board_gerber, path)[0]
 
             self.assertEqual(len(issues), 1)
             self.assertEqual(issues[0].rule, "error")
@@ -111,7 +111,7 @@ class TestBoardGerber(unittest.TestCase):
 
     def test_missing_gerber_reports_parse_error(self):
         with tempfile.TemporaryDirectory() as td:
-            issues = checks.check_board_gerber(Path(td) / "missing.gbr")
+            issues = checks.check_board_gerber(Path(td) / "missing.gbr")[0]
 
             self.assertEqual(len(issues), 1)
             self.assertEqual(issues[0].rule, "error")
@@ -126,7 +126,7 @@ class TestCheckFailurePaths(unittest.TestCase):
             path = Path(td) / "broken.drl"
             path.write_text("this is not an excellon file\n", encoding="ascii")
 
-            issues = checks.check_drill(path, [path])
+            issues = checks.check_drill(path, [path])[0]
 
             self.assertEqual(len(issues), 1)
             self.assertEqual(issues[0].rule, "error")
@@ -136,7 +136,7 @@ class TestCheckFailurePaths(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "missing.drl"
 
-            issues = checks.check_drill(path, [path])
+            issues = checks.check_drill(path, [path])[0]
 
             self.assertEqual(len(issues), 1)
             self.assertEqual(issues[0].rule, "error")
