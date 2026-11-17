@@ -124,9 +124,12 @@ def _jg_checks(doc, path, connector_mode: bool) -> tuple[list[Issue], list[Check
     issues += board_issues
     details.append(_detail(CHECK_NAMES["board"], board_issues, board_ev))
 
-    dup_issues, dup_ev = checks._duplicate_from_doc(doc)
-    issues += dup_issues
-    details.append(_detail(CHECK_NAMES["dup"], dup_issues, dup_ev))
+    if "gko" in path.stem.lower():
+        details.append(_detail(CHECK_NAMES["dup"], [], skip_reason="GKO 文件不做重线检查"))
+    else:
+        dup_issues, dup_ev = checks._duplicate_from_doc(doc)
+        issues += dup_issues
+        details.append(_detail(CHECK_NAMES["dup"], dup_issues, dup_ev))
 
     if _is_bottom(path.name):
         pos, pos_ev = checks._mirror_from_doc(doc)

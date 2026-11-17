@@ -428,14 +428,20 @@ class TestDuplicateService(unittest.TestCase):
         self.assertEqual(by_name[CHECK_NAMES["dup"]].verdict, "skip")
         self.assertIn("文件解析失败", by_name[CHECK_NAMES["dup"]].reason)
 
-    def test_gko_and_pi_files_checked(self):
-        """20d. gko / pi 文件同样执行重线检查（全 JG 范围，无文件名分支）。"""
-        for name in ("M-gko-.dxf", "M-pi-b-.dxf"):
-            with tempfile.TemporaryDirectory() as td:
-                res = _run_service(make_dxf(td, name, _clean_board))
-            by_name = {c.name: c for c in res.checks}
-            self.assertIn(CHECK_NAMES["dup"], by_name)
-            self.assertEqual(by_name[CHECK_NAMES["dup"]].verdict, "pass")
+    def test_gko_skipped_pi_checked(self):
+        """20d. gko 不做重线检查（skip 并写明原因）；pi 等其它 JG 文件执行。"""
+        with tempfile.TemporaryDirectory() as td:
+            gko = _run_service(make_dxf(td, "M-gko-.dxf", _clean_board))
+        by_name = {c.name: c for c in gko.checks}
+        self.assertIn(CHECK_NAMES["dup"], by_name)
+        self.assertEqual(by_name[CHECK_NAMES["dup"]].verdict, "skip")
+        self.assertIn("GKO", by_name[CHECK_NAMES["dup"]].reason)
+
+        with tempfile.TemporaryDirectory() as td:
+            pi = _run_service(make_dxf(td, "M-pi-b-.dxf", _clean_board))
+        by_name = {c.name: c for c in pi.checks}
+        self.assertIn(CHECK_NAMES["dup"], by_name)
+        self.assertEqual(by_name[CHECK_NAMES["dup"]].verdict, "pass")
 
 
 class TestDuplicatePerformance(unittest.TestCase):
