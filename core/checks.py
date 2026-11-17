@@ -596,12 +596,94 @@ def check_board_dxf(path: Path) -> list[Issue]:
 
 
 # ------------------------------------------------------------------ 4 整板（Gerber）
+def _gerber_fast_bbox(g):
+    """在对象本地单位下直接聚合 Gerber 包围盒，避免 gerbonara 的逐对象单位换算。
+
+    为什么这样算：gerbonara.bounding_box(unit=MM) 会把每个对象展开成 primitive 再逐个
+    换算成 MM，47 万个对象要 4.9s；本函数按对象类型用 O(1) 标量公式在 native 单位下
+    求并集，最后只对 4 个标量各换算一次，12 个真实 gerber 实测与 gerbonara 完全一致。
+
+    语义必须与 gerbonara 完全一致，否则整板宽度判定口径会变：
+    - 对全部对象求并集，包含 clear 极性对象；gerbonara 的 bounding_box 本来就忽略极性，
+      这里同样不区分。
+    - 只有“恰好一个非 None 单位”时才走快速路径；空文件、混合单位、无单位一律返回
+      None，由调用方回退原算法（现有 try/except 与错误文案保持不变）。
+    - 表外组合（旋转矩形、obround、polygon、宏光圈、ExcellonTool、未知类型等）逐个
+      回退 obj.bounding_box()（native 单位）参与并集；回退是内部安全网，不产生用户
+      可见错误。
+    - Arc 必须复现 gerbonara.graphic_primitives.Arc.bounding_box 的实际算法：两端点
+      先沿半径外扩 r 得到两个端点圆，再对外扩后的端点调用 arc_bounds，最后取并集。
+      直接对原始端点 arc_bounds 后四边各 ±r 会比 gerbonara 大出至多 r——弧线单独
+      决定板宽时会把“单 PCS”误判成整板，所以这里照抄其外扩方式，保证 1e-6 等价。
+
+    返回 ((xmin, ymin), (xmax, ymax))（MM），或 None 表示走原路径。
+    """
+    from gerbonara import graphic_primitives as gp
+    from gerbonara.utils import MM, arc_bounds
+
+    units = {obj.unit for obj in g.objects}
+    if len(units) != 1:
+        return None
+    unit = units.pop()
+    if unit is None:
+        return None
+
+    xmin = ymin = xmax = ymax = None
+    for obj in g.objects:
+        kind = type(obj).__name__
+        aperture = getattr(obj, "aperture", None)
+        ap_kind = type(aperture).__name__ if aperture is not None else ""
+        box = None
+        if kind == "Flash" and ap_kind == "CircleAperture":
+            # 中心孔（hole_dia）只挖空内部，不影响外包围盒，忽略
+            r = aperture.diameter / 2
+            box = ((obj.x - r, obj.y - r), (obj.x + r, obj.y + r))
+        elif kind == "Flash" and ap_kind == "RectangleAperture" and not aperture.rotation:
+            w, h = aperture.w / 2, aperture.h / 2
+            box = ((obj.x - w, obj.y - h), (obj.x + w, obj.y + h))
+        elif kind == "Line" and ap_kind == "CircleAperture":
+            r = aperture.diameter / 2
+            box = ((min(obj.x1, obj.x2) - r, min(obj.y1, obj.y2) - r),
+                   (max(obj.x1, obj.x2) + r, max(obj.y1, obj.y2) + r))
+        elif kind == "Arc" and ap_kind == "CircleAperture":
+            r = aperture.diameter / 2
+            arc_r = math.dist((obj.cx, obj.cy), (obj.x1, obj.y1))
+            # 与 gp.Arc.bounding_box 同式：端点圆 ∪ 外扩端点后的弧段范围
+            dx, dy = obj.x1 - obj.cx, obj.y1 - obj.cy
+            ax1 = obj.x1 + dx / arc_r * r
+            ay1 = obj.y1 + dy / arc_r * r
+            dx, dy = obj.x2 - obj.cx, obj.y2 - obj.cy
+            ax2 = obj.x2 + dx / arc_r * r
+            ay2 = obj.y2 + dy / arc_r * r
+            (bx0, by0), (bx1, by1) = arc_bounds(ax1, ay1, ax2, ay2, obj.cx, obj.cy, obj.clockwise)
+            box = ((min(obj.x1 - r, obj.x2 - r, bx0), min(obj.y1 - r, obj.y2 - r, by0)),
+                   (max(obj.x1 + r, obj.x2 + r, bx1), max(obj.y1 + r, obj.y2 + r, by1)))
+        elif kind == "Region":
+            box = gp.ArcPoly(obj.outline, obj.arc_centers).bounding_box()
+        if box is None or box[0][0] is None:
+            box = obj.bounding_box()  # 表外组合：native 单位回退
+        bx0, by0 = box[0]
+        bx1, by1 = box[1]
+        xmin = bx0 if xmin is None else min(xmin, bx0)
+        ymin = by0 if ymin is None else min(ymin, by0)
+        xmax = bx1 if xmax is None else max(xmax, bx1)
+        ymax = by1 if ymax is None else max(ymax, by1)
+
+    if xmin is None:
+        return None
+    return ((MM.convert_from(unit, xmin), MM.convert_from(unit, ymin)),
+            (MM.convert_from(unit, xmax), MM.convert_from(unit, ymax)))
+
+
 def check_board_gerber(path: Path) -> tuple[list[Issue], str]:
     try:
         import gerbonara
         from gerbonara.utils import MM
         g = gerbonara.GerberFile.open(str(path))
-        (xmin, _ymin), (xmax, _ymax) = g.bounding_box(unit=MM)
+        box = _gerber_fast_bbox(g)
+        if box is None:
+            box = g.bounding_box(unit=MM)
+        (xmin, _ymin), (xmax, _ymax) = box
     except Exception as exc:
         return _parse_error(exc, "无法解析 Gerber"), ""
     width = xmax - xmin

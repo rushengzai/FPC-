@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from pathlib import Path
 
 from . import checks
@@ -230,14 +230,98 @@ def _filter_recent(files, cutoff, model: str, version: str, kind: str):
     return kept, failed
 
 
+_RESULT_CACHE_LIMIT = 256
+
+# 进程级扫描结果缓存：重启即清，监控常驻进程长期受益。键覆盖“文件身份 + 影响该文件
+# 结论的全部外部输入”（见 _result_cache_key）；只缓存 jg / gerber 的完整 FileResult。
+#
+# drl 刻意不进结果缓存：钻带比例判定依赖同目录 1:1 基准文件，这里只能拿到被扫文件
+# 自身的 mtime/size；若按此键缓存，基准文件被修改后仍会命中旧结论。现有
+# _drill_scan_cached 已按“被读取的每个文件自身”的 mtime+size 失效，机制正确且够快，
+# 再包一层只会引入错误结果。
+#
+# 线程安全：ScanController 保证同一时间最多一个扫描线程（ui/scan_controller.py），
+# 缓存的读写都在该线程内完成，所以普通 OrderedDict 即可，不需要加锁。
+_result_cache = OrderedDict()
+
+
+def _jg_sibling_names(path: Path) -> tuple:
+    """同目录 DXF 文件名集合。
+
+    gko1 是否参与连接位检查，取决于同目录有没有 gko2（_is_connector_target 只看名字，
+    不看内容）；兄弟文件增删必须让 gko1 的结果失效。内容变化由各文件自身 mtime/size
+    负责。glob 模式与 _is_connector_target 现用的完全一致。
+    """
+    return tuple(sorted(p.name for p in path.parent.glob("*.dxf")))
+
+
+def _result_cache_key(model, version, path, kind, connector_mode, preview_dir):
+    """构造结果缓存键；stat 失败返回 None（不读不写缓存，走完整流程）。
+
+    键必须覆盖所有能让 FileResult 变化的输入：
+    - jg：文件自身 mtime_ns/size；料号/版本（写进结果）；connector_mode（决定连接位
+      检查是否执行）；同目录 DXF 文件名集合（gko1 判定依赖 gko2 是否存在）；
+      preview_dir（预览图输出目录不同则 preview 路径不同）。
+    - gerber：只有文件自身 mtime_ns/size 与料号/版本；该分支不产预览图，
+      connector_mode / preview_dir 都不影响结论，不入键。
+    """
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if kind == "gerber":
+        return (str(path), st.st_mtime_ns, st.st_size, model, version)
+    return (str(path), st.st_mtime_ns, st.st_size, model, version, connector_mode,
+            _jg_sibling_names(path), str(preview_dir))
+
+
+def _cached_result(key):
+    """命中返回缓存的 FileResult；preview 非空但文件已不在（用户清过输出目录）视为未命中。"""
+    if key is None:
+        return None
+    hit = _result_cache.get(key)
+    if hit is None:
+        return None
+    if hit.preview is not None and not hit.preview.exists():
+        del _result_cache[key]
+        return None
+    _result_cache.move_to_end(key)
+    return hit
+
+
+def _store_result(key, result):
+    """写入结果缓存并按 LRU 淘汰最久未用的键；stat 失败（key 为 None）不写。"""
+    if key is None:
+        return
+    _result_cache[key] = result
+    _result_cache.move_to_end(key)
+    while len(_result_cache) > _RESULT_CACHE_LIMIT:
+        _result_cache.popitem(last=False)
+
+
 def check_items(items, connector_mode: bool = False, preview_dir: Path | None = None) -> list[FileResult]:
-    """items: [(model, version, path, kind, all_drl)]"""
+    """items: [(model, version, path, kind, all_drl)]
+
+    jg / gerber 的结果走进程级 LRU 缓存：数据未变时直接返回上次的 FileResult，不重新
+    解析、不重新判定、不重新渲染预览。drl 不进缓存的原因与键语义见 _result_cache 与
+    _result_cache_key 的说明。
+    """
     items = list(items)
     results: list[FileResult] = []
     # 还剩下多少次会用到这个 DXF：用到最后一次就释放文档，整批扫描内存只占当前需要的
     pending = Counter(p for _m, _v, p, kind, _d in items if kind == "jg")
     docs: dict = {}
     for model, version, path, kind, all_drl in items:
+        key = (_result_cache_key(model, version, path, kind, connector_mode, preview_dir)
+               if kind in ("jg", "gerber") else None)
+        hit = _cached_result(key)
+        if hit is not None:
+            results.append(hit)
+            if kind == "jg":
+                pending[path] -= 1
+                if pending[path] <= 0:
+                    docs.pop(path, None)
+            continue
         res = FileResult(model=model, version=version, path=path, kind=kind)
         if kind == "jg":
             doc, dxf_error = _cached_doc(docs, path)
@@ -269,6 +353,8 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                 res.issues = issues
                 res.status = _status(issues)
                 res.checks = [_detail(CHECK_NAMES["drill"], issues, evidence)]
+        if kind in ("jg", "gerber"):
+            _store_result(key, res)
         results.append(res)
     return results
 
