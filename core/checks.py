@@ -38,21 +38,67 @@ def _unsupported_detail(unsupported):
     return "，".join(f"{kind}×{count}" for kind, count in sorted(dict(unsupported).items()))
 
 
-def _iter_entities(doc, unsupported=None):
+def _layer_hidden(doc, name):
+    """图层关闭或冻结即不可见；图层表里没有的图层名按可见处理。"""
+    try:
+        layer = doc.layers.get(name)
+    except Exception:
+        return False
+    try:
+        return bool(layer.is_off() or layer.is_frozen())
+    except Exception:
+        return False
+
+
+def _effective_layer(e, insert_layer):
+    """实体有效图层：非 "0" 用自己的图层，块内 "0" 层继承 INSERT 的有效图层。"""
+    try:
+        name = str(e.dxf.layer)
+    except Exception:
+        name = "0"
+    if name != "0":
+        return name
+    return insert_layer if insert_layer else "0"
+
+
+def _entity_hidden(doc, e, insert_layer):
+    """实体是否不可见：实体 invisible 非 0，或有效图层关闭/冻结。
+
+    与预览（ezdxf drawing Frontend）的过滤口径一致，不考虑 plot 标志。
+    """
+    try:
+        if int(e.dxf.get("invisible", 0) or 0) != 0:
+            return True
+    except Exception:
+        pass
+    return _layer_hidden(doc, _effective_layer(e, insert_layer))
+
+
+def _iter_entities(doc, unsupported=None, include_hidden=False):
     """遍历可见几何：从模型空间出发，遇到 INSERT 递归展开块内实体。
 
     块内实体经 ezdxf 的 virtual_entities() 应用插入点、旋转、x/y/z 缩放、
     镜像和 OCS 变换；未被 INSERT 引用的块定义不会出现在结果里。无法展开的
     块引用记入 unsupported（Counter），不静默丢弃。
+
+    include_hidden=False（默认）按预览口径跳过不可见实体：实体 invisible
+    非 0、有效图层关闭/冻结、块内 "0" 层继承 INSERT 有效图层、INSERT 自身
+    不可见时整块不展开；被过滤的实体不计入 unsupported，也不产生 Issue。
+    include_hidden=True 时完全不过滤，供整板检查对比全实体宽度。
     """
-    yield from _iter_entities_in(doc.modelspace(), unsupported, 0, ())
+    yield from _iter_entities_in(doc, doc.modelspace(), unsupported, 0, (), None,
+                                 include_hidden)
 
 
-def _iter_entities_in(entities, unsupported, depth, block_stack):
+def _iter_entities_in(doc, entities, unsupported, depth, block_stack,
+                      insert_layer=None, include_hidden=False):
     for e in entities:
+        if not include_hidden and _entity_hidden(doc, e, insert_layer):
+            continue
         if e.dxftype() != "INSERT":
             yield e
             continue
+        layer = _effective_layer(e, insert_layer)
         name = ""
         try:
             name = str(e.dxf.name)
@@ -68,8 +114,8 @@ def _iter_entities_in(entities, unsupported, depth, block_stack):
             continue
         if not children:
             continue
-        yield from _iter_entities_in(children, unsupported, depth + 1,
-                                     block_stack + (name,))
+        yield from _iter_entities_in(doc, children, unsupported, depth + 1,
+                                     block_stack + (name,), layer, include_hidden)
 
 
 def _bbox_points(e):
@@ -235,10 +281,17 @@ def _entity_points(e):
     return _vertices_points(e)
 
 
-def _visible_points(doc, unsupported=None):
-    """可见实体的边界点；无法提取边界的几何实体记入 unsupported。"""
+def _visible_points(doc, unsupported=None, include_hidden=False, seen=None):
+    """可见实体的边界点；无法提取边界的几何实体记入 unsupported。
+
+    include_hidden=True 时遍历全部实体（不看图层/实体可见性），供整板检查
+    对比隐藏图形宽度。seen 传入 Counter 时累加遍历到的实体数，用于区分
+    “空文件”与“图形全部位于关闭/冻结图层”。
+    """
     points = []
-    for e in _iter_entities(doc, unsupported):
+    for e in _iter_entities(doc, unsupported, include_hidden=include_hidden):
+        if seen is not None:
+            seen["entities"] += 1
         pts = _entity_points(e)
         if pts:
             points.extend(pts)
@@ -408,6 +461,15 @@ def _bottom_text_mirror_from_doc(doc) -> tuple[list[Issue], str]:
 
 # ------------------------------------------------------------------ 3 整板（DXF）
 def _board_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
+    """整板判定：只算可见图形，隐藏图层上另有超宽图形时转人工确认。
+
+    三档口径（阈值 config.BOARD_MIN_WIDTH）：
+    - 可见宽度达标：整板合格，只遍历一次；
+    - 可见宽度不足且全实体宽度也不足：单 PCS，不合格（宽度用可见宽度）；
+    - 可见宽度不足但全实体宽度达标：关闭/冻结图层上有超宽图形，需人工确认。
+    可见图形为空时区分“空文件”和“图形全在关闭/冻结图层”。全实体第二遍
+    遍历只用于宽度对比，不收集 unsupported，不产生额外诊断。
+    """
     if doc is None:
         return _parse_error(dxf_error), ""
     unsupported = Counter()
@@ -416,12 +478,26 @@ def _board_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
         detail = _unsupported_detail(unsupported)
         return [Issue("error", f"无法判定：图形覆盖不足（{detail}），无法提取真实范围，需人工确认")], ""
     if not points:
+        seen = Counter()
+        all_points = _visible_points(doc, None, include_hidden=True, seen=seen)
+        if all_points or seen["entities"]:
+            return [Issue("error", "可见图层上没有可识别的图形（图形可能全部位于关闭/冻结图层），需人工确认")], ""
         return [Issue("error", "文件里没有可识别的图形")], ""
-    xmin, _ymin, xmax, _ymax = _bbox(points)
+    xmin, ymin, xmax, ymax = _bbox(points)
     width = xmax - xmin
-    if width >= config.BOARD_MIN_WIDTH:
-        return [], f"宽度 {width:.1f}mm，满足整板 {config.BOARD_MIN_WIDTH:.0f}mm 要求"
-    center = ((xmin + xmax) / 2, (_ymin + _ymax) / 2)
+    min_width = config.BOARD_MIN_WIDTH
+    if width >= min_width:
+        return [], f"宽度 {width:.1f}mm，满足整板 {min_width:.0f}mm 要求"
+    # 可见宽度不足：再做一遍全实体遍历，只用来发现关闭/冻结图层上的超宽图形
+    all_points = _visible_points(doc, None, include_hidden=True)
+    if all_points:
+        axmin, _aymin, axmax, _aymax = _bbox(all_points)
+        all_width = axmax - axmin
+        if all_width >= min_width:
+            return [Issue("error",
+                          f"可见图形宽度 {width:.1f}mm 不满足整板要求，"
+                          f"但关闭/冻结图层上存在宽度 {all_width:.1f}mm 的图形，需人工确认")], ""
+    center = ((xmin + xmax) / 2, (ymin + ymax) / 2)
     return [Issue("board", f"只导出了单个 PCS（宽度 {width:.1f}mm，应为 {config.BOARD_WIDTH:.0f}mm 整板）", [center])], ""
 
 
