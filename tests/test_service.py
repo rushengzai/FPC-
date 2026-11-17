@@ -301,7 +301,8 @@ class TestCheckItemsFailurePaths(unittest.TestCase):
             self.assertEqual(result.status, "bad")
             self.assertIsNotNone(result.preview)
             self.assertTrue(result.preview.exists())
-            self.assertEqual(result.preview.name, "M_single.png")
+            self.assertTrue(result.preview.name.startswith("M_single_"))
+            self.assertTrue(result.preview.name.endswith(".png"))
 
     def test_ok_dxf_has_no_preview(self):
         with tempfile.TemporaryDirectory() as td:

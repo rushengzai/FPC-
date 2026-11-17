@@ -14,6 +14,7 @@ def render_dxf(path: Path, issues: list[Issue], out_png: Path, doc=None) -> Path
 
     doc 可传入已解析的 ezdxf 文档，避免为出预览图重复读取同一个文件。
     """
+    fig = None
     try:
         import ezdxf
         from ezdxf.addons.drawing import RenderContext, Frontend
@@ -32,7 +33,13 @@ def render_dxf(path: Path, issues: list[Issue], out_png: Path, doc=None) -> Path
             for x, y in issue.points[:50]:
                 ax.plot(x, y, "o", ms=14, mfc="none", mec="red", mew=2)
         fig.savefig(out_png, dpi=110, facecolor="white")
-        plt.close(fig)
         return out_png
     except Exception:
         return None
+    finally:
+        # 失败路径也要释放图形资源，避免常驻监控长期运行时积累 figure
+        try:
+            if fig is not None:
+                plt.close(fig)
+        except Exception:
+            pass

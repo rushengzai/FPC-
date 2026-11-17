@@ -374,7 +374,7 @@ def _ct_text_mirror_from_doc(doc) -> tuple[list[Issue], str]:
     """顶层文字标记（0.2mm 小圆拼接的料号字）正常位于图形右侧；跑到左侧说明整图被镜像。"""
     text_xs, all_xs = _text_marker_xs(doc)
     if not text_xs:
-        return [], ""
+        return [], "文字标记缺失，仅按位置判定"
     bbox_center = (min(all_xs) + max(all_xs)) / 2
     text_center = sum(text_xs) / len(text_xs)
     if text_center < bbox_center - 5.0:
@@ -396,7 +396,7 @@ def _bottom_text_mirror_from_doc(doc) -> tuple[list[Issue], str]:
     """底层文字标记（0.2mm 小圆拼接的料号字）正常位于图形左侧；跑到右侧说明整图没镜像。"""
     text_xs, all_xs = _text_marker_xs(doc)
     if not text_xs:
-        return [], ""
+        return [], "文字标记缺失，仅按位置判定"
     bbox_center = (min(all_xs) + max(all_xs)) / 2
     text_center = sum(text_xs) / len(text_xs)
     if text_center > bbox_center + 5.0:

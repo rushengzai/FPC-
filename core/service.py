@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import time
 from collections import Counter
 from pathlib import Path
@@ -157,7 +158,9 @@ def _render_preview(model: str, path: Path, issues: list[Issue], preview_dir: Pa
         return None
     try:
         preview_dir.mkdir(parents=True, exist_ok=True)
-        out = preview_dir / f"{model}_{path.stem}.png"
+        # 完整路径哈希：不同版本/目录的同名文件不会互相覆盖预览图
+        key = hashlib.md5(f"{model}|{path}".encode("utf-8")).hexdigest()[:8]
+        out = preview_dir / f"{model}_{path.stem}_{key}.png"
         return render_dxf(path, issues, out, doc=doc)
     except Exception:
         return None

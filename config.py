@@ -45,13 +45,39 @@ def _config_path() -> Path:
     return config_dir() / "config.json"
 
 
-def load() -> dict:
+_ALLOWED_INTERVALS = (5, 10, 30, 60)
+_ALLOWED_NOTIFY = ("balloon", "dialog", "off")
+
+
+def _validated(raw: dict) -> dict:
+    """逐项校验配置：类型/范围不对就用默认值，脏配置不得静默生效。"""
     data = dict(DEFAULT)
-    try:
-        data.update(json.loads(_config_path().read_text(encoding="utf-8")))
-    except Exception:
-        pass
+    root = raw.get("last_root")
+    if isinstance(root, str):
+        data["last_root"] = root
+    minutes = raw.get("minutes")
+    if minutes is None or (isinstance(minutes, int) and not isinstance(minutes, bool) and minutes > 0):
+        data["minutes"] = minutes
+    interval = raw.get("watch_interval")
+    if isinstance(interval, int) and not isinstance(interval, bool) and interval in _ALLOWED_INTERVALS:
+        data["watch_interval"] = interval
+    auto = raw.get("auto_start")
+    if isinstance(auto, bool):
+        data["auto_start"] = auto
+    notify = raw.get("notify")
+    if notify in _ALLOWED_NOTIFY:
+        data["notify"] = notify
     return data
+
+
+def load() -> dict:
+    try:
+        raw = json.loads(_config_path().read_text(encoding="utf-8"))
+    except Exception:
+        return dict(DEFAULT)
+    if not isinstance(raw, dict):
+        return dict(DEFAULT)
+    return _validated(raw)
 
 
 def save(data: dict) -> bool:
