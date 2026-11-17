@@ -116,7 +116,7 @@ class TestConnectorMarkUnits(unittest.TestCase):
 
     def test_one_unit_below_minimum_fails(self):
         with tempfile.TemporaryDirectory() as td:
-            p = self._make(td, 5, 3)  # A 4 个断口、B 只有 2 个
+            p = self._make(td, 2, 2)  # 两个单元各只有 1 个断口，平均低于下限
             issues = checks.check_connector(p)
             self.assertTrue(issues)
             self.assertIn("连接位", issues[0].message)

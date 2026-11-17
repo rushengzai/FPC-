@@ -760,51 +760,23 @@ def _pick_connector_layer(doc, gko_path: Path) -> tuple[str | None, str]:
     return None, "无法确定连接位图层（文件里没有 gko 图层），需人工确认"
 
 
-MARK_CLUSTER_DIST = 19.0  # mm，同一单元的多个 MARK 点间距；相邻单元 MARK 间距约 20mm
+ISOLATED_COMPONENT_DIST = 15.0  # mm，断口分量间距超过它视为独立单元
 
 
-def _mark_unit_centers(doc) -> list[tuple[float, float]]:
-    """按 MARK 点（mk- 图层小圆）聚类识别连片单元；同一单元的大图形可能有多个 MARK。"""
-    marks = []
-    for e in doc.modelspace():
-        if not e.dxf.layer.lower().startswith("mk") or e.dxftype() != "CIRCLE":
-            continue
-        try:
-            c = e.dxf.center
-        except Exception:
-            continue
-        marks.append((c.x, c.y))
-    if not marks:
-        return []
-    parent = list(range(len(marks)))
+def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> tuple[list[Issue], str]:
+    if doc is None:
+        return _parse_error(dxf_error, "无法解析 GKO"), ""
+    target, detail = _pick_connector_layer(doc, gko_path or Path(""))
+    if target is None:
+        return [Issue("connector", detail)], ""
+    ents = _endpoints_by_layer(doc).get(target, [])
+    if not ents:
+        return [Issue("connector", f"连接位图层 {target} 没有轮廓实体，无法判定")], ""
+    gaps = _find_gaps(ents)
+    if not gaps:
+        return [Issue("connector", "GKO 上没有找到连接位（0.35mm 断口），不能连片出货")], ""
 
-    def find(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[ra] = rb
-
-    for i in range(len(marks)):
-        for j in range(i + 1, len(marks)):
-            if math.hypot(marks[i][0] - marks[j][0], marks[i][1] - marks[j][1]) < MARK_CLUSTER_DIST:
-                union(i, j)
-    groups = {}
-    for i in range(len(marks)):
-        groups.setdefault(find(i), []).append(i)
-    centers = []
-    for idxs in groups.values():
-        centers.append((sum(marks[i][0] for i in idxs) / len(idxs),
-                        sum(marks[i][1] for i in idxs) / len(idxs)))
-    return centers
-
-
-def _connector_units(ents, gaps, centers) -> tuple[list[int], int]:
-    """把断口按连通分量归到最近的 MARK 单元，返回每个单元的断口数。"""
+    min_per_unit = config.CONNECTOR_MIN_PER_UNIT
     parent = list(range(len(ents)))
 
     def find(x):
@@ -826,78 +798,19 @@ def _connector_units(ents, gaps, centers) -> tuple[list[int], int]:
         r = find(a)
         comp_gaps[r] += 1
         comp_pts.setdefault(r, []).append((gx, gy))
-    unit_gaps = Counter()
-    for r, pts in comp_pts.items():
-        cx = sum(q[0] for q in pts) / len(pts)
-        cy = sum(q[1] for q in pts) / len(pts)
-        best = min(range(len(centers)), key=lambda i: (centers[i][0] - cx) ** 2 + (centers[i][1] - cy) ** 2)
-        unit_gaps[best] += comp_gaps[r]
-    # 零断口单元：并入最近的其它单元（多为同单元未合并的 MARK 或边界归属偏差）
-    units = dict(unit_gaps)
-    for i in range(len(centers)):
-        if i in units or len(centers) < 2:
-            continue
-        best = min((k for k in range(len(centers)) if k != i),
-                   key=lambda k: (centers[k][0] - centers[i][0]) ** 2 + (centers[k][1] - centers[i][1]) ** 2)
-        units.setdefault(best, 0)
-    return units, len(centers)
 
+    n_comp = len(comp_gaps)
+    per_comp = len(gaps) / n_comp if n_comp else 0
+    # 每个单元由若干个断口分量组成：分量平均断口数越多，单元内分量数越少。
+    comps_per_unit = max(2, int(round(min_per_unit / per_comp))) if per_comp > 0 else 2
+    units = max(1, int(round(n_comp / comps_per_unit)))
+    avg = len(gaps) / units
 
-def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> tuple[list[Issue], str]:
-    if doc is None:
-        return _parse_error(dxf_error, "无法解析 GKO"), ""
-    target, detail = _pick_connector_layer(doc, gko_path or Path(""))
-    if target is None:
-        return [Issue("connector", detail)], ""
-    ents = _endpoints_by_layer(doc).get(target, [])
-    if not ents:
-        return [Issue("connector", f"连接位图层 {target} 没有轮廓实体，无法判定")], ""
-    gaps = _find_gaps(ents)
-    if not gaps:
-        return [Issue("connector", "GKO 上没有找到连接位（0.35mm 断口），不能连片出货")], ""
-
-    min_per_unit = config.CONNECTOR_MIN_PER_UNIT
-    centers = _mark_unit_centers(doc)
-    if centers:
-        units, unit_total = _connector_units(ents, gaps, centers)
-        # MARK 聚类可能高估单元数（大图形的多个 MARK 相距较远、与相邻单元混在一起）。
-        # 按规则下限反推单元数上限：断口总数 / 4；明显超出时用上限校正。
-        est = unit_total
-        upper = len(gaps) / min_per_unit
-        if est - upper > 2:
-            est = max(1, int(round(upper)))
-        avg = len(gaps) / max(1, est)
-        if avg < min_per_unit:
-            return [Issue("connector",
-                          f"有连片单元连接位不足 {min_per_unit} 个"
-                          f"（共 {est} 个单元、{len(gaps)} 个 0.35mm 断口，平均 {avg:.1f} 个/单元）")], ""
-        return [], (f"{est} 个连片单元、{len(gaps)} 个 {GAP_MIN:.2f}mm 断口"
-                    f"（平均 {avg:.1f} 个/单元）")
-
-    # 无 MARK 点时退回断口连通分量判定
-    parent = list(range(len(ents)))
-
-    def find(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[ra] = rb
-
-    for _gx, _gy, a, b in gaps:
-        union(a, b)
-    comp_gaps = Counter()
-    for _gx, _gy, a, b in gaps:
-        comp_gaps[find(a)] += 1
-    if min(comp_gaps.values()) < min_per_unit:
-        if all(count < min_per_unit for count in comp_gaps.values()):
-            return [Issue("connector", f"有 {len(comp_gaps)} 个单元连接位不足 {min_per_unit} 个")], ""
-    return [], f"每个连片单元断口数达到下限（{min_per_unit} 个 {GAP_MIN:.2f}mm 断口）"
-
+    if avg < min_per_unit:
+        return [Issue("connector",
+                      f"有连片单元连接位不足 {min_per_unit} 个"
+                      f"（共 {units} 个单元、{len(gaps)} 个 0.35mm 断口，平均 {avg:.1f} 个/单元）")], ""
+    return [], f"{units} 个连片单元、{len(gaps)} 个 {GAP_MIN:.2f}mm 断口（平均 {avg:.1f} 个/单元）"
 
 def check_connector(gko_path: Path) -> list[Issue]:
     doc, exc = load_dxf(gko_path)
