@@ -712,24 +712,28 @@ def _endpoints_by_layer(doc):
     return by_layer
 
 
-def _find_gaps(ents):
+def _find_gaps(ents, lo=None, hi=None):
     """返回同一图层内的实体间断口：[(gx, gy, ent_a_index, ent_b_index)]。
 
     端点按 GAP_CELL 网格分桶，只比较同桶和相邻 8 个桶；GAP_MAX < GAP_CELL，
     距离在 [GAP_MIN, GAP_MAX] 内的两个端点必然落在 3×3 范围内，不会漏配。
     结果按端点序号排序，与逐对比较的旧实现顺序一致。
+    lo/hi 可临时放宽范围（用于诊断连接位尺寸超差）。
     """
+    lo = GAP_MIN if lo is None else lo
+    hi = GAP_MAX if hi is None else hi
     eps = []
     for idx, (p1, p2) in enumerate(ents):
         eps.append((p1[0], p1[1], idx))
         eps.append((p2[0], p2[1], idx))
+    cell = max(GAP_CELL, hi * 1.05)  # 放宽范围时网格也要放大，否则 3×3 邻域会漏配
     grid = defaultdict(list)
     for pos, (x, y, _idx) in enumerate(eps):
-        grid[(math.floor(x / GAP_CELL), math.floor(y / GAP_CELL))].append(pos)
+        grid[(math.floor(x / cell), math.floor(y / cell))].append(pos)
     found = []
     for i, (x1, y1, a) in enumerate(eps):
-        gx = math.floor(x1 / GAP_CELL)
-        gy = math.floor(y1 / GAP_CELL)
+        gx = math.floor(x1 / cell)
+        gy = math.floor(y1 / cell)
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
                 for j in grid.get((gx + dx, gy + dy), ()):
@@ -739,7 +743,7 @@ def _find_gaps(ents):
                     if a == b:
                         continue
                     d = math.hypot(x2 - x1, y2 - y1)
-                    if GAP_MIN <= d <= GAP_MAX:
+                    if lo <= d <= hi:
                         found.append((i, j, (x1 + x2) / 2, (y1 + y2) / 2, a, b))
     found.sort()
     return [(gx, gy, a, b) for _i, _j, gx, gy, a, b in found]
