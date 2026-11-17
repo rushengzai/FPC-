@@ -99,8 +99,9 @@ def _detail(name: str, issues: list[Issue], evidence: str = "", skip_reason: str
 def _parse_failure_checks(dxf_error, kind: str) -> list[CheckDetail]:
     """解析失败：一条 error + 其余项 skip，不显示任何通过。"""
     if kind == "jg":
-        names = [CHECK_NAMES["solid"], CHECK_NAMES["board"], CHECK_NAMES["mirror"],
-                 CHECK_NAMES["ct_mirror"], CHECK_NAMES["text_break"], CHECK_NAMES["connector"]]
+        names = [CHECK_NAMES["solid"], CHECK_NAMES["board"], CHECK_NAMES["dup"],
+                 CHECK_NAMES["mirror"], CHECK_NAMES["ct_mirror"], CHECK_NAMES["text_break"],
+                 CHECK_NAMES["connector"]]
     elif kind == "gerber":
         names = [CHECK_NAMES["gerber"]]
     else:
@@ -122,6 +123,10 @@ def _jg_checks(doc, path, connector_mode: bool) -> tuple[list[Issue], list[Check
     board_issues, board_ev = checks._board_from_doc(doc)
     issues += board_issues
     details.append(_detail(CHECK_NAMES["board"], board_issues, board_ev))
+
+    dup_issues, dup_ev = checks._duplicate_from_doc(doc)
+    issues += dup_issues
+    details.append(_detail(CHECK_NAMES["dup"], dup_issues, dup_ev))
 
     if _is_bottom(path.name):
         pos, pos_ev = checks._mirror_from_doc(doc)

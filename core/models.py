@@ -10,6 +10,7 @@ CHECK_NAMES = {
     "mirror": "底层镜像",
     "ct_mirror": "顶层镜像",
     "text_break": "文字打散检查",
+    "dup": "重线检查",
     "connector": "连接位检查",
     "gerber": "整板检查",
     "drill": "钻带逐孔比对",
