@@ -17,8 +17,16 @@ def _is_bottom(name: str) -> bool:
     return ("cb" in n) or ("ym-2" in n) or ("ym2" in n)
 
 
-def _is_ct(name: str) -> bool:
-    return "ct" in name.lower()
+def _is_top(name: str) -> bool:
+    """顶层文件：文件名含 ct / ym-1 / ym1（料号以 S 结尾时形如 Sct，也属于顶层）。"""
+    n = name.lower()
+    return ("ct" in n) or ("ym-1" in n) or ("ym1" in n)
+
+
+def _is_text_target(name: str) -> bool:
+    """文字打散只检查 CT/CB/YM 四类 JG 文件（ym 覆盖 ym-1/ym1/ym-2/ym2）。"""
+    n = name.lower()
+    return ("ct" in n) or ("cb" in n) or ("ym" in n)
 
 
 def _is_connector_target(path: Path) -> bool:
@@ -35,7 +43,7 @@ def _is_connector_target(path: Path) -> bool:
 
 
 def _combine_ct_issues(pos_issues: list[Issue], text_issues: list[Issue]) -> list[Issue]:
-    """CT 镜像两条口径并行：都合格才合格，任一条不合格即不合格。
+    """顶层镜像两条口径并行：都合格才合格，任一条不合格即不合格。
 
     两条结论不一致时，说明里要写清楚哪条判了镜像、哪条判了正常。
     """
@@ -45,11 +53,11 @@ def _combine_ct_issues(pos_issues: list[Issue], text_issues: list[Issue]) -> lis
     for issue in (pos_issues + text_issues):
         points.extend(issue.points[:1])
     if pos_issues and text_issues:
-        message = "CT 镜像（两条口径均判定为镜像）：位置判定 - " + pos_issues[0].message + "；文字判定 - " + text_issues[0].message
+        message = "顶层镜像（两条口径均判定为镜像）：位置判定 - " + pos_issues[0].message + "；文字判定 - " + text_issues[0].message
     elif text_issues:
-        message = "CT 镜像（位置判定正常，但文字判定为镜像）：" + text_issues[0].message
+        message = "顶层镜像（位置判定正常，但文字判定为镜像）：" + text_issues[0].message
     else:
-        message = "CT 镜像（文字判定正常，但位置判定为镜像）：" + pos_issues[0].message
+        message = "顶层镜像（文字判定正常，但位置判定为镜像）：" + pos_issues[0].message
     return [Issue("ct_mirror", message, points[:2])]
 
 
@@ -92,7 +100,7 @@ def _parse_failure_checks(dxf_error, kind: str) -> list[CheckDetail]:
     """解析失败：一条 error + 其余项 skip，不显示任何通过。"""
     if kind == "jg":
         names = [CHECK_NAMES["solid"], CHECK_NAMES["board"], CHECK_NAMES["mirror"],
-                 CHECK_NAMES["ct_mirror"], CHECK_NAMES["connector"]]
+                 CHECK_NAMES["ct_mirror"], CHECK_NAMES["text_break"], CHECK_NAMES["connector"]]
     elif kind == "gerber":
         names = [CHECK_NAMES["gerber"]]
     else:
@@ -125,7 +133,7 @@ def _jg_checks(doc, path, connector_mode: bool) -> tuple[list[Issue], list[Check
     else:
         details.append(_detail(CHECK_NAMES["mirror"], [], skip_reason="非底层文件，不检查底层镜像"))
 
-    if _is_ct(path.stem):
+    if _is_top(path.stem):
         pos, pos_ev = checks._ct_mirror_from_doc(doc)
         text, text_ev = checks._ct_text_mirror_from_doc(doc)
         combined = _combine_ct_issues(pos, text)
@@ -133,7 +141,16 @@ def _jg_checks(doc, path, connector_mode: bool) -> tuple[list[Issue], list[Check
         evidence = f"{pos_ev}；{text_ev}" if not combined else ""
         details.append(_detail(CHECK_NAMES["ct_mirror"], combined, evidence))
     else:
-        details.append(_detail(CHECK_NAMES["ct_mirror"], [], skip_reason="非 CT 文件，不检查 CT 镜像"))
+        details.append(_detail(CHECK_NAMES["ct_mirror"], [],
+                               skip_reason="非顶层文件（CT/YM-1），不检查顶层镜像"))
+
+    if _is_text_target(path.stem):
+        text_break, text_break_ev = checks._text_break_from_doc(doc)
+        issues += text_break
+        details.append(_detail(CHECK_NAMES["text_break"], text_break, text_break_ev))
+    else:
+        details.append(_detail(CHECK_NAMES["text_break"], [],
+                               skip_reason="非 CT/CB/YM 文件，不检查文字打散"))
 
     if connector_mode and _is_connector_target(path):
         conn, conn_ev = checks._connector_from_doc(doc, None, path)

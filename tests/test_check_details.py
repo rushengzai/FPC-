@@ -44,7 +44,7 @@ class TestCheckDetails(unittest.TestCase):
             self.assertIn("宽度", by_name["整板检查"].evidence)
             self.assertEqual(by_name["底层镜像"].verdict, "skip")
             self.assertIn("非底层文件", by_name["底层镜像"].reason)
-            self.assertEqual(by_name["CT 镜像"].verdict, "pass")
+            self.assertEqual(by_name["顶层镜像"].verdict, "pass")
             self.assertEqual(by_name["连接位检查"].verdict, "skip")
             self.assertIn("单 PCS 出货模式", by_name["连接位检查"].reason)
 
@@ -56,7 +56,7 @@ class TestCheckDetails(unittest.TestCase):
             by_name = {c.name: c for c in res.checks}
             self.assertEqual(by_name["底层镜像"].verdict, "pass")
             self.assertIn("位置判定正常", by_name["底层镜像"].evidence)
-            self.assertEqual(by_name["CT 镜像"].verdict, "skip")
+            self.assertEqual(by_name["顶层镜像"].verdict, "skip")
 
     def test_parse_failure_no_pass(self):
         with tempfile.TemporaryDirectory() as td:

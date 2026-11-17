@@ -1,0 +1,342 @@
+"""文字打散检查（text_break）与 YM-1 顶层镜像扩展。
+
+覆盖开发任务书第 5 节的 1~14 类用例；第 15 类“既有测试全量通过”由全量测试
+结果保证。夹具按任务书要求：顶部小圆放在 y≈96~99、线路放在 y≤80，保证
+6mm 顶部带与线路区分离。
+"""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from core import checks
+from core.models import CHECK_NAMES
+from core.service import check_items
+from helpers import make_dxf, make_dxf_doc
+
+
+def _routing(msp):
+    """线路区：最高 y=80，与顶部文字带留出 6mm 以上空隙。"""
+    msp.add_lwpolyline([(0, 0), (240, 0), (240, 80), (0, 80)])
+
+
+def _circles(msp, count=40, x0=10.0, y0=96.0, radius=0.2):
+    """顶部空心小圆群：10 个一行，全部落在顶部 6mm 带内。"""
+    for i in range(count):
+        msp.add_circle((x0 + (i % 10) * 1.2, y0 + (i // 10) * 0.7), radius)
+
+
+def _load(path):
+    doc, error = checks.load_dxf(path)
+    if error is not None:
+        raise error
+    return doc
+
+
+def _line_glyph(msp):
+    """顶部线条字形（LWPOLYLINE + LINE + ARC 拼的框形笔画），没有小圆。"""
+    msp.add_lwpolyline([(10, 96), (40, 96), (40, 99), (10, 99)], close=True)
+    msp.add_line((50, 96), (80, 99))
+    msp.add_arc((95, 97.5), 1.5, 0, 180)
+
+
+class TestTextBreakRule(unittest.TestCase):
+    """用例 1~10：判定顺序、顶部带统计、大圆容忍、错误路径。"""
+
+    def test_text_entity_fails(self):
+        """1. 顶部 TEXT 实体 → fail，points 非空。"""
+
+        def build(msp):
+            _routing(msp)
+            msp.add_text("MB CT- -FK", height=4.2, dxfattribs={"insert": (10, 95)})
+
+        with tempfile.TemporaryDirectory() as td:
+            p = make_dxf(td, "M-ct-.dxf", build)
+            issues = checks.check_text_break(p)
+
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0].rule, "text_break")
+        self.assertIn("未打散", issues[0].message)
+        self.assertTrue(issues[0].points)
+
+    def test_mtext_fails(self):
+        """2. MTEXT 实体（不限顶部）→ fail。"""
+
+        def build(msp):
+            _routing(msp)
+            msp.add_mtext("MB CT- -FK", dxfattribs={"char_height": 4.2, "insert": (10, 40)})
+
+        with tempfile.TemporaryDirectory() as td:
+            p = make_dxf(td, "M-ct-.dxf", build)
+            issues = checks.check_text_break(p)
+
+        self.assertEqual([i.rule for i in issues], ["text_break"])
+        self.assertIn("TEXT/MTEXT", issues[0].message)
+
+    def test_text_in_block_fails(self):
+        """3. TEXT 在块内（INSERT 引用）→ fail，验证虚拟实体展开路径。"""
+
+        def build(doc):
+            block = doc.blocks.new("TXTB")
+            block.add_text("MB CT- -FK", height=4.2, dxfattribs={"insert": (0, 0)})
+            msp = doc.modelspace()
+            _routing(msp)
+            msp.add_blockref("TXTB", (10, 96))
+
+        with tempfile.TemporaryDirectory() as td:
+            p = make_dxf_doc(td, "M-ct-block.dxf", build)
+            issues = checks.check_text_break(p)
+
+        self.assertEqual([i.rule for i in issues], ["text_break"])
+        self.assertIn("未打散", issues[0].message)
+
+    def test_hidden_text_ignored(self):
+        """4. TEXT 在关闭图层 + 顶部正常小圆群 → pass（可见性口径）。"""
+
+        def build(doc):
+            doc.layers.new("HID")
+            doc.layers.get("HID").off()
+            msp = doc.modelspace()
+            _routing(msp)
+            _circles(msp)
+            msp.add_text("OLD", height=4.2,
+                         dxfattribs={"layer": "HID", "insert": (10, 96)})
+
+        with tempfile.TemporaryDirectory() as td:
+            p = make_dxf_doc(td, "M-ct-hidden.dxf", build)
+            issues, evidence = checks._text_break_from_doc(_load(p))
+
+        self.assertEqual(issues, [])
+        self.assertIn("40", evidence)
+
+    def test_top_circles_pass(self):
+        """5. 顶部 40 个 r=0.2 小圆 + 下方线路 → pass，evidence 含数量。"""
+
+        def build(msp):
+            _routing(msp)
+            _circles(msp)
+
+        with tempfile.TemporaryDirectory() as td:
+            p = make_dxf(td, "M-cb-.dxf", build)
+            issues, evidence = checks._text_break_from_doc(_load(p))
+
+        self.assertEqual(issues, [])
+        self.assertIn("40", evidence)
+        self.assertIn("空心小圆", evidence)
+
+    def test_line_glyph_fails(self):
+        """6. 顶部线条字形、无小圆 → fail，消息含“不是空心小圆组成”。"""
+
+        def build(msp):
+            _routing(msp)
+            _line_glyph(msp)
+
+        with tempfile.TemporaryDirectory() as td:
+            p = make_dxf(td, "M-ym-1-.dxf", build)
+            issues = checks.check_text_break(p)
+
+        self.assertEqual([i.rule for i in issues], ["text_break"])
+        self.assertIn("不是空心小圆组成", issues[0].message)
+
+    def test_routing_only_fails(self):
+        """7. 只有线路、无任何文字 → fail。"""
+
+        with tempfile.TemporaryDirectory() as td:
+            p = make_dxf(td, "M-ct-.dxf", _routing)
+            issues = checks.check_text_break(p)
+
+        self.assertEqual([i.rule for i in issues], ["text_break"])
+        self.assertIn("不是空心小圆组成", issues[0].message)
+
+    def test_large_circles_tolerated(self):
+        """8. 顶部小圆群 + 顶部两侧大圆（仿 MB 定位孔）→ pass。"""
+
+        def build(msp):
+            _routing(msp)
+            _circles(msp)
+            msp.add_circle((5, 97), 1.0)
+            msp.add_circle((235, 97), 1.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            p = make_dxf(td, "M-ym1-.dxf", build)
+            issues, evidence = checks._text_break_from_doc(_load(p))
+
+        self.assertEqual(issues, [])
+        self.assertIn("40", evidence)
+
+    def test_circles_outside_top_band_not_counted(self):
+        """9. 40 个 0.2 小圆全部在线路区、顶部线条 → fail（过孔不误判）。"""
+
+        def build(msp):
+            _line_glyph(msp)
+            _routing(msp)
+            _circles(msp, count=40, y0=40.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            p = make_dxf(td, "M-cb-.dxf", build)
+            issues = checks.check_text_break(p)
+
+        self.assertEqual([i.rule for i in issues], ["text_break"])
+        self.assertIn("仅 0 个", issues[0].message)
+
+    def test_fewer_than_minimum_fails(self):
+        """10. 顶部仅 10 个小圆（<30）→ fail。"""
+
+        def build(msp):
+            _routing(msp)
+            _circles(msp, count=10)
+
+        with tempfile.TemporaryDirectory() as td:
+            p = make_dxf(td, "M-ct-.dxf", build)
+            issues = checks.check_text_break(p)
+
+        self.assertEqual([i.rule for i in issues], ["text_break"])
+        self.assertIn("仅 10 个", issues[0].message)
+
+    def test_empty_file_reports_error(self):
+        """错误路径：没有可识别图形 → error（禁止静默空结果）。"""
+
+        with tempfile.TemporaryDirectory() as td:
+            p = make_dxf(td, "M-ct-empty.dxf", lambda msp: None)
+            issues = checks.check_text_break(p)
+
+        self.assertEqual([i.rule for i in issues], ["error"])
+        self.assertIn("没有可识别的图形", issues[0].message)
+
+    def test_coverage_gap_reports_error(self):
+        """错误路径：块引用无法展开（覆盖不足）→ error。"""
+
+        def build(msp):
+            msp.add_blockref("MISSING", (0, 0))
+
+        with tempfile.TemporaryDirectory() as td:
+            p = make_dxf(td, "M-ct-missing.dxf", build)
+            issues = checks.check_text_break(p)
+
+        self.assertEqual([i.rule for i in issues], ["error"])
+        self.assertIn("图形覆盖不足", issues[0].message)
+        self.assertIn("文字打散检查需人工确认", issues[0].message)
+
+
+class TestTextBreakServiceScope(unittest.TestCase):
+    """用例 11~12：触发范围与解析失败明细。"""
+
+    @staticmethod
+    def _build(msp):
+        _routing(msp)
+        _circles(msp)
+
+    def _detail(self, td, name):
+        p = make_dxf(td, name, self._build)
+        result = check_items([("M", "A0", p, "jg", [])], False, None)[0]
+        return {c.name: c for c in result.checks}[CHECK_NAMES["text_break"]]
+
+    def test_ct_cb_ym_variants_run(self):
+        """11a. ct / cb / ym-1 / ym1 / ym-2 / Sym-1 变体均执行检查。"""
+        with tempfile.TemporaryDirectory() as td:
+            for name in ("xx-ct-.dxf", "xx-cb-.dxf", "xx-ym-1-.dxf",
+                         "xx-ym1-.dxf", "xx-ym-2-.dxf", "Sym-1.dxf"):
+                with self.subTest(name=name):
+                    detail = self._detail(td, name)
+                    self.assertEqual(detail.verdict, "pass", name)
+                    self.assertIn("40", detail.evidence)
+
+    def test_other_jg_files_skip(self):
+        """11b. gko / pi-b 等其余 JG 文件 skip，reason 正确。"""
+        with tempfile.TemporaryDirectory() as td:
+            for name in ("xx-gko2-.dxf", "xx-pi-b-.dxf"):
+                with self.subTest(name=name):
+                    detail = self._detail(td, name)
+                    self.assertEqual(detail.verdict, "skip")
+                    self.assertEqual(detail.reason, "非 CT/CB/YM 文件，不检查文字打散")
+
+    def test_parse_failure_detail_has_skip(self):
+        """12. 解析失败文件的明细含“文字打散检查”skip 项。"""
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "M-ct-bad.dxf"
+            p.write_text("this is not a dxf file", encoding="utf-8")
+            result = check_items([("M", "A0", p, "jg", [])], False, None)[0]
+
+        self.assertEqual(result.status, "error")
+        by_name = {c.name: c for c in result.checks}
+        detail = by_name[CHECK_NAMES["text_break"]]
+        self.assertEqual(detail.verdict, "skip")
+        self.assertIn("文件解析失败", detail.reason)
+
+
+class TestTopMirrorYm1(unittest.TestCase):
+    """用例 13~14：YM-1 纳入顶层镜像；YM-2 / GKO 回归。"""
+
+    @staticmethod
+    def _build(negative):
+        def build(msp):
+            if negative:
+                msp.add_lwpolyline([(-240, 0), (-10, 0), (-10, 200)])
+                msp.add_circle((-240, 50), 0.5)
+                msp.add_circle((-10, 50), 0.5)
+                _circles(msp, x0=-200.0)
+            else:
+                msp.add_lwpolyline([(10, 0), (240, 0), (240, 200)])
+                msp.add_circle((10, 50), 0.5)
+                msp.add_circle((240, 50), 0.5)
+                _circles(msp, x0=200.0)
+        return build
+
+    def _result(self, td, name, negative):
+        p = make_dxf(td, name, self._build(negative))
+        return check_items([("M", "A0", p, "jg", [])], False, None)[0]
+
+    def test_ym1_top_mirror_pass(self):
+        """13a. ym-1 图形在 x 正区 + 文字小圆在右 → 顶层镜像 pass。"""
+        with tempfile.TemporaryDirectory() as td:
+            result = self._result(td, "M-ym-1-.dxf", negative=False)
+        by_name = {c.name: c for c in result.checks}
+        self.assertEqual(by_name[CHECK_NAMES["ct_mirror"]].verdict, "pass")
+        self.assertIn("位置判定正常", by_name[CHECK_NAMES["ct_mirror"]].evidence)
+
+    def test_ym1_top_mirror_fail(self):
+        """13b. ym-1 图形全在 x 负区 → 顶层镜像 fail（rule=ct_mirror，前缀正确）。"""
+        with tempfile.TemporaryDirectory() as td:
+            result = self._result(td, "M-ym-1-.dxf", negative=True)
+        self.assertEqual(result.status, "bad")
+        self.assertEqual(result.issues[0].rule, "ct_mirror")
+        self.assertTrue(result.issues[0].message.startswith("顶层镜像"))
+
+    def test_ym2_keeps_bottom_mirror_and_skips_top(self):
+        """14a. ym-2 仍走底层镜像；顶层镜像 skip 且 reason 正确。"""
+
+        def build(msp):
+            msp.add_lwpolyline([(-240, 0), (-10, 0), (-10, 200)])
+            msp.add_circle((-240, 50), 0.5)
+            msp.add_circle((-10, 50), 0.5)
+            _circles(msp, x0=-200.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            p = make_dxf(td, "M-ym-2-.dxf", build)
+            result = check_items([("M", "A0", p, "jg", [])], False, None)[0]
+        by_name = {c.name: c for c in result.checks}
+        self.assertEqual(by_name[CHECK_NAMES["mirror"]].verdict, "pass")
+        self.assertEqual(by_name[CHECK_NAMES["ct_mirror"]].verdict, "skip")
+        self.assertEqual(by_name[CHECK_NAMES["ct_mirror"]].reason,
+                         "非顶层文件（CT/YM-1），不检查顶层镜像")
+
+    def test_gko_skips_top_mirror(self):
+        """14b. gko 仍 skip 顶层镜像（回归）。"""
+
+        def build(msp):
+            _routing(msp)
+            _circles(msp)
+
+        with tempfile.TemporaryDirectory() as td:
+            p = make_dxf(td, "M-gko2-.dxf", build)
+            result = check_items([("M", "A0", p, "jg", [])], False, None)[0]
+        by_name = {c.name: c for c in result.checks}
+        self.assertEqual(by_name[CHECK_NAMES["ct_mirror"]].verdict, "skip")
+        self.assertEqual(by_name[CHECK_NAMES["ct_mirror"]].reason,
+                         "非顶层文件（CT/YM-1），不检查顶层镜像")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -186,6 +186,11 @@ class TestCtCombined(unittest.TestCase):
             msp.add_circle((x, 50), 0.5)
         for x in text_xs:
             msp.add_circle((x, 100), 0.2)
+        # 文字打散检查上线后，ct/cb 夹具需要有顶部打散小圆；放在文字同侧，
+        # 保持文字镜像口径不变。
+        base = text_xs[0] if text_xs else line_pts[0][0]
+        for i in range(40):
+            msp.add_circle((base + (i % 10) * 0.8, 195.0 + (i // 10) * 0.7), 0.2)
         p = Path(td) / name
         doc.saveas(p)
         return p
@@ -229,6 +234,10 @@ class TestBottomCombined(unittest.TestCase):
             msp.add_circle((x, 50), 0.5)
         for x in text_xs:
             msp.add_circle((x, 100), 0.2)
+        # 同 TestCtCombined：顶部补足打散小圆，避免新增文字打散检查改变本组用例结论。
+        base = text_xs[0] if text_xs else line_pts[0][0]
+        for i in range(40):
+            msp.add_circle((base + (i % 10) * 0.8, 195.0 + (i // 10) * 0.7), 0.2)
         p = Path(td) / name
         doc.saveas(p)
         return p
@@ -263,12 +272,21 @@ class TestBottomCombined(unittest.TestCase):
             self.assertIn("位置判定正常", r.issues[0].message)
             self.assertIn("文字判定", r.issues[0].message)
 
-    def test_bottom_without_text_circles_ok(self):
+    def test_bottom_ok_with_top_text_markers(self):
+        """底层镜像本身仍按位置+文字两条口径判定。
+
+        cb/ym-2 同时命中文字打散检查，夹具补足顶部打散小圆；缺文字标记的
+        底层明细仍由 test_p1p2_fixes 的单元用例覆盖。
+        """
         from core.service import check_items
 
+        def build(msp):
+            msp.add_lwpolyline([(-240, 0), (-10, 0), (-10, 200)])
+            for i in range(40):
+                msp.add_circle((-200 + (i % 10) * 0.8, 195.0 + (i // 10) * 0.7), 0.2)
+
         with tempfile.TemporaryDirectory() as td:
-            p = make_dxf(td, "m-ym-2-.dxf",
-                          lambda msp: msp.add_lwpolyline([(-240, 0), (-10, 0), (-10, 200)]))
+            p = make_dxf(td, "m-ym-2-.dxf", build)
             r = check_items([("M", "A0", p, "jg", [])], False, None)[0]
             self.assertEqual(r.status, "ok", [i.message for i in r.issues])
 

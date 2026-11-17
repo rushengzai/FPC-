@@ -398,6 +398,8 @@ def check_ct_mirror(path: Path) -> list[Issue]:
 # ------------------------------------------------------------------ 2c 文字镜像
 TEXT_MARKER_R_MIN = 0.15  # mm，料号文字由 0.2mm 小圆拼接
 TEXT_MARKER_R_MAX = 0.22
+TEXT_BAND_HEIGHT = 6.0    # mm，顶部料号文字带：字高约 4mm，6mm 留余量
+TEXT_CIRCLE_MIN = 30      # 个，完整料号字约 180 圆（每字符约 16 圆），30 为宽松下限
 
 
 def _text_marker_xs(doc):
@@ -457,6 +459,93 @@ def _bottom_text_mirror_from_doc(doc) -> tuple[list[Issue], str]:
                       "底层资料文字标记未镜像（料号文字跑到图形右侧）",
                       [(text_center, 0.0)])], ""
     return [], "文字判定正常（料号文字在图形左侧）"
+
+
+# ------------------------------------------------------------------ 2e 文字打散
+def _text_insert_point(e):
+    """TEXT/MTEXT 的插入点（WCS）；取不到时返回 None。"""
+    try:
+        p = e.dxf.insert
+        q = _ocs_point(e, p.x, p.y, p.z)
+        return (q[0], q[1])
+    except Exception:
+        return None
+
+
+def _text_break_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
+    """CT/CB/YM 顶部料号字必须已打散成 0.2mm 空心小圆拼接。
+
+    判定顺序（全部按可见实体，与预览口径一致）：
+    1. 全文件存在 TEXT/MTEXT → 不合格（打散后导出不应含任何文字实体）；
+    2. 顶部 TEXT_BAND_HEIGHT 带内空心小圆 ≥ TEXT_CIRCLE_MIN → 合格；不足 → 不合格；
+    3. 解析失败、图形覆盖不足、没有可识别图形 → 显式 error，不静默。
+    带内大圆（定位/MARK 孔）和线条字形一律忽略，小圆只统计顶部带内。
+    """
+    if doc is None:
+        return _parse_error(dxf_error), ""
+    text_found = False
+    text_points = []
+    unsupported = Counter()
+    entities = []  # (包围盒最高点 y, 是否 0.2mm 小圆, 边界点)
+    all_points = []
+    try:
+        for e in _iter_entities(doc, unsupported):
+            kind = e.dxftype()
+            if kind in ("TEXT", "MTEXT"):
+                text_found = True
+                point = _text_insert_point(e)
+                if point is not None:
+                    text_points.append(point)
+                continue
+            points = _entity_points(e)
+            if not points:
+                if kind in _GEOMETRY_TYPES:
+                    _note_unsupported(unsupported, f"{kind}(无边界)")
+                continue
+            all_points.extend(points)
+            is_marker = False
+            if kind == "CIRCLE":
+                try:
+                    is_marker = TEXT_MARKER_R_MIN <= float(e.dxf.radius) <= TEXT_MARKER_R_MAX
+                except Exception:
+                    is_marker = False
+            entities.append((max(p[1] for p in points), is_marker, points))
+    except Exception as exc:
+        return [Issue("error", f"读取实体失败：{exc}")], ""
+    if text_found:
+        return [Issue("text_break",
+                      "字体未打散（DXF 中存在文字实体 TEXT/MTEXT），"
+                      "请在 Genesis 打散字体后重新导出",
+                      text_points)], ""
+    if unsupported:
+        detail = _unsupported_detail(unsupported)
+        return [Issue("error",
+                      f"无法判定：图形覆盖不足（{detail}），文字打散检查需人工确认")], ""
+    if not all_points:
+        return [Issue("error", "文件里没有可识别的图形")], ""
+    top_y = max(p[1] for p in all_points)
+    band_bottom = top_y - TEXT_BAND_HEIGHT
+    band_points = []
+    small_count = 0
+    for top, is_marker, points in entities:
+        if top < band_bottom:
+            continue
+        band_points.extend(points)
+        if is_marker:
+            small_count += 1
+    if small_count >= TEXT_CIRCLE_MIN:
+        return [], f"顶部料号字由 {small_count} 个 0.2mm 空心小圆组成"
+    xmin, ymin, xmax, ymax = _bbox(band_points)
+    center = ((xmin + xmax) / 2, (ymin + ymax) / 2)
+    return [Issue("text_break",
+                  f"顶部文字不是空心小圆组成（顶部小圆仅 {small_count} 个，"
+                  f"疑似字体未打散或导出为线条）",
+                  [center])], ""
+
+
+def check_text_break(path: Path) -> list[Issue]:
+    doc, exc = load_dxf(path)
+    return _text_break_from_doc(doc, exc)[0]
 
 
 # ------------------------------------------------------------------ 3 整板（DXF）
