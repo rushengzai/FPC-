@@ -306,6 +306,32 @@ class TestDrillHoleCompare(unittest.TestCase):
             self.assertEqual(issues[0].rule, "error")
             self.assertIn("找不到同料号", issues[0].message)
 
+    def test_ratio_from_filename_other_percent_ok(self):
+        with tempfile.TemporaryDirectory() as td:
+            drl = Path(td) / "DRL"
+            (drl / "一比一").mkdir(parents=True)
+            base_holes = [(10.0, 20.0), (100.0, 150.0), (250.0, 260.0)]
+            base = _write_excellon(drl / "一比一" / "LOT F01.DRL", base_holes)
+            # 文件名 X+20.0Y+50.0 = 万分比 20/50，即 ×1.002 / ×1.005
+            scaled = [(round(x * 1.002, 3), round(y * 1.005, 3)) for x, y in base_holes]
+            ratio = _write_excellon(drl / "LOT F01X+20.0Y+50.0.DRL", scaled)
+            issues, evidence = checks.check_drill(ratio, [ratio, base])
+            self.assertEqual(issues, [])
+            self.assertIn("X+20.0Y+50.0", evidence)
+
+    def test_ratio_filename_mismatch_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            drl = Path(td) / "DRL"
+            (drl / "一比一").mkdir(parents=True)
+            base_holes = [(10.0, 20.0), (100.0, 150.0), (250.0, 260.0)]
+            base = _write_excellon(drl / "一比一" / "LOT F01.DRL", base_holes)
+            # 文件名声明 X+2.0Y+5.0，孔位却按 1.0001/1.0003 生成 → 偏差在配对半径内，必须报比例错误
+            wrong = [(round(x * 1.0001, 3), round(y * 1.0003, 3)) for x, y in base_holes]
+            ratio = _write_excellon(drl / "LOT F01X+2.0Y+5.0.DRL", wrong)
+            issues, _ = checks.check_drill(ratio, [ratio, base])
+            self.assertTrue(issues)
+            self.assertEqual(issues[0].rule, "ratio")
+
     def test_ratio_unsupported_object_reports_diagnostic(self):
         with tempfile.TemporaryDirectory() as td:
             drl = Path(td) / "DRL"

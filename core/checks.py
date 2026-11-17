@@ -10,7 +10,7 @@ import config
 from .models import Issue
 
 FILL_TYPES = config.FILL_TYPES
-RATIO_RE = re.compile(r"X\+([\d.]+)Y\+([\d.]+)", re.IGNORECASE)
+RATIO_RE = re.compile(r"X\+(\d+(?:\.\d+)?)Y\+(\d+(?:\.\d+)?)", re.IGNORECASE)
 GAP_MIN = config.CONNECTOR_GAP_MIN
 GAP_MAX = config.CONNECTOR_GAP_MAX
 
@@ -604,6 +604,17 @@ def _match_drill_holes(base_holes, ratio_holes, fx: float, fy: float):
     return pairs, unpaired, leftover
 
 
+def drill_ratio_factors(name: str) -> tuple[float, float] | None:
+    """文件名里的涨缩比例：X+2.0Y+5.0 表示万分比 2.0 / 5.0，即 ×1.0002 / ×1.0005。"""
+    m = RATIO_RE.search(name)
+    if not m:
+        return None
+    try:
+        return 1.0 + float(m.group(1)) / 10000.0, 1.0 + float(m.group(2)) / 10000.0
+    except ValueError:
+        return None
+
+
 def check_drill(path: Path, all_drill: list[Path]) -> tuple[list[Issue], str]:
     name = path.name
     if "FR4" in name.upper():
@@ -614,6 +625,9 @@ def check_drill(path: Path, all_drill: list[Path]) -> tuple[list[Issue], str]:
         return _parse_error(exc, "无法解析钻孔文件"), ""
 
     m = RATIO_RE.search(name)
+    factors = drill_ratio_factors(name)
+    if m and factors is None:
+        return [Issue("error", f"无法判定：文件名里的涨缩比例无法解析（{m.group(0)}），需人工确认")], ""
     if not m:
         # 1:1 文件保留原规则：x 跨度必须在 244~250mm
         if bbox is None:
@@ -647,8 +661,8 @@ def check_drill(path: Path, all_drill: list[Path]) -> tuple[list[Issue], str]:
                       f"无法判定：孔数不一致（比例文件 {len(holes)}，1:1 基准 {len(base_holes)}），"
                       f"不能逐孔比对，需人工确认")], ""
 
-    pairs, unpaired, leftover = _match_drill_holes(
-        base_holes, holes, config.DRILL_X_FACTOR, config.DRILL_Y_FACTOR)
+    fx, fy = factors
+    pairs, unpaired, leftover = _match_drill_holes(base_holes, holes, fx, fy)
     if unpaired or leftover:
         point = unpaired[0] if unpaired else holes[leftover[0]]
         return [Issue("error",
@@ -657,16 +671,17 @@ def check_drill(path: Path, all_drill: list[Path]) -> tuple[list[Issue], str]:
                       f"需人工确认（示例坐标 {point[0]:.3f},{point[1]:.3f}）",
                       [point])], ""
 
+    ratio_text = f"符合 {m.group(0)} 比例（×{fx:.4f} / ×{fy:.4f}）"
     bad = [(bi, ri, d) for bi, ri, d in pairs if d > DRILL_HOLE_TOL]
     if not bad:
-        return [], "与全套钻带逐孔比对一致"
+        return [], f"{ratio_text}，与全套钻带逐孔比对一致"
     bi, ri, d = max(bad, key=lambda t: t[2])
     bx, by = base_holes[bi]
     ex, ey = bx * config.DRILL_X_FACTOR, by * config.DRILL_Y_FACTOR
     rx, ry = holes[ri]
     return [Issue(
         "ratio",
-        f"比例错误：逐孔比对 {len(bad)} 个孔偏差超过 {DRILL_HOLE_TOL:.2f}mm"
+        f"{ratio_text}；比例错误：逐孔比对 {len(bad)} 个孔偏差超过 {DRILL_HOLE_TOL:.2f}mm"
         f"（最大 {d:.3f}mm）；首个超差孔 基准({bx:.3f},{by:.3f}) "
         f"期望({ex:.3f},{ey:.3f}) 实际({rx:.3f},{ry:.3f})",
         [(rx, ry)])], ""
