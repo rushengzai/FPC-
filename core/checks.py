@@ -801,8 +801,12 @@ def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> tuple[list[Issue]
 
     n_comp = len(comp_gaps)
     per_comp = len(gaps) / n_comp if n_comp else 0
-    # 每个单元由若干个断口分量组成：分量平均断口数越多，单元内分量数越少。
-    comps_per_unit = max(2, int(round(min_per_unit / per_comp))) if per_comp > 0 else 2
+    # 每个单元由若干个断口分量组成：单元内断口数 = 分量均值 × 分量数，
+    # 取满足下限所需的最小分量数（ceil），使“平均每单元断口数”贴近实际设计值。
+    if per_comp > 0:
+        comps_per_unit = max(1, math.ceil(min_per_unit / per_comp))
+    else:
+        comps_per_unit = 1
     units = max(1, int(round(n_comp / comps_per_unit)))
     avg = len(gaps) / units
 
