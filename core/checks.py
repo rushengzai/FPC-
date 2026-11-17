@@ -9,6 +9,48 @@ from pathlib import Path
 import config
 from .models import Issue
 
+
+def _ensure_gerbonara_moire_support() -> None:
+    """CAM350 等导出的 MARK 点用 Moiré 光圈宏（RS-274X 原语 6），gerbonara 0.13 未实现会直接 KeyError。
+
+    这里补一个「外径圆」近似：MARK 点的位置与外部尺寸正确，足够整板宽度判定和预览，
+    不改变任何判定口径（内部细环不参与检测）。
+    """
+    try:
+        from gerbonara.aperture_macros import primitive as ap
+    except Exception:
+        return
+    if 6 in ap.PRIMITIVE_CLASSES:
+        return
+
+    class _Moire(ap.Primitive):
+        code = 6
+        x: ap.UnitExpression
+        y: ap.UnitExpression
+        outer_diameter: ap.UnitExpression
+        ring_thickness: ap.UnitExpression
+        gap: ap.UnitExpression
+        max_rings: ap.Expression
+        cross_thickness: ap.UnitExpression
+        cross_length: ap.UnitExpression
+        rotation: ap.Expression = None
+
+        def __init__(self, unit, args):
+            super().__init__(unit, args)
+            if self.rotation is None:
+                self.rotation = ap.ConstantExpression(0)
+
+        def to_graphic_primitives(self, offset, rotation, variable_binding={}, unit=None, polarity_dark=True):
+            with self.Calculator(self, variable_binding, unit) as calc:
+                x, y = ap.gp.rotate_point(calc.x, calc.y, ap.deg_to_rad(calc.rotation) + rotation, 0, 0)
+                x, y = x + offset[0], y + offset[1]
+                return [ap.gp.Circle(x, y, calc.outer_diameter / 2, polarity_dark=polarity_dark)]
+
+    ap.PRIMITIVE_CLASSES[6] = _Moire
+
+
+_ensure_gerbonara_moire_support()
+
 FILL_TYPES = config.FILL_TYPES
 RATIO_RE = re.compile(r"X\+(\d+(?:\.\d+)?)Y\+(\d+(?:\.\d+)?)", re.IGNORECASE)
 GAP_MIN = config.CONNECTOR_GAP_MIN
