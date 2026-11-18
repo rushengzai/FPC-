@@ -70,9 +70,31 @@ def _note_unsupported(counter, kind):
         counter[kind] = counter.get(kind, 0) + 1
 
 
+class TransientReadError(OSError):
+    """打开文件阶段的临时 I/O 错误（被占用/权限暂缺/网络盘抖动）。
+
+    与解析阶段的错误严格区分：ezdxf 对格式损坏的 DXF 也会抛裸 OSError，不能靠
+    异常类型区分，所以只在“打开文件”这一步标记临时错误，由调用方跳过结果缓存。
+    """
+
+
+def _ensure_readable(path: Path) -> None:
+    """探测文件能否打开；打开失败抛 TransientReadError。"""
+    try:
+        with open(path, "rb") as fh:
+            fh.read(1)
+    except OSError as exc:
+        raise TransientReadError(str(exc)) from exc
+
+
+def is_transient_io_error(exc) -> bool:
+    return isinstance(exc, TransientReadError)
+
+
 def _parse_error(exc, prefix: str = "无法解析 DXF") -> list[Issue]:
     """统一的“文件无法解析”错误（DXF/GKO/Gerber/钻孔文件共用，前缀保持原文案）。"""
-    return [Issue("error", f"{prefix}：{exc}")]
+    kind = "transient_io" if is_transient_io_error(exc) else "parse"
+    return [Issue("error", f"{prefix}：{exc}", error_kind=kind)]
 
 
 def _unsupported_detail(unsupported):
@@ -354,7 +376,15 @@ def _read_dxf(path: Path):
 
 
 def load_dxf(path: Path):
-    """读取一次 DXF，返回 (doc, error)；供多个检查复用。"""
+    """读取一次 DXF，返回 (doc, error)；供多个检查复用。
+
+    打开阶段的失败标记为 TransientReadError（临时 I/O，同指纹允许重试）；
+    解析阶段的失败保持原异常（格式损坏，按确定错误缓存）。
+    """
+    try:
+        _ensure_readable(path)
+    except OSError as exc:
+        return None, exc
     try:
         return _read_dxf(path), None
     except Exception as exc:
@@ -376,7 +406,7 @@ def _solid_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
                 if pts:
                     points.append(pts[0])
     except Exception as exc:
-        return [Issue("error", f"读取实体失败：{exc}")]
+        return [Issue("error", f"读取实体失败：{exc}")], ""
     issues = []
     if found:
         detail = "，".join(f"{k}×{v}" for k, v in sorted(found.items()))
@@ -398,11 +428,14 @@ def _mirror_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
         return _parse_error(dxf_error), ""
     xs = []
     ys = []
-    for x, y in _visible_points(doc):
-        xs.append(x)
-        ys.append(y)
+    try:
+        for x, y in _visible_points(doc):
+            xs.append(x)
+            ys.append(y)
+    except Exception as exc:
+        return [Issue("error", f"读取实体失败：{exc}")], ""
     if not xs:
-        return [Issue("error", "文件里没有可识别的图形")]
+        return [Issue("error", "文件里没有可识别的图形")], ""
     center = (sum(xs) / len(xs), sum(ys) / len(ys))
     if max(xs) <= config.MIRROR_TOL:
         return [], "位置判定正常（图形在 x 轴负区）"
@@ -420,9 +453,12 @@ def check_mirror(path: Path) -> list[Issue]:
 def _ct_mirror_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
     if doc is None:
         return _parse_error(dxf_error), ""
-    points = _visible_points(doc)
+    try:
+        points = _visible_points(doc)
+    except Exception as exc:
+        return [Issue("error", f"读取实体失败：{exc}")], ""
     if not points:
-        return [Issue("error", "文件里没有可识别的图形")]
+        return [Issue("error", "文件里没有可识别的图形")], ""
     xs = [p[0] for p in points]
     center = (sum(xs) / len(xs), sum(p[1] for p in points) / len(points))
     if max(xs) <= config.MIRROR_TOL:
@@ -689,17 +725,26 @@ def _gerber_fast_bbox(g):
                    (max(obj.x1, obj.x2) + r, max(obj.y1, obj.y2) + r))
         elif kind == "Arc" and ap_kind == "CircleAperture":
             r = aperture.diameter / 2
-            arc_r = math.dist((obj.cx, obj.cy), (obj.x1, obj.y1))
-            # 与 gp.Arc.bounding_box 同式：端点圆 ∪ 外扩端点后的弧段范围
-            dx, dy = obj.x1 - obj.cx, obj.y1 - obj.cy
-            ax1 = obj.x1 + dx / arc_r * r
-            ay1 = obj.y1 + dy / arc_r * r
-            dx, dy = obj.x2 - obj.cx, obj.y2 - obj.cy
-            ax2 = obj.x2 + dx / arc_r * r
-            ay2 = obj.y2 + dy / arc_r * r
-            (bx0, by0), (bx1, by1) = arc_bounds(ax1, ay1, ax2, ay2, obj.cx, obj.cy, obj.clockwise)
-            box = ((min(obj.x1 - r, obj.x2 - r, bx0), min(obj.y1 - r, obj.y2 - r, by0)),
-                   (max(obj.x1 + r, obj.x2 + r, bx1), max(obj.y1 + r, obj.y2 + r, by1)))
+            # gerbonara 的 Arc.cx/cy 是“圆心相对起点”的偏移，不是绝对圆心：
+            # 半径 = 偏移模长；外扩沿“端点→绝对圆心”方向；arc_bounds 仍按相对圆心调用。
+            arc_r = math.hypot(obj.cx, obj.cy)
+            if arc_r <= 1e-12:
+                box = obj.bounding_box()  # 退化弧：回退库自身算法
+            else:
+                ax1 = obj.x1 - obj.cx / arc_r * r
+                ay1 = obj.y1 - obj.cy / arc_r * r
+                dx = obj.x2 - (obj.x1 + obj.cx)
+                dy = obj.y2 - (obj.y1 + obj.cy)
+                ax2 = obj.x2 + dx / arc_r * r
+                ay2 = obj.y2 + dy / arc_r * r
+                # arc_bounds 的圆心是“相对起点”的偏移；起点已沿径向外扩 r，圆心偏移要
+                # 跟着修正，否则绝对圆心会偏一个光圈半径，弧段极值点算错。
+                cx_abs = obj.x1 + obj.cx
+                cy_abs = obj.y1 + obj.cy
+                (bx0, by0), (bx1, by1) = arc_bounds(
+                    ax1, ay1, ax2, ay2, cx_abs - ax1, cy_abs - ay1, obj.clockwise)
+                box = ((min(obj.x1 - r, obj.x2 - r, bx0), min(obj.y1 - r, obj.y2 - r, by0)),
+                       (max(obj.x1 + r, obj.x2 + r, bx1), max(obj.y1 + r, obj.y2 + r, by1)))
         elif kind == "Region":
             box = gp.ArcPoly(obj.outline, obj.arc_centers).bounding_box()
         if box is None or box[0][0] is None:
@@ -718,6 +763,11 @@ def _gerber_fast_bbox(g):
 
 
 def check_board_gerber(path: Path) -> tuple[list[Issue], str]:
+    try:
+        _ensure_readable(path)
+    except OSError as exc:
+        # 打开阶段的失败：临时 I/O，结果不写缓存，下一轮重试
+        return [Issue("error", f"无法解析 Gerber：{exc}", error_kind="transient_io")], ""
     try:
         import gerbonara
         from gerbonara.utils import MM
@@ -830,6 +880,29 @@ def _find_drill_base(path: Path, all_drill: list[Path]) -> Path | None:
                                    _drill_base_stem(p.name) != stem,
                                    str(p).lower()))
     return candidates[0]
+
+
+def is_ratio_drill(name: str) -> bool:
+    """文件名是否为涨缩比例钻带（X+2.0Y+5.0 形式）。"""
+    return _is_ratio_file(name)
+
+
+def drill_base_for(path: Path, all_drill) -> Path | None:
+    """监控依赖用：比例钻带返回实际选中的 1:1 基准；非比例文件返回 None。"""
+    if not _is_ratio_file(path.name):
+        return None
+    return _find_drill_base(path, list(all_drill))
+
+
+def sibling_dxf_names(parent: Path, cache: dict | None = None) -> tuple:
+    """同目录 DXF 文件名集合；传入 cache 时同一批次同一目录只枚举一次。"""
+    parent = Path(parent)
+    if cache is not None and parent in cache:
+        return cache[parent]
+    names = tuple(sorted(p.name for p in parent.glob("*.dxf")))
+    if cache is not None:
+        cache[parent] = names
+    return names
 
 
 def _unsupported_message(label: str, unsupported) -> str:

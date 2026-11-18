@@ -1,9 +1,9 @@
 """扫描性能优化的回归测试：Gerber 快速包围盒 + 扫描结果缓存。
 
 对应开发任务书第 4 节的要求：
-1-7  Gerber 快速包围盒等价类：与 gerbonara bounding_box(unit=MM) 的误差 < 1e-6，
-       覆盖圆/矩形 Flash、旋转矩形/obround/polygon/宏光圈回退、Line + 跨 0° 多象限
-       Arc、带弧 Region、混合单位整体回退、空文件错误路径、种子随机批量。
+1-7  Gerber 快速包围盒等价类：圆/矩形 Flash、旋转矩形/obround/polygon/宏光圈回退、
+       Line + 跨 0° 多象限 Arc、带弧 Region、混合单位整体回退、空文件错误路径、
+       种子随机批量。圆弧按几何真值校验（库自带的相对圆心算法不作真值）。
 8-16 结果缓存行为：命中不重解析、mtime/size/connector_mode/兄弟文件失效、预览被删
        重建、drl 不走结果缓存（1:1 基准修改后结论更新）、LRU 256 淘汰、解析失败缓存。
 17  既有 193 个测试的全量回归由 python -m unittest discover tests 覆盖。
@@ -108,6 +108,44 @@ def _assert_bbox_close(testcase, fast, ref):
     testcase.assertIsNotNone(ref)
     diff = max(abs(a - b) for p, q in zip(fast, ref) for a, b in zip(p, q))
     testcase.assertLessEqual(diff, TOL, msg="fast=%r ref=%r diff=%r" % (fast, ref, diff))
+
+
+def _arc_truth_bbox(arc):
+    """按几何定义计算圆光圈弧的包围盒，不以库对相对圆心的既有算法为真值。
+
+    包围盒 = 端点圆 ∪ 弧段外沿：覆盖到的四个轴向极值点上，外沿为
+    圆心沿该方向偏移 (半径 + 光圈半径)。
+    """
+    r = arc.aperture.diameter / 2
+    cx, cy = arc.x1 + arc.cx, arc.y1 + arc.cy
+    radius = math.hypot(arc.cx, arc.cy)
+    a1 = math.atan2(arc.y1 - cy, arc.x1 - cx)
+    a2 = math.atan2(arc.y2 - cy, arc.x2 - cx)
+    span = ((a1 - a2) if arc.clockwise else (a2 - a1)) % (2 * math.pi)
+    xs = [arc.x1 - r, arc.x1 + r, arc.x2 - r, arc.x2 + r]
+    ys = [arc.y1 - r, arc.y1 + r, arc.y2 - r, arc.y2 + r]
+    for angle in (0.0, math.pi / 2, math.pi, 3 * math.pi / 2):
+        delta = ((a1 - angle) if arc.clockwise else (angle - a1)) % (2 * math.pi)
+        if delta <= span:
+            xs.append(cx + (radius + r) * math.cos(angle))
+            ys.append(cy + (radius + r) * math.sin(angle))
+    return ((min(xs), min(ys)), (max(xs), max(ys)))
+
+
+def _objects_truth_bbox(objects):
+    """对象集包围盒真值：圆弧用几何公式，其余对象用库自身结果。"""
+    boxes = []
+    for obj in objects:
+        if (type(obj).__name__ == "Arc"
+                and type(getattr(obj, "aperture", None)).__name__ == "CircleAperture"):
+            boxes.append(_arc_truth_bbox(obj))
+        else:
+            boxes.append(obj.bounding_box())
+    (x0, y0), (x1, y1) = boxes[0]
+    for (bx0, by0), (bx1, by1) in boxes[1:]:
+        x0, y0 = min(x0, bx0), min(y0, by0)
+        x1, y1 = max(x1, bx1), max(y1, by1)
+    return ((x0, y0), (x1, y1))
 
 
 def _snapshot(result):
@@ -224,7 +262,7 @@ class TestGerberFastBbox(unittest.TestCase):
         for name, objs in (("arc", [arc]), ("line+arc", [line, arc])):
             with self.subTest(name=name):
                 g = GerberFile(objects=objs)
-                _assert_bbox_close(self, checks._gerber_fast_bbox(g), g.bounding_box(unit=MM))
+                _assert_bbox_close(self, checks._gerber_fast_bbox(g), _objects_truth_bbox(objs))
 
         # 解析路径：从 (0,0) 到 (0,20) 的半圆，跨 0° 轴
         with tempfile.TemporaryDirectory() as td:
@@ -232,7 +270,7 @@ class TestGerberFastBbox(unittest.TestCase):
             path.write_text(ARC_GERBER, encoding="ascii")
             g = _open_gerber(path)
             self.assertEqual([type(o).__name__ for o in g.objects], ["Arc"])
-            _assert_bbox_close(self, checks._gerber_fast_bbox(g), g.bounding_box(unit=MM))
+            _assert_bbox_close(self, checks._gerber_fast_bbox(g), _objects_truth_bbox(g.objects))
 
     # 4. 带弧 Region（arc_centers 非空）
     def test_region_with_arcs_match(self):
@@ -343,7 +381,7 @@ class TestGerberFastBbox(unittest.TestCase):
             g = GerberFile(objects=objs)
             fast = checks._gerber_fast_bbox(g)
             self.assertIsNotNone(fast, "第 %d 个随机文件意外整体回退" % index)
-            _assert_bbox_close(self, fast, g.bounding_box(unit=MM))
+            _assert_bbox_close(self, fast, _objects_truth_bbox(objs))
 
         self.assertTrue({"arc", "region"} <= seen_types)
 

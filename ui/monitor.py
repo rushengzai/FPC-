@@ -18,12 +18,13 @@ import os
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Optional, Tuple
 
 from PySide2.QtCore import QObject, QThread, Signal
 
+from core import checks
 from core.scanner import collect_models
 
 RECENT_MINUTES = 10
@@ -44,10 +45,13 @@ def debug_log(message: str) -> None:
 
 @dataclass(frozen=True)
 class FileStamp:
-    """文件指纹：纳秒级修改时间 + 字节大小。"""
+    """文件指纹：纳秒级修改时间 + 字节大小 + 影响结论的外部依赖。"""
 
     mtime_ns: int
     size: int
+    # 依赖指纹：比例 DRL 的 1:1 基准、连片 gko1 依赖的 gko2 是否存在。
+    # 依赖变化时即使文件自身没改，也要在依赖稳定后重新检查。
+    deps: tuple = ()
 
     @classmethod
     def from_stat(cls, st) -> "FileStamp":
@@ -128,11 +132,37 @@ class MonitorCancelled(Exception):
     """后台快照被 requestInterruption 取消。"""
 
 
-def collect_snapshot(root, should_cancel: Optional[Callable[[], bool]] = None) -> Tuple[dict, list]:
+def _drill_deps(path: Path, all_drill: tuple, stamps: dict) -> tuple:
+    """比例钻带依赖实际选中的 1:1 基准文件指纹；非比例文件无依赖。"""
+    if not checks.is_ratio_drill(path.name):
+        return ()
+    base = checks.drill_base_for(path, all_drill)
+    if base is None:
+        return ("drill_base", None)
+    stamp = stamps.get(str(base))
+    if stamp is None:
+        return ("drill_base", str(base), "unreadable")
+    return ("drill_base", str(base), stamp.mtime_ns, stamp.size)
+
+
+def _connector_deps(path: Path, sibling_cache: dict) -> tuple:
+    """连片模式下 gko1 是否检查取决于同目录有没有 gko2；gko2 增删必须触发重检。"""
+    stem = path.stem.lower()
+    if "gko" not in stem or "gko1" not in stem:
+        return ()
+    names = checks.sibling_dxf_names(path.parent, sibling_cache)
+    return ("gko2", any("gko2" in n.lower() for n in names))
+
+
+def collect_snapshot(root, should_cancel: Optional[Callable[[], bool]] = None,
+                     connector_mode: bool = False) -> Tuple[dict, list]:
     """枚举目录并生成 ({str(path): SnapshotEntry}, [(path, 原因)])。
 
     stat 失败的文件不再静默丢弃，而是进入 diagnostics 交给界面提示；
     entries 只包含能读到状态的稳定候选文件。
+
+    依赖指纹（第二遍计算）：比例 DRL 依赖实际选中的 1:1 基准，连片模式下 gko1
+    依赖同目录有没有 gko2。依赖变化会让指纹变化，从而触发重检。
 
     这是阻塞操作，只能在后台线程调用。
     """
@@ -142,6 +172,7 @@ def collect_snapshot(root, should_cancel: Optional[Callable[[], bool]] = None) -
     models = collect_models(root_path)
     entries: dict = {}
     diagnostics: list = []
+    stamps: dict = {}
     for mf in models:
         if should_cancel is not None and should_cancel():
             raise MonitorCancelled()
@@ -156,14 +187,32 @@ def collect_snapshot(root, should_cancel: Optional[Callable[[], bool]] = None) -
                 except OSError as exc:
                     diagnostics.append((path, f"无法读取文件状态：{exc}"))
                     continue
+                stamp = FileStamp.from_stat(st)
+                stamps[str(path)] = stamp
                 entries[str(path)] = SnapshotEntry(
                     model=mf.model,
                     version=mf.version,
                     path=path,
                     kind=kind,
                     all_drl=all_drl,
-                    stamp=FileStamp.from_stat(st),
+                    stamp=stamp,
                 )
+    # 第二遍：依赖文件用第一遍的指纹，不重复 stat；依赖未变时指纹不变，不会重复排队。
+    sibling_cache: dict = {}
+    for mf in models:
+        all_drl = tuple(mf.drl)
+        for kind, paths in (("jg", mf.jg), ("gerber", mf.gerber), ("drl", mf.drl)):
+            for path in paths:
+                if should_cancel is not None and should_cancel():
+                    raise MonitorCancelled()
+                deps = ()
+                if kind == "drl":
+                    deps = _drill_deps(path, all_drl, stamps)
+                elif kind == "jg" and connector_mode:
+                    deps = _connector_deps(path, sibling_cache)
+                if deps:
+                    entry = entries[str(path)]
+                    entry.stamp = replace(entry.stamp, deps=deps)
     return entries, diagnostics
 
 
@@ -219,7 +268,8 @@ class MonitorScanWorker(QObject):
     failed = Signal(int, str)
 
     def __init__(self, root, known=None, pending=None, scan_id: int = 0,
-                 prime: bool = False, recent_minutes: int = RECENT_MINUTES):
+                 prime: bool = False, recent_minutes: int = RECENT_MINUTES,
+                 connector_mode: bool = False):
         super().__init__()
         self.root = root
         self._known = dict(known or {})
@@ -227,6 +277,7 @@ class MonitorScanWorker(QObject):
         self.scan_id = int(scan_id)
         self.prime = bool(prime)
         self.recent_minutes = int(recent_minutes)
+        self.connector_mode = bool(connector_mode)
 
     @staticmethod
     def _should_cancel() -> bool:
@@ -235,7 +286,8 @@ class MonitorScanWorker(QObject):
     def run(self) -> None:
         started = time.perf_counter()
         try:
-            snapshot, diagnostics = collect_snapshot(self.root, self._should_cancel)
+            snapshot, diagnostics = collect_snapshot(
+                self.root, self._should_cancel, self.connector_mode)
             baseline = None
             recent = 0
             if self.prime:

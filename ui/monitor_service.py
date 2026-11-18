@@ -29,6 +29,13 @@ class MonitorService:
         self._deferred = None  # (items, stamps, notify, retries)
 
     # ------------------------------------------------------------ 状态
+    def _connector_mode(self) -> bool:
+        """当前出货模式：连片 True / 单 PCS False；取不到时按单 PCS 处理。"""
+        try:
+            return bool(self._host.ship_combo.currentData())
+        except Exception:
+            return False
+
     def status_text(self) -> str:
         root = self._host.path_edit.text().strip()
         interval = max(1, self._timer.interval() // 1000)
@@ -91,7 +98,8 @@ class MonitorService:
         host.statusBar().showMessage("正在准备监控…")
         host._show_loading("正在准备监控…")
         # 目录枚举放后台线程，GUI 只等信号。
-        worker = MonitorScanWorker(root, {}, {}, scan_id=self._scans.next_scan_id(), prime=True)
+        worker = MonitorScanWorker(root, {}, {}, scan_id=self._scans.next_scan_id(), prime=True,
+                                   connector_mode=self._connector_mode())
         if not self._scans.launch(worker, "monitor-prime", self.on_prime, self.on_failed):
             self.stop()
 
@@ -134,6 +142,7 @@ class MonitorService:
             known=self.state.known_copy(),
             pending=self.state.pending_copy(),
             scan_id=self._scans.next_scan_id(),
+            connector_mode=self._connector_mode(),
         )
         self._scans.launch(worker, "monitor-tick", self.on_snapshot, self.on_failed)
 

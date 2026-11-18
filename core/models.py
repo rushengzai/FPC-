@@ -24,6 +24,8 @@ class Issue:
     rule: str                 # solid / mirror / board / ratio / connector / error
     message: str              # 给用户看的错误说明
     points: list[tuple[float, float]] = field(default_factory=list)  # 浏览图圈注点
+    # 结构化错误分类："" / parse（格式损坏，可缓存） / transient_io（临时 I/O，允许同指纹重试）
+    error_kind: str = ""
 
 
 @dataclass

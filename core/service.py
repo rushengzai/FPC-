@@ -29,16 +29,20 @@ def _is_text_target(name: str) -> bool:
     return ("ct" in n) or ("cb" in n) or ("ym" in n)
 
 
-def _is_connector_target(path: Path) -> bool:
-    """连片出货时只检查 gko2（或唯一的一个 gko），gko1 不检查。"""
+def _is_connector_target(path: Path, siblings: tuple | None = None) -> bool:
+    """连片出货时只检查 gko2（或唯一的一个 gko），gko1 不检查。
+
+    siblings 是调用方传入的同目录 DXF 文件名集合；同一批次内由
+    checks.sibling_dxf_names 的缓存保证每个目录只枚举一次。
+    """
     stem = path.stem.lower()
     if "gko" not in stem:
         return False
     if "gko2" in stem:
         return True
     if "gko1" in stem:
-        # Path.glob 内部已吞掉 OSError（目录不可读/不存在时返回空），无需回退分支
-        return not any("gko2" in p.stem.lower() for p in path.parent.glob("*.dxf"))
+        names = checks.sibling_dxf_names(path.parent) if siblings is None else siblings
+        return not any("gko2" in n.lower() for n in names)
     return True
 
 
@@ -47,6 +51,9 @@ def _combine_ct_issues(pos_issues: list[Issue], text_issues: list[Issue]) -> lis
 
     两条结论不一致时，说明里要写清楚哪条判了镜像、哪条判了正常。
     """
+    errors = [i for i in pos_issues + text_issues if i.rule == "error"]
+    if errors:
+        return errors
     if not pos_issues and not text_issues:
         return []
     points = []
@@ -111,7 +118,8 @@ def _parse_failure_checks(dxf_error, kind: str) -> list[CheckDetail]:
     return details
 
 
-def _jg_checks(doc, path, connector_mode: bool) -> tuple[list[Issue], list[CheckDetail]]:
+def _jg_checks(doc, path, connector_mode: bool,
+              connector_target: bool | None = None) -> tuple[list[Issue], list[CheckDetail]]:
     """DXF 的检查项明细：按触发条件执行，不执行的项写明原因。"""
     issues: list[Issue] = []
     details: list[CheckDetail] = []
@@ -160,14 +168,17 @@ def _jg_checks(doc, path, connector_mode: bool) -> tuple[list[Issue], list[Check
         details.append(_detail(CHECK_NAMES["text_break"], [],
                                skip_reason="非 CT/CB/YM 文件，不检查文字打散"))
 
-    if connector_mode and _is_connector_target(path):
-        conn, conn_ev = checks._connector_from_doc(doc, None, path)
-        issues += conn
-        details.append(_detail(CHECK_NAMES["connector"], conn, conn_ev))
-    elif not connector_mode:
+    if not connector_mode:
         details.append(_detail(CHECK_NAMES["connector"], [], skip_reason="单 PCS 出货模式，不检查连接位"))
     else:
-        details.append(_detail(CHECK_NAMES["connector"], [], skip_reason="该文件不是连接位检查目标（gko1 不检查）"))
+        target = _is_connector_target(path) if connector_target is None else connector_target
+        if target:
+            conn, conn_ev = checks._connector_from_doc(doc, None, path)
+            issues += conn
+            details.append(_detail(CHECK_NAMES["connector"], conn, conn_ev))
+        else:
+            details.append(_detail(CHECK_NAMES["connector"], [],
+                                   skip_reason="该文件不是连接位检查目标（gko1 不检查）"))
     return issues, details
 
 
@@ -248,23 +259,15 @@ _RESULT_CACHE_LIMIT = 256
 _result_cache = OrderedDict()
 
 
-def _jg_sibling_names(path: Path) -> tuple:
-    """同目录 DXF 文件名集合。
-
-    gko1 是否参与连接位检查，取决于同目录有没有 gko2（_is_connector_target 只看名字，
-    不看内容）；兄弟文件增删必须让 gko1 的结果失效。内容变化由各文件自身 mtime/size
-    负责。glob 模式与 _is_connector_target 现用的完全一致。
-    """
-    return tuple(sorted(p.name for p in path.parent.glob("*.dxf")))
-
-
-def _result_cache_key(model, version, path, kind, connector_mode, preview_dir):
+def _result_cache_key(model, version, path, kind, connector_mode, preview_dir,
+                      connector_target: bool | None = None):
     """构造结果缓存键；stat 失败返回 None（不读不写缓存，走完整流程）。
 
     键必须覆盖所有能让 FileResult 变化的输入：
     - jg：文件自身 mtime_ns/size；料号/版本（写进结果）；connector_mode（决定连接位
-      检查是否执行）；同目录 DXF 文件名集合（gko1 判定依赖 gko2 是否存在）；
-      preview_dir（预览图输出目录不同则 preview 路径不同）。
+      检查是否执行）；connector_target（仅连片模式下 gko/gko1 计算，反映同目录 gko2
+      是否存在，gko1 的结论随之变化）；preview_dir（预览图输出目录不同则 preview 路径不同）。
+      普通 JG 与单 PCS 模式 connector_target 恒为 None，不枚举兄弟目录。
     - gerber：只有文件自身 mtime_ns/size 与料号/版本；该分支不产预览图，
       connector_mode / preview_dir 都不影响结论，不入键。
     """
@@ -275,7 +278,12 @@ def _result_cache_key(model, version, path, kind, connector_mode, preview_dir):
     if kind == "gerber":
         return (str(path), st.st_mtime_ns, st.st_size, model, version)
     return (str(path), st.st_mtime_ns, st.st_size, model, version, connector_mode,
-            _jg_sibling_names(path), str(preview_dir))
+            connector_target, str(preview_dir))
+
+
+def _cacheable_result(result: FileResult) -> bool:
+    """临时 I/O 错误不写缓存：文件被占用/权限暂缺/网络盘抖动时，同指纹下一轮必须重读。"""
+    return not any(issue.error_kind == "transient_io" for issue in result.issues)
 
 
 def _cached_result(key):
@@ -306,7 +314,8 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
     """items: [(model, version, path, kind, all_drl)]
 
     jg / gerber 的结果走进程级 LRU 缓存：数据未变时直接返回上次的 FileResult，不重新
-    解析、不重新判定、不重新渲染预览。drl 不进缓存的原因与键语义见 _result_cache 与
+    解析、不重新判定、不重新渲染预览。临时 I/O 错误不写缓存，同指纹下一轮重新读取；
+    格式损坏仍按确定结果缓存。drl 不进缓存的原因与键语义见 _result_cache 与
     _result_cache_key 的说明。
     """
     items = list(items)
@@ -314,8 +323,15 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
     # 还剩下多少次会用到这个 DXF：用到最后一次就释放文档，整批扫描内存只占当前需要的
     pending = Counter(p for _m, _v, p, kind, _d in items if kind == "jg")
     docs: dict = {}
+    # 同批同目录的 DXF 文件名集合最多枚举一次（只有连片模式下的 gko 文件需要）
+    sibling_cache: dict = {}
     for model, version, path, kind, all_drl in items:
-        key = (_result_cache_key(model, version, path, kind, connector_mode, preview_dir)
+        connector_target = None
+        if kind == "jg" and connector_mode and "gko" in path.stem.lower():
+            connector_target = _is_connector_target(
+                path, checks.sibling_dxf_names(path.parent, sibling_cache))
+        key = (_result_cache_key(model, version, path, kind, connector_mode, preview_dir,
+                                 connector_target)
                if kind in ("jg", "gerber") else None)
         hit = _cached_result(key)
         if hit is not None:
@@ -326,37 +342,45 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                     docs.pop(path, None)
             continue
         res = FileResult(model=model, version=version, path=path, kind=kind)
-        if kind == "jg":
-            doc, dxf_error = _cached_doc(docs, path)
-            if dxf_error is not None:
-                # 解析失败只报一次：跳过全部规则和预览，避免重复 error 和二次解析
-                res.issues = checks._parse_error(dxf_error)
-                res.status = "error"
-                res.checks = _parse_failure_checks(dxf_error, "jg")
-            else:
-                issues, details = _jg_checks(doc, path, connector_mode)
+        try:
+            if kind == "jg":
+                doc, dxf_error = _cached_doc(docs, path)
+                if dxf_error is not None:
+                    # 解析失败只报一次：跳过全部规则和预览，避免重复 error 和二次解析
+                    res.issues = checks._parse_error(dxf_error)
+                    res.status = "error"
+                    res.checks = _parse_failure_checks(dxf_error, "jg")
+                else:
+                    issues, details = _jg_checks(doc, path, connector_mode, connector_target)
+                    res.issues = issues
+                    res.status = _status(issues)
+                    res.checks = details
+                    res.preview = _render_preview(model, path, issues, preview_dir, doc)
+            elif kind == "gerber":
+                issues, evidence = checks.check_board_gerber(path)
                 res.issues = issues
                 res.status = _status(issues)
-                res.checks = details
-                res.preview = _render_preview(model, path, issues, preview_dir, doc)
-            pending[path] -= 1
-            if pending[path] <= 0:
-                docs.pop(path, None)
-        elif kind == "gerber":
-            issues, evidence = checks.check_board_gerber(path)
-            res.issues = issues
-            res.status = _status(issues)
-            res.checks = [_detail(CHECK_NAMES["gerber"], issues, evidence)]
-        else:
-            if "FR4" in path.name.upper():
-                res.status = "ok"
-                res.checks = [CheckDetail(CHECK_NAMES["drill"], "skip", reason="局部补强钻带不查比例")]
+                res.checks = [_detail(CHECK_NAMES["gerber"], issues, evidence)]
             else:
-                issues, evidence = checks.check_drill(path, all_drl or [path])
-                res.issues = issues
-                res.status = _status(issues)
-                res.checks = [_detail(CHECK_NAMES["drill"], issues, evidence)]
-        if kind in ("jg", "gerber"):
+                if "FR4" in path.name.upper():
+                    res.status = "ok"
+                    res.checks = [CheckDetail(CHECK_NAMES["drill"], "skip", reason="局部补强钻带不查比例")]
+                else:
+                    issues, evidence = checks.check_drill(path, all_drl or [path])
+                    res.issues = issues
+                    res.status = _status(issues)
+                    res.checks = [_detail(CHECK_NAMES["drill"], issues, evidence)]
+        except Exception as exc:
+            # 单个文件的检查异常隔离在本文件：其余文件照常检查，不中断整批
+            res.issues = checks._parse_error(exc, "检查失败")
+            res.status = "error"
+            res.checks = _parse_failure_checks(exc, kind)
+        finally:
+            if kind == "jg":
+                pending[path] -= 1
+                if pending[path] <= 0:
+                    docs.pop(path, None)
+        if kind in ("jg", "gerber") and _cacheable_result(res):
             _store_result(key, res)
         results.append(res)
     return results
