@@ -1246,6 +1246,7 @@ def _merged_connector_groups(by_layer, layers, closed_by_layer=None):
     # 2) 只有开放端点之间才可能是真实断口：每个物理端点至多参与一个断口。
     #    候选按（距离，端点号）确定性排序后贪心配对，多候选时不会凭遍历顺序凑数。
     gaps = []
+    ambiguous = False
     for ly in layers:
         off = offsets[ly]
         closed_set = closed_by_layer.get(ly, ())
@@ -1278,6 +1279,14 @@ def _merged_connector_groups(by_layer, layers, closed_by_layer=None):
                         if GAP_MIN <= d <= GAP_MAX:
                             candidates.append((d, epos, epos2, (x + x2) / 2,
                                                (y + y2) / 2, gi, gj))
+        # 同一开放端点在范围内有多个候选时，配对不对由几何唯一确定；
+        # 结果可能随实体写入顺序变化，不能自动选一个放行。
+        degree = Counter()
+        for _d, epos, epos2, _mx, _my, _ga, _gb in candidates:
+            degree[epos] += 1
+            degree[epos2] += 1
+        if any(count > 1 for count in degree.values()):
+            ambiguous = True
         candidates.sort()
         used = set()
         for d, epos, epos2, mx, my, ga, gb in candidates:
@@ -1299,7 +1308,7 @@ def _merged_connector_groups(by_layer, layers, closed_by_layer=None):
         comp_layers[find(idx)].add(ly)
     units = [{"gaps": comp_gaps.get(r, 0), "dists": comp_dists.get(r, [])}
              for r, layer_set in comp_layers.items() if len(layer_set) >= 2]
-    return units, gaps
+    return units, gaps, ambiguous
 
 
 def _merged_connector_from_doc(doc, gko_path):
@@ -1308,7 +1317,10 @@ def _merged_connector_from_doc(doc, gko_path):
     layers = [ly for ly in by_layer if "gko" in ly.lower() and by_layer[ly]]
     if len(layers) < 2:
         return None
-    units, _gaps = _merged_connector_groups(by_layer, layers, closed)
+    units, _gaps, ambiguous = _merged_connector_groups(by_layer, layers, closed)
+    if ambiguous:
+        return [Issue("connector",
+                      "连接位配对有歧义：存在多个等距候选端点对，无法确定唯一方案，需人工确认")], ""
     if not units:
         return [Issue("connector", "合并 GKO 中没有找到跨图层构成的连片单元，不能连片出货")], ""
     min_per_unit = config.CONNECTOR_MIN_PER_UNIT

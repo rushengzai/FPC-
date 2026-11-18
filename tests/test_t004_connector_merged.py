@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import tempfile
 import unittest
@@ -121,7 +122,8 @@ class TestMergedSample(unittest.TestCase):
     def test_sample_gap_distribution(self):
         by_layer = checks._endpoints_by_layer(self.doc)
         layers = [ly for ly in by_layer if "gko" in ly.lower() and by_layer[ly]]
-        units, gaps = checks._merged_connector_groups(by_layer, layers)
+        units, gaps, ambiguous = checks._merged_connector_groups(by_layer, layers)
+        self.assertFalse(ambiguous)
         self.assertEqual(len(units), 240)
         self.assertEqual(len(gaps), 960)
         self.assertEqual(sorted(u["gaps"] for u in units), [4] * 240)
@@ -149,7 +151,7 @@ class TestMergedSample(unittest.TestCase):
         mid = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
         by_layer = checks._endpoints_by_layer(self.doc)
         layers = [ly for ly in by_layer if "gko" in ly.lower() and by_layer[ly]]
-        _units, gaps = checks._merged_connector_groups(by_layer, layers)
+        _units, gaps, _ambiguous = checks._merged_connector_groups(by_layer, layers)
         self.assertTrue(any(abs(gx - mid[0]) < 1e-3 and abs(gy - mid[1]) < 1e-3
                             for gx, gy, *_ in gaps))
 
@@ -197,7 +199,8 @@ class TestContinuousContours(unittest.TestCase):
     def test_base_and_split_third_pass(self):
         with tempfile.TemporaryDirectory() as td:
             base = self._build(td, "base.dxf")
-            units, gaps = self._counts(base)
+            units, gaps, ambiguous = self._counts(base)
+            self.assertFalse(ambiguous)
             self.assertEqual(len(units), 1)
             self.assertEqual(units[0]["gaps"], 4)
             self.assertEqual(len(gaps), 4)
@@ -205,7 +208,8 @@ class TestContinuousContours(unittest.TestCase):
             self.assertEqual(checks.check_connector(base), [])
 
             split = self._build(td, "split.dxf", split_third=True)
-            units2, gaps2 = self._counts(split)
+            units2, gaps2, ambiguous2 = self._counts(split)
+            self.assertFalse(ambiguous2)
             self.assertEqual(len(units2), 1)
             self.assertEqual(units2[0]["gaps"], 4)
             self.assertEqual(len(gaps2), 4)
@@ -214,7 +218,8 @@ class TestContinuousContours(unittest.TestCase):
     def test_one_gap_filled_reports_three_and_fails(self):
         with tempfile.TemporaryDirectory() as td:
             path = self._build(td, "fill1.dxf", fill_gaps=1)
-            units, _gaps = self._counts(path)
+            units, _gaps, ambiguous = self._counts(path)
+            self.assertFalse(ambiguous)
             self.assertEqual(len(units), 1)
             self.assertEqual(units[0]["gaps"], 3)
             issues = checks.check_connector(path)
@@ -224,7 +229,8 @@ class TestContinuousContours(unittest.TestCase):
     def test_all_gaps_filled_reports_zero_and_fails(self):
         with tempfile.TemporaryDirectory() as td:
             path = self._build(td, "fill4.dxf", fill_gaps=4)
-            units, gaps = self._counts(path)
+            units, gaps, ambiguous = self._counts(path)
+            self.assertFalse(ambiguous)
             self.assertEqual(len(units), 1)
             self.assertEqual(units[0]["gaps"], 0)
             self.assertEqual(gaps, [])
@@ -289,7 +295,8 @@ class TestClosedAndSharedEndpoints(unittest.TestCase):
         for rotate in (False, True):
             with self.subTest(rotate=rotate), tempfile.TemporaryDirectory() as td:
                 path = self._closed_rects(td, rotate=rotate)
-                units, gaps = self._counts(path)
+                units, gaps, ambiguous = self._counts(path)
+                self.assertFalse(ambiguous)
                 self.assertEqual(gaps, [])
                 self.assertEqual(units, [])
                 self.assertEqual(self._connector_detail(path).verdict, "fail")
@@ -298,10 +305,65 @@ class TestClosedAndSharedEndpoints(unittest.TestCase):
         for reverse in (False, True):
             with self.subTest(reverse=reverse), tempfile.TemporaryDirectory() as td:
                 path = self._shared_endpoints(td, reverse=reverse)
-                units, gaps = self._counts(path)
+                units, gaps, ambiguous = self._counts(path)
+                self.assertTrue(ambiguous)
                 self.assertLessEqual(len(gaps), 2)
                 self.assertNotEqual(len(gaps), 4)
                 self.assertEqual(self._connector_detail(path).verdict, "fail")
+
+
+class TestAmbiguousPairing(unittest.TestCase):
+    """四支内端等距：配对多解时不得因实体顺序不同而放行。"""
+
+    BRANCHES = {
+        "A": ((0.0, 0.0), (-10.0, -10.0), 3),
+        "B": ((0.0, 0.375), (-10.0, 10.0), 3),
+        "C": ((0.375, 0.375), (10.0, 10.0), 0),
+        "D": ((0.375, 0.0), (10.0, -10.0), 0),
+    }
+
+    @staticmethod
+    def _branch(msp, inner, outer, extra_gaps):
+        ix, iy = inner
+        ox, oy = outer
+        msp.add_line((ix, iy), (ox, oy), dxfattribs={"layer": "gko1-"})
+        s = 1 if ox > 0 else -1
+        x, y = ox, oy
+        for _ in range(extra_gaps + 1):
+            msp.add_line((x + s * 0.35, y), (x + s * 5, y), dxfattribs={"layer": "gko1-"})
+            x += s * 5
+        msp.add_line((x, y), (x, y + (1 if y > 0 else -1) * 3.0),
+                     dxfattribs={"layer": "gko2-"})
+
+    def _build(self, td, order):
+        def build(doc):
+            doc.layers.new("gko1-")
+            doc.layers.new("gko2-")
+            msp = doc.modelspace()
+            for key in order:
+                inner, outer, extra = self.BRANCHES[key]
+                self._branch(msp, inner, outer, extra)
+        return make_dxf_doc(td, "M-gko-.dxf", build)
+
+    def _detail(self, path):
+        service._result_cache.clear()
+        results = check_items([("M", "A0", path, "jg", [])], connector_mode=True)
+        return {c.name: c for c in results[0].checks}[CHECK_NAMES["connector"]]
+
+    def test_abcd_and_adcb_both_fail_with_ambiguity(self):
+        for order in ("ABCD", "ADCB"):
+            with self.subTest(order=order), tempfile.TemporaryDirectory() as td:
+                detail = self._detail(self._build(td, order))
+                self.assertEqual(detail.verdict, "fail")
+                self.assertIn("歧义", detail.evidence)
+
+    def test_all_permutations_fail_with_ambiguity(self):
+        for order in itertools.permutations("ABCD"):
+            key = "".join(order)
+            with self.subTest(order=key), tempfile.TemporaryDirectory() as td:
+                detail = self._detail(self._build(td, key))
+                self.assertEqual(detail.verdict, "fail")
+                self.assertIn("歧义", detail.evidence)
 
 
 if __name__ == "__main__":
