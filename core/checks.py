@@ -90,11 +90,16 @@ def _ensure_readable(path: Path) -> None:
 # 正式读取阶段仍可按类型识别的临时 I/O 异常：ezdxf 对格式损坏抛裸 OSError，
 # 但权限/超时/被信号中断明确属于“下次可能可读”，允许同指纹重试。
 _TRANSIENT_READ_TYPES = (PermissionError, TimeoutError, BlockingIOError, InterruptedError)
+# 共享目录断连/超时的结构化系统错误码（不依赖异常消息文字）：
+# 64 = ERROR_NETNAME_DELETED（网络名不可用），121 = ERROR_SEM_TIMEOUT（等待超时）。
+_TRANSIENT_WINERRORS = frozenset({64, 121})
 
 
 def _as_transient(exc):
     """正式读取阶段的临时 I/O 异常转为 TransientReadError；其余原样返回。"""
     if isinstance(exc, _TRANSIENT_READ_TYPES):
+        return TransientReadError(str(exc))
+    if getattr(exc, "winerror", None) in _TRANSIENT_WINERRORS:
         return TransientReadError(str(exc))
     return exc
 

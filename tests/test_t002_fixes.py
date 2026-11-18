@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import tempfile
 import unittest
 import warnings
@@ -109,6 +110,79 @@ class TestFormalReadRetry(unittest.TestCase):
         self.assertEqual(first.status, "error")
         self.assertEqual(second.status, "ok")
         self.assertEqual(len(calls), 2, "第二次必须真正调用正式读取入口")
+
+
+class TestWindowsTransientErrors(unittest.TestCase):
+    """共享目录断连/超时：winerror 64/121 同样允许同指纹重试。"""
+
+    def setUp(self):
+        service._result_cache.clear()
+
+    def _run_jg(self, winerror):
+        with tempfile.TemporaryDirectory() as td:
+            path = make_dxf(td, "wide.dxf",
+                            lambda msp: msp.add_lwpolyline([(0, 0), (245, 0), (245, 100)]))
+            before = path.stat()
+            items = [("M", "A0", path, "jg", [])]
+            calls = []
+            real_read = checks._read_dxf
+
+            def flaky(p):
+                calls.append(p)
+                if len(calls) == 1:
+                    raise ctypes.WinError(winerror)
+                return real_read(p)
+
+            with mock.patch.object(checks, "_read_dxf", flaky):
+                first = check_items(items)[0]
+                second = check_items(items)[0]
+            after = path.stat()
+        self.assertEqual((before.st_size, before.st_mtime_ns),
+                         (after.st_size, after.st_mtime_ns))
+        return first, second, calls
+
+    def _run_gerber(self, winerror):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "board.gbr"
+            path.write_text(
+                "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.100*%\nD10*\n"
+                "X0Y0D02*\nX245000000Y0D01*\nM02*\n", encoding="ascii")
+            before = path.stat()
+            items = [("M", "A0", path, "gerber", [])]
+            calls = []
+            real_open = gerbonara.GerberFile.open
+
+            def flaky(p, *args, **kwargs):
+                calls.append(p)
+                if len(calls) == 1:
+                    raise ctypes.WinError(winerror)
+                return real_open(p, *args, **kwargs)
+
+            with mock.patch.object(gerbonara.GerberFile, "open", flaky):
+                first = check_items(items)[0]
+                second = check_items(items)[0]
+            after = path.stat()
+        self.assertEqual((before.st_size, before.st_mtime_ns),
+                         (after.st_size, after.st_mtime_ns))
+        return first, second, calls
+
+    def test_jg_winerror_64_and_121_retry(self):
+        for winerror in (64, 121):
+            with self.subTest(winerror=winerror):
+                first, second, calls = self._run_jg(winerror)
+                self.assertEqual(first.status, "error")
+                self.assertEqual(first.issues[0].error_kind, "transient_io")
+                self.assertEqual(second.status, "ok")
+                self.assertEqual(len(calls), 2)
+
+    def test_gerber_winerror_64_and_121_retry(self):
+        for winerror in (64, 121):
+            with self.subTest(winerror=winerror):
+                first, second, calls = self._run_gerber(winerror)
+                self.assertEqual(first.status, "error")
+                self.assertEqual(first.issues[0].error_kind, "transient_io")
+                self.assertEqual(second.status, "ok")
+                self.assertEqual(len(calls), 2)
 
 
 class TestSnapshotStatFailure(unittest.TestCase):
