@@ -1160,11 +1160,14 @@ def _pair_min_dist(seg_a, seg_b) -> float:
 
 
 def _merged_connector_groups(by_layer, layers):
-    """合并 GKO：按“同层断口 + 跨层重合端点”把实体连成跨层分组。
+    """合并 GKO：按“同层断口 + 同层/跨层重合端点”把实体连成跨层分组。
+
+    只统计开放端点之间的断口：与任何端点重合（≤ COINCIDENT_TOL）的端点视为已相接，
+    不参与断口配对；同一实体对只计一次断口，距离取实际匹配的那一对端点。
 
     返回 (units, gaps)：
       units: 含 ≥2 个 gko 图层实体的分量，每项 {"gaps": 断口数, "dists": [断口距离]}
-      gaps: 全部断口 [(gx, gy, dist, a_global, b_global)]
+      gaps: 全部断口 [(mid_x, mid_y, dist, a_global, b_global)]
     """
     nodes = []
     offsets = {}
@@ -1185,34 +1188,71 @@ def _merged_connector_groups(by_layer, layers):
         if ra != rb:
             parent[ra] = rb
 
+    # 端点表：pos = 2 * 全局实体索引 + 端点序号（0/1）
+    endpoints = []
+    for ly in layers:
+        off = offsets[ly]
+        for k, (p1, p2) in enumerate(by_layer[ly]):
+            gi = off + k
+            endpoints.append((p1[0], p1[1], gi))
+            endpoints.append((p2[0], p2[1], gi))
+
+    # 1) 重合端点（同层或跨层）都算“已相接”：实体合并，端点标记为闭合。
+    #    同层连续轮廓被拆成多段时，拆分点在这里重新连上，且不产生断口。
+    closed = set()
+    cell = COINCIDENT_TOL
+    grid = defaultdict(list)
+    for pos, (x, y, _gi) in enumerate(endpoints):
+        grid[(math.floor(x / cell), math.floor(y / cell))].append(pos)
+    for pos, (x, y, gi) in enumerate(endpoints):
+        gx = math.floor(x / cell)
+        gy = math.floor(y / cell)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for other in grid.get((gx + dx, gy + dy), ()):
+                    if other <= pos:
+                        continue
+                    x2, y2, gj = endpoints[other]
+                    if gi == gj:
+                        continue
+                    if math.hypot(x2 - x, y2 - y) <= COINCIDENT_TOL:
+                        closed.add(pos)
+                        closed.add(other)
+                        union(gi, gj)
+
+    # 2) 只有开放端点之间才可能是真实断口；每对实体只记一次，距离取匹配的那对端点。
     gaps = []
     for ly in layers:
-        ents = by_layer[ly]
         off = offsets[ly]
-        for gx, gy, a, b in _find_gaps(ents):
-            ga, gb = off + a, off + b
+        open_eps = []
+        for k, (p1, p2) in enumerate(by_layer[ly]):
+            gi = off + k
+            for end, p in enumerate((p1, p2)):
+                if 2 * gi + end in closed:
+                    continue
+                open_eps.append((p[0], p[1], gi))
+        grid2 = defaultdict(list)
+        for x, y, gi in open_eps:
+            grid2[(math.floor(x / GAP_CELL), math.floor(y / GAP_CELL))].append((x, y, gi))
+        candidates = {}
+        for x, y, gi in open_eps:
+            gx = math.floor(x / GAP_CELL)
+            gy = math.floor(y / GAP_CELL)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for x2, y2, gj in grid2.get((gx + dx, gy + dy), ()):
+                        if gi == gj:
+                            continue
+                        d = math.hypot(x2 - x, y2 - y)
+                        if not (GAP_MIN <= d <= GAP_MAX):
+                            continue
+                        key = (gi, gj) if gi < gj else (gj, gi)
+                        current = candidates.get(key)
+                        if current is None or d < current[0]:
+                            candidates[key] = (d, (x + x2) / 2, (y + y2) / 2)
+        for (ga, gb), (d, mx, my) in candidates.items():
             union(ga, gb)
-            gaps.append((gx, gy, _pair_min_dist(ents[a], ents[b]), ga, gb))
-
-    # 跨层重合端点：只有端点重合才算同一轮廓，0.35mm 间距不跨层连通。
-    cell = COINCIDENT_TOL
-    for i in range(len(layers)):
-        for j in range(i + 1, len(layers)):
-            la, lb = layers[i], layers[j]
-            off_a, off_b = offsets[la], offsets[lb]
-            grid = defaultdict(list)
-            for kb, seg in enumerate(by_layer[lb]):
-                for p in seg:
-                    grid[(math.floor(p[0] / cell), math.floor(p[1] / cell))].append((kb, p))
-            for ka, seg in enumerate(by_layer[la]):
-                for p in seg:
-                    gx = math.floor(p[0] / cell)
-                    gy = math.floor(p[1] / cell)
-                    for dx in (-1, 0, 1):
-                        for dy in (-1, 0, 1):
-                            for kb, q in grid.get((gx + dx, gy + dy), ()):
-                                if math.hypot(q[0] - p[0], q[1] - p[1]) <= COINCIDENT_TOL:
-                                    union(off_a + ka, off_b + kb)
+            gaps.append((mx, my, d, ga, gb))
 
     comp_gaps = Counter()
     comp_dists = defaultdict(list)

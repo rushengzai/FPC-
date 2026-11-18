@@ -162,5 +162,76 @@ class TestMergedSample(unittest.TestCase):
         self.assertIn("960 个断口", detail.evidence)
 
 
+class TestContinuousContours(unittest.TestCase):
+    """连续轮廓拆分/填实断口不能改变单元与断口计数。"""
+
+    @staticmethod
+    def _build(td, name, split_third=False, fill_gaps=0):
+        def build(doc):
+            doc.layers.new("gko1-")
+            doc.layers.new("gko2-")
+            msp = doc.modelspace()
+            segs = [(5.35 * i, 5.35 * i + 5.0) for i in range(5)]
+            for idx, (x0, x1) in enumerate(segs):
+                if split_third and idx == 2:
+                    msp.add_line((x0, 0), (13.0, 0), dxfattribs={"layer": "gko1-"})
+                    msp.add_line((13.0, 0), (x1, 0), dxfattribs={"layer": "gko1-"})
+                else:
+                    msp.add_line((x0, 0), (x1, 0), dxfattribs={"layer": "gko1-"})
+            msp.add_line((0.0, 0.0), (0.0, -3.0), dxfattribs={"layer": "gko2-"})
+            msp.add_line((26.4, 0.0), (26.4, -3.0), dxfattribs={"layer": "gko2-"})
+            for i in range(fill_gaps):
+                left = segs[i][1]
+                right = segs[i + 1][0]
+                msp.add_line((left, 0.0), (right, 0.0), dxfattribs={"layer": "gko1-"})
+        return make_dxf_doc(td, name, build)
+
+    @staticmethod
+    def _counts(path):
+        doc, err = checks.load_dxf(path)
+        assert err is None
+        by_layer = checks._endpoints_by_layer(doc)
+        layers = [ly for ly in by_layer if "gko" in ly.lower() and by_layer[ly]]
+        return checks._merged_connector_groups(by_layer, layers)
+
+    def test_base_and_split_third_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = self._build(td, "base.dxf")
+            units, gaps = self._counts(base)
+            self.assertEqual(len(units), 1)
+            self.assertEqual(units[0]["gaps"], 4)
+            self.assertEqual(len(gaps), 4)
+            self.assertTrue(all(0.3499 <= d <= 0.3501 for d in units[0]["dists"]))
+            self.assertEqual(checks.check_connector(base), [])
+
+            split = self._build(td, "split.dxf", split_third=True)
+            units2, gaps2 = self._counts(split)
+            self.assertEqual(len(units2), 1)
+            self.assertEqual(units2[0]["gaps"], 4)
+            self.assertEqual(len(gaps2), 4)
+            self.assertEqual(checks.check_connector(split), [])
+
+    def test_one_gap_filled_reports_three_and_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._build(td, "fill1.dxf", fill_gaps=1)
+            units, _gaps = self._counts(path)
+            self.assertEqual(len(units), 1)
+            self.assertEqual(units[0]["gaps"], 3)
+            issues = checks.check_connector(path)
+            self.assertEqual([i.rule for i in issues], ["connector"])
+            self.assertIn("不足 4 个", issues[0].message)
+
+    def test_all_gaps_filled_reports_zero_and_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._build(td, "fill4.dxf", fill_gaps=4)
+            units, gaps = self._counts(path)
+            self.assertEqual(len(units), 1)
+            self.assertEqual(units[0]["gaps"], 0)
+            self.assertEqual(gaps, [])
+            issues = checks.check_connector(path)
+            self.assertEqual([i.rule for i in issues], ["connector"])
+            self.assertIn("0 个", issues[0].message)
+
+
 if __name__ == "__main__":
     unittest.main()
