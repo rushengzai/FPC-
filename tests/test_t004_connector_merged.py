@@ -233,5 +233,76 @@ class TestContinuousContours(unittest.TestCase):
             self.assertIn("0 个", issues[0].message)
 
 
+class TestClosedAndSharedEndpoints(unittest.TestCase):
+    """闭合轮廓不产生开放端点；同一物理端点至多参与一个断口。"""
+
+    def setUp(self):
+        service._result_cache.clear()
+
+    @staticmethod
+    def _closed_rects(td, rotate=False):
+        def build(doc):
+            doc.layers.new("gko1-")
+            doc.layers.new("gko2-")
+            msp = doc.modelspace()
+            for i in range(5):
+                x = 5.35 * i
+                pts = [(x, 0), (x, 2), (x + 5, 2), (x + 5, 0)]
+                if rotate:
+                    pts = pts[1:] + pts[:1]
+                msp.add_lwpolyline(pts, close=True, dxfattribs={"layer": "gko1-"})
+            msp.add_line((0, 0), (0, -3), dxfattribs={"layer": "gko2-"})
+        return make_dxf_doc(td, "M-gko-.dxf", build)
+
+    @staticmethod
+    def _shared_endpoints(td, reverse=False):
+        lines = [((-5, -5), (0, 0)), ((-5, 5), (0, 0.35)),
+                 ((5, 5), (0.35, 0.35)), ((5, -5), (0.35, 0))]
+        if reverse:
+            lines = list(reversed(lines))
+
+        def build(doc):
+            doc.layers.new("gko1-")
+            doc.layers.new("gko2-")
+            msp = doc.modelspace()
+            for (x1, y1), (x2, y2) in lines:
+                msp.add_line((x1, y1), (x2, y2), dxfattribs={"layer": "gko1-"})
+            for (x, y), _inner in lines:
+                msp.add_line((x, y), (2 * x, 2 * y), dxfattribs={"layer": "gko2-"})
+        return make_dxf_doc(td, "M-gko-.dxf", build)
+
+    @staticmethod
+    def _counts(path):
+        doc, err = checks.load_dxf(path)
+        assert err is None
+        by_layer, closed = checks._endpoints_by_layer_meta(doc)
+        layers = [ly for ly in by_layer if "gko" in ly.lower() and by_layer[ly]]
+        return checks._merged_connector_groups(by_layer, layers, closed)
+
+    @staticmethod
+    def _connector_detail(path):
+        service._result_cache.clear()
+        results = check_items([("M", "A0", path, "jg", [])], connector_mode=True)
+        return {c.name: c for c in results[0].checks}[CHECK_NAMES["connector"]]
+
+    def test_closed_rects_have_no_open_gap(self):
+        for rotate in (False, True):
+            with self.subTest(rotate=rotate), tempfile.TemporaryDirectory() as td:
+                path = self._closed_rects(td, rotate=rotate)
+                units, gaps = self._counts(path)
+                self.assertEqual(gaps, [])
+                self.assertEqual(units, [])
+                self.assertEqual(self._connector_detail(path).verdict, "fail")
+
+    def test_shared_endpoints_limited_to_two_pairs(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse), tempfile.TemporaryDirectory() as td:
+                path = self._shared_endpoints(td, reverse=reverse)
+                units, gaps = self._counts(path)
+                self.assertLessEqual(len(gaps), 2)
+                self.assertNotEqual(len(gaps), 4)
+                self.assertEqual(self._connector_detail(path).verdict, "fail")
+
+
 if __name__ == "__main__":
     unittest.main()

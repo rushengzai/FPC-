@@ -1077,13 +1077,21 @@ def check_drill(path: Path, all_drill: list[Path]) -> tuple[list[Issue], str]:
 GAP_CELL = 0.5  # mm，端点网格边长；大于 GAP_MAX，相邻 3×3 桶即可覆盖全部可能配对
 
 
-def _endpoints_by_layer(doc):
-    """一次遍历模型空间，按图层收集轮廓实体端点：{layer: [((x1,y1),(x2,y2)), ...]}。"""
+def _endpoints_by_layer_meta(doc):
+    """一次遍历按图层收集端点，并标记闭合折线。
+
+    返回 (by_layer, closed)：
+      by_layer: {layer: [((x1,y1),(x2,y2)), ...]}，顺序与模型空间一致
+      closed:   {layer: {index}}；闭合 LWPOLYLINE 的首末顶点由闭合边相连，
+                不是开放端点，不能参与断口配对
+    """
     by_layer = {}
+    closed = {}
     for e in doc.modelspace():
         t = e.dxftype()
         if t not in ("LINE", "LWPOLYLINE"):
             continue
+        is_closed = False
         try:
             if t == "LINE":
                 seg = ((e.dxf.start.x, e.dxf.start.y), (e.dxf.end.x, e.dxf.end.y))
@@ -1092,10 +1100,20 @@ def _endpoints_by_layer(doc):
                 if len(pts) < 2:
                     continue
                 seg = (pts[0], pts[-1])
+                is_closed = bool(getattr(e, "closed", False))
         except Exception:
             continue
-        by_layer.setdefault(e.dxf.layer, []).append(seg)
-    return by_layer
+        layer = e.dxf.layer
+        lst = by_layer.setdefault(layer, [])
+        if is_closed:
+            closed.setdefault(layer, set()).add(len(lst))
+        lst.append(seg)
+    return by_layer, closed
+
+
+def _endpoints_by_layer(doc):
+    """一次遍历模型空间，按图层收集轮廓实体端点：{layer: [((x1,y1),(x2,y2)), ...]}。"""
+    return _endpoints_by_layer_meta(doc)[0]
 
 
 def _find_gaps(ents, lo=None, hi=None):
@@ -1159,11 +1177,11 @@ def _pair_min_dist(seg_a, seg_b) -> float:
     return min(math.hypot(q[0] - p[0], q[1] - p[1]) for p in seg_a for q in seg_b)
 
 
-def _merged_connector_groups(by_layer, layers):
+def _merged_connector_groups(by_layer, layers, closed_by_layer=None):
     """合并 GKO：按“同层断口 + 同层/跨层重合端点”把实体连成跨层分组。
 
     只统计开放端点之间的断口：与任何端点重合（≤ COINCIDENT_TOL）的端点视为已相接，
-    不参与断口配对；同一实体对只计一次断口，距离取实际匹配的那一对端点。
+    闭合折线没有开放端点；每个物理端点至多参与一个断口，候选按距离确定性排序后配对。
 
     返回 (units, gaps)：
       units: 含 ≥2 个 gko 图层实体的分量，每项 {"gaps": 断口数, "dists": [断口距离]}
@@ -1188,69 +1206,85 @@ def _merged_connector_groups(by_layer, layers):
         if ra != rb:
             parent[ra] = rb
 
-    # 端点表：pos = 2 * 全局实体索引 + 端点序号（0/1）
+    # 端点表：pos = 2 * 全局实体索引 + 端点序号（0/1）。
+    # 闭合折线的首末顶点由闭合边相连，不是开放端点，不参与任何配对。
+    closed_by_layer = closed_by_layer or {}
     endpoints = []
     for ly in layers:
         off = offsets[ly]
+        closed_set = closed_by_layer.get(ly, ())
         for k, (p1, p2) in enumerate(by_layer[ly]):
+            if k in closed_set:
+                continue
             gi = off + k
-            endpoints.append((p1[0], p1[1], gi))
-            endpoints.append((p2[0], p2[1], gi))
+            endpoints.append((p1[0], p1[1], gi, 2 * gi))
+            endpoints.append((p2[0], p2[1], gi, 2 * gi + 1))
 
     # 1) 重合端点（同层或跨层）都算“已相接”：实体合并，端点标记为闭合。
     #    同层连续轮廓被拆成多段时，拆分点在这里重新连上，且不产生断口。
-    closed = set()
+    joined = set()  # 已与其他端点相接的端点（epos 值）
     cell = COINCIDENT_TOL
     grid = defaultdict(list)
-    for pos, (x, y, _gi) in enumerate(endpoints):
-        grid[(math.floor(x / cell), math.floor(y / cell))].append(pos)
-    for pos, (x, y, gi) in enumerate(endpoints):
+    for i, (x, y, _gi, _epos) in enumerate(endpoints):
+        grid[(math.floor(x / cell), math.floor(y / cell))].append(i)
+    for i, (x, y, gi, epos) in enumerate(endpoints):
         gx = math.floor(x / cell)
         gy = math.floor(y / cell)
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
                 for other in grid.get((gx + dx, gy + dy), ()):
-                    if other <= pos:
+                    if other <= i:
                         continue
-                    x2, y2, gj = endpoints[other]
+                    x2, y2, gj, epos2 = endpoints[other]
                     if gi == gj:
                         continue
                     if math.hypot(x2 - x, y2 - y) <= COINCIDENT_TOL:
-                        closed.add(pos)
-                        closed.add(other)
+                        joined.add(epos)
+                        joined.add(epos2)
                         union(gi, gj)
 
-    # 2) 只有开放端点之间才可能是真实断口；每对实体只记一次，距离取匹配的那对端点。
+    # 2) 只有开放端点之间才可能是真实断口：每个物理端点至多参与一个断口。
+    #    候选按（距离，端点号）确定性排序后贪心配对，多候选时不会凭遍历顺序凑数。
     gaps = []
     for ly in layers:
         off = offsets[ly]
+        closed_set = closed_by_layer.get(ly, ())
         open_eps = []
         for k, (p1, p2) in enumerate(by_layer[ly]):
+            if k in closed_set:
+                continue
             gi = off + k
             for end, p in enumerate((p1, p2)):
-                if 2 * gi + end in closed:
+                epos = 2 * gi + end
+                if epos in joined:
                     continue
-                open_eps.append((p[0], p[1], gi))
+                open_eps.append((p[0], p[1], gi, epos))
         grid2 = defaultdict(list)
-        for x, y, gi in open_eps:
-            grid2[(math.floor(x / GAP_CELL), math.floor(y / GAP_CELL))].append((x, y, gi))
-        candidates = {}
-        for x, y, gi in open_eps:
+        for i, (x, y, _gi, _epos) in enumerate(open_eps):
+            grid2[(math.floor(x / GAP_CELL), math.floor(y / GAP_CELL))].append(i)
+        candidates = []
+        for i, (x, y, gi, epos) in enumerate(open_eps):
             gx = math.floor(x / GAP_CELL)
             gy = math.floor(y / GAP_CELL)
             for dx in (-1, 0, 1):
                 for dy in (-1, 0, 1):
-                    for x2, y2, gj in grid2.get((gx + dx, gy + dy), ()):
+                    for j in grid2.get((gx + dx, gy + dy), ()):
+                        if j <= i:
+                            continue
+                        x2, y2, gj, epos2 = open_eps[j]
                         if gi == gj:
                             continue
                         d = math.hypot(x2 - x, y2 - y)
-                        if not (GAP_MIN <= d <= GAP_MAX):
-                            continue
-                        key = (gi, gj) if gi < gj else (gj, gi)
-                        current = candidates.get(key)
-                        if current is None or d < current[0]:
-                            candidates[key] = (d, (x + x2) / 2, (y + y2) / 2)
-        for (ga, gb), (d, mx, my) in candidates.items():
+                        if GAP_MIN <= d <= GAP_MAX:
+                            candidates.append((d, epos, epos2, (x + x2) / 2,
+                                               (y + y2) / 2, gi, gj))
+        candidates.sort()
+        used = set()
+        for d, epos, epos2, mx, my, ga, gb in candidates:
+            if epos in used or epos2 in used:
+                continue
+            used.add(epos)
+            used.add(epos2)
             union(ga, gb)
             gaps.append((mx, my, d, ga, gb))
 
@@ -1270,11 +1304,11 @@ def _merged_connector_groups(by_layer, layers):
 
 def _merged_connector_from_doc(doc, gko_path):
     """无编号合并 GKO：识别跨层单元并逐单元核算断口；非合并场景返回 None。"""
-    by_layer = _endpoints_by_layer(doc)
+    by_layer, closed = _endpoints_by_layer_meta(doc)
     layers = [ly for ly in by_layer if "gko" in ly.lower() and by_layer[ly]]
     if len(layers) < 2:
         return None
-    units, _gaps = _merged_connector_groups(by_layer, layers)
+    units, _gaps = _merged_connector_groups(by_layer, layers, closed)
     if not units:
         return [Issue("connector", "合并 GKO 中没有找到跨图层构成的连片单元，不能连片出货")], ""
     min_per_unit = config.CONNECTOR_MIN_PER_UNIT
