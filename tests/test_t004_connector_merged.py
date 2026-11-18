@@ -329,7 +329,7 @@ class TestAmbiguousPairing(unittest.TestCase):
         msp.add_line((ix, iy), (ox, oy), dxfattribs={"layer": "gko1-"})
         s = 1 if ox > 0 else -1
         x, y = ox, oy
-        for _ in range(extra_gaps + 1):
+        for _ in range(extra_gaps):
             msp.add_line((x + s * 0.35, y), (x + s * 5, y), dxfattribs={"layer": "gko1-"})
             x += s * 5
         msp.add_line((x, y), (x, y + (1 if y > 0 else -1) * 3.0),
@@ -364,6 +364,65 @@ class TestAmbiguousPairing(unittest.TestCase):
                 detail = self._detail(self._build(td, key))
                 self.assertEqual(detail.verdict, "fail")
                 self.assertIn("歧义", detail.evidence)
+
+
+class TestIsolatedAmbiguity(unittest.TestCase):
+    """完全独立的单层多候选图形不应影响跨层单元的连接位结论。"""
+
+    def setUp(self):
+        service._result_cache.clear()
+
+    @staticmethod
+    def _build(td, gap_count=4):
+        def build(doc):
+            doc.layers.new("gko1-")
+            doc.layers.new("gko2-")
+            msp = doc.modelspace()
+            x = 0.0
+            for _ in range(gap_count + 1):
+                msp.add_line((x, 0), (x + 5, 0), dxfattribs={"layer": "gko1-"})
+                x += 5.35
+            end = x - 0.35
+            msp.add_line((0, 0), (0, -3), dxfattribs={"layer": "gko2-"})
+            msp.add_line((end, 0), (end, -3), dxfattribs={"layer": "gko2-"})
+            # 完全独立的单层图形：中心端点有 0.32 与 0.38 两个候选
+            msp.add_line((1000, 1000), (1000, 1010), dxfattribs={"layer": "gko1-"})
+            msp.add_line((1000.32, 1000), (1010, 999), dxfattribs={"layer": "gko1-"})
+            msp.add_line((999.62, 1000), (989, 999), dxfattribs={"layer": "gko1-"})
+        return make_dxf_doc(td, "M-gko-.dxf", build)
+
+    @staticmethod
+    def _counts(path):
+        doc, err = checks.load_dxf(path)
+        assert err is None
+        by_layer, closed = checks._endpoints_by_layer_meta(doc)
+        layers = [ly for ly in by_layer if "gko" in ly.lower() and by_layer[ly]]
+        return checks._merged_connector_groups(by_layer, layers, closed)
+
+    @staticmethod
+    def _detail(path):
+        service._result_cache.clear()
+        results = check_items([("M", "A0", path, "jg", [])], connector_mode=True)
+        return {c.name: c for c in results[0].checks}[CHECK_NAMES["connector"]]
+
+    def test_isolated_multicandidate_does_not_block_unit(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._build(td)
+            units, _gaps, ambiguous = self._counts(path)
+            self.assertFalse(ambiguous)
+            self.assertEqual(len(units), 1)
+            self.assertEqual(units[0]["gaps"], 4)
+            detail = self._detail(path)
+            self.assertEqual(detail.verdict, "pass")
+            self.assertIn("4 个断口", detail.evidence)
+
+    def test_isolated_multicandidate_does_not_hide_short_unit(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._build(td, gap_count=3)
+            detail = self._detail(path)
+            self.assertEqual(detail.verdict, "fail")
+            self.assertIn("不足 4 个", detail.evidence)
+            self.assertNotIn("歧义", detail.evidence)
 
 
 if __name__ == "__main__":

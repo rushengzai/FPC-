@@ -1246,7 +1246,9 @@ def _merged_connector_groups(by_layer, layers, closed_by_layer=None):
     # 2) 只有开放端点之间才可能是真实断口：每个物理端点至多参与一个断口。
     #    候选按（距离，端点号）确定性排序后贪心配对，多候选时不会凭遍历顺序凑数。
     gaps = []
-    ambiguous = False
+    all_candidates = []
+    degrees = Counter()
+    snapshot = list(parent)  # 贪心前的确定连接（重合端点），供歧义可达分析
     for ly in layers:
         off = offsets[ly]
         closed_set = closed_by_layer.get(ly, ())
@@ -1279,14 +1281,10 @@ def _merged_connector_groups(by_layer, layers, closed_by_layer=None):
                         if GAP_MIN <= d <= GAP_MAX:
                             candidates.append((d, epos, epos2, (x + x2) / 2,
                                                (y + y2) / 2, gi, gj))
-        # 同一开放端点在范围内有多个候选时，配对不对由几何唯一确定；
-        # 结果可能随实体写入顺序变化，不能自动选一个放行。
-        degree = Counter()
         for _d, epos, epos2, _mx, _my, _ga, _gb in candidates:
-            degree[epos] += 1
-            degree[epos2] += 1
-        if any(count > 1 for count in degree.values()):
-            ambiguous = True
+            degrees[epos] += 1
+            degrees[epos2] += 1
+        all_candidates.extend(candidates)
         candidates.sort()
         used = set()
         for d, epos, epos2, mx, my, ga, gb in candidates:
@@ -1308,6 +1306,37 @@ def _merged_connector_groups(by_layer, layers, closed_by_layer=None):
         comp_layers[find(idx)].add(ly)
     units = [{"gaps": comp_gaps.get(r, 0), "dists": comp_dists.get(r, [])}
              for r, layer_set in comp_layers.items() if len(layer_set) >= 2]
+
+    # 多候选只在可能影响跨层被检单元时才需要人工确认：
+    # 用“贪心前的确定连接 + 全部候选边”判断可达分量，不能只看贪心选中的连接。
+    ambiguous = False
+    if all_candidates:
+        reach = list(range(len(nodes)))
+
+        def rfind(x):
+            while reach[x] != x:
+                reach[x] = reach[reach[x]]
+                x = reach[x]
+            return x
+
+        def runion(a, b):
+            ra, rb = rfind(a), rfind(b)
+            if ra != rb:
+                reach[ra] = rb
+
+        for idx in range(len(nodes)):
+            if snapshot[idx] != idx:
+                runion(idx, snapshot[idx])
+        for _d, _epos, _epos2, _mx, _my, ga, gb in all_candidates:
+            runion(ga, gb)
+        reach_layers = defaultdict(set)
+        for idx, (ly, _seg) in enumerate(nodes):
+            reach_layers[rfind(idx)].add(ly)
+        for _d, epos, epos2, _mx, _my, ga, _gb in all_candidates:
+            if ((degrees[epos] > 1 or degrees[epos2] > 1)
+                    and len(reach_layers[rfind(ga)]) >= 2):
+                ambiguous = True
+                break
     return units, gaps, ambiguous
 
 
@@ -1320,7 +1349,7 @@ def _merged_connector_from_doc(doc, gko_path):
     units, _gaps, ambiguous = _merged_connector_groups(by_layer, layers, closed)
     if ambiguous:
         return [Issue("connector",
-                      "连接位配对有歧义：存在多个等距候选端点对，无法确定唯一方案，需人工确认")], ""
+                      "连接位配对有歧义：相关跨层单元存在多个候选端点对，无法确定唯一方案，需人工确认")], ""
     if not units:
         return [Issue("connector", "合并 GKO 中没有找到跨图层构成的连片单元，不能连片出货")], ""
     min_per_unit = config.CONNECTOR_MIN_PER_UNIT
