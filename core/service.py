@@ -327,7 +327,8 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
     sibling_cache: dict = {}
     for model, version, path, kind, all_drl in items:
         connector_target = None
-        if kind == "jg" and connector_mode and "gko" in path.stem.lower():
+        # 只有 gko1 的判定依赖同目录 gko2；gko2、普通 gko 和单 PCS 都不枚举兄弟目录。
+        if kind == "jg" and connector_mode and "gko1" in path.stem.lower():
             connector_target = _is_connector_target(
                 path, checks.sibling_dxf_names(path.parent, sibling_cache))
         key = (_result_cache_key(model, version, path, kind, connector_mode, preview_dir,

@@ -211,7 +211,10 @@ def collect_snapshot(root, should_cancel: Optional[Callable[[], bool]] = None,
                 elif kind == "jg" and connector_mode:
                     deps = _connector_deps(path, sibling_cache)
                 if deps:
-                    entry = entries[str(path)]
+                    # 第一遍 stat 失败的文件没有条目：保留诊断，本轮不为它附加依赖
+                    entry = entries.get(str(path))
+                    if entry is None:
+                        continue
                     entry.stamp = replace(entry.stamp, deps=deps)
     return entries, diagnostics
 

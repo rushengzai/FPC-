@@ -87,6 +87,18 @@ def _ensure_readable(path: Path) -> None:
         raise TransientReadError(str(exc)) from exc
 
 
+# 正式读取阶段仍可按类型识别的临时 I/O 异常：ezdxf 对格式损坏抛裸 OSError，
+# 但权限/超时/被信号中断明确属于“下次可能可读”，允许同指纹重试。
+_TRANSIENT_READ_TYPES = (PermissionError, TimeoutError, BlockingIOError, InterruptedError)
+
+
+def _as_transient(exc):
+    """正式读取阶段的临时 I/O 异常转为 TransientReadError；其余原样返回。"""
+    if isinstance(exc, _TRANSIENT_READ_TYPES):
+        return TransientReadError(str(exc))
+    return exc
+
+
 def is_transient_io_error(exc) -> bool:
     return isinstance(exc, TransientReadError)
 
@@ -388,7 +400,7 @@ def load_dxf(path: Path):
     try:
         return _read_dxf(path), None
     except Exception as exc:
-        return None, exc
+        return None, _as_transient(exc)
 
 
 # ------------------------------------------------------------------ 1 实心
@@ -730,6 +742,13 @@ def _gerber_fast_bbox(g):
             arc_r = math.hypot(obj.cx, obj.cy)
             if arc_r <= 1e-12:
                 box = obj.bounding_box()  # 退化弧：回退库自身算法
+            elif math.hypot(obj.x2 - obj.x1, obj.y2 - obj.y1) <= 1e-9:
+                # 起点与终点重合即整圆：G02/G03 都画完整圆环，
+                # 范围 = 绝对圆心 ±（弧半径 + 光圈半径），不能按弧段端点算。
+                cx_abs = obj.x1 + obj.cx
+                cy_abs = obj.y1 + obj.cy
+                box = ((cx_abs - arc_r - r, cy_abs - arc_r - r),
+                       (cx_abs + arc_r + r, cy_abs + arc_r + r))
             else:
                 ax1 = obj.x1 - obj.cx / arc_r * r
                 ay1 = obj.y1 - obj.cy / arc_r * r
@@ -777,7 +796,7 @@ def check_board_gerber(path: Path) -> tuple[list[Issue], str]:
             box = g.bounding_box(unit=MM)
         (xmin, _ymin), (xmax, _ymax) = box
     except Exception as exc:
-        return _parse_error(exc, "无法解析 Gerber"), ""
+        return _parse_error(_as_transient(exc), "无法解析 Gerber"), ""
     width = xmax - xmin
     if width >= config.BOARD_MIN_WIDTH:
         return [], f"宽度 {width:.1f}mm，满足整板 {config.BOARD_MIN_WIDTH:.0f}mm 要求"
