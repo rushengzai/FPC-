@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import checks
 from .models import CHECK_NAMES, CheckDetail, FileResult, Issue
-from .render import render_dxf
+from .render import PREVIEW_DPI, render_dxf
 from .scanner import collect_models
 
 
@@ -437,7 +437,8 @@ def _result_cache_key(model, version, path, kind, connector_mode, preview_dir,
         return (str(path), st.st_mtime_ns, st.st_size, model, version)
     return (str(path), st.st_mtime_ns, st.st_size, model, version, connector_mode,
             connector_target, glyph_key, board_key,
-            None if board_width is None else round(float(board_width), 3), str(preview_dir))
+            None if board_width is None else round(float(board_width), 3), str(preview_dir),
+            PREVIEW_DPI)
 
 
 def _cacheable_result(result: FileResult) -> bool:

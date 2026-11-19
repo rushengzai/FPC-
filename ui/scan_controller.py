@@ -60,6 +60,8 @@ class Worker(QObject):
 class ScanController(QObject):
     """当前后台任务的所有权：同一时间最多一个 QThread。"""
 
+    state_changed = Signal()
+
     def __init__(self, owner: QObject):
         super().__init__(owner)
         self._owner = owner
@@ -144,6 +146,7 @@ class ScanController(QObject):
             self._thread = None
             self._worker = None
             self._task_kind = ""
+            self.state_changed.emit()
 
     def wait_current_task(self, timeout_ms: int = 10000) -> None:
         """退出前停止并等待当前后台任务，避免销毁仍在运行的 QThread。"""

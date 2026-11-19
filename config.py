@@ -13,6 +13,7 @@ DEFAULT = {
     "watch_interval": 10,   # 监控间隔（秒）
     "auto_start": False,    # 开机自启
     "notify": "balloon",    # 通知方式：balloon / dialog / off
+    "seen_intro_versions": [],
 }
 
 # ---- 判定参数（集中配置） ----
@@ -67,6 +68,11 @@ def _validated(raw: dict) -> dict:
     notify = raw.get("notify")
     if notify in _ALLOWED_NOTIFY:
         data["notify"] = notify
+    seen = raw.get("seen_intro_versions")
+    if isinstance(seen, list):
+        data["seen_intro_versions"] = list(dict.fromkeys(
+            value.strip() for value in seen
+            if isinstance(value, str) and value.strip()))
     return data
 
 

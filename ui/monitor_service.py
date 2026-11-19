@@ -47,7 +47,9 @@ class MonitorService:
     def status_text(self) -> str:
         root = self._host.path_edit.text().strip()
         interval = max(1, self._timer.interval() // 1000)
-        return f"监控中：{root}（每 {interval} 秒检查一次）"
+        ship = "连片出货" if self._connector_mode() else "单 PCS 出货"
+        return (f"监控中：{root} · {ship} · 订单板宽 {self._board_width:.0f} mm"
+                f"（每 {interval} 秒检查一次）")
 
     def _show_diagnostics(self, diagnostics) -> None:
         """本轮有 stat 失败的文件时，用一条状态栏提示聚合，不逐文件刷屏。"""
@@ -95,6 +97,11 @@ class MonitorService:
             host._set_mode(False)
             return
         self._board_width = self._host_board_width()
+        host.width_combo.setEnabled(False)
+        if hasattr(host, "monitor_btn"):
+            host.monitor_btn.setText("停止监控")
+        if hasattr(host, "mode_label"):
+            host.mode_label.setText(f"●  常驻监控 · {self._board_width:.0f} mm")
         self.state.reset()
         self.active = True
         self.first_tick_done = False
@@ -128,8 +135,17 @@ class MonitorService:
         self._deferred = None
         self.first_tick_done = False
         host._set_mode(False)
-        host.start_btn.setText("开始扫描")
+        update_scan_label = getattr(host, "_update_scan_button_label", None)
+        if update_scan_label is None:
+            host.start_btn.setText("开始扫描")
+        else:
+            update_scan_label()
         host.start_btn.setEnabled(True)
+        host.width_combo.setEnabled(True)
+        if hasattr(host, "monitor_btn"):
+            host.monitor_btn.setText("开始监控")
+        if hasattr(host, "mode_label"):
+            host.mode_label.setText("●  手动扫描")
         host.monitor_action.setText("开始监控")
         host.tray.setToolTip("鑫盈通达 FPC 工程自检工具")
         host._hide_loading()
@@ -172,6 +188,9 @@ class MonitorService:
             recent = int(getattr(bundle, "recent_count", len(self.state.pending)))
         root = host.path_edit.text().strip()
         host._results.clear()
+        update_badges = getattr(host, "_update_count_badges", None)
+        if update_badges is not None:
+            update_badges()
         host.preview.clear()
         self.first_tick_done = False
         self._timer.start()
@@ -291,6 +310,9 @@ class MonitorService:
         host._hide_loading()
         if results:
             host._results.append(results, incremental=True)
+            update_badges = getattr(host, "_update_count_badges", None)
+            if update_badges is not None:
+                update_badges()
             host.statusBar().showMessage(self.status_text())
         else:
             host.summary.setText("监控中，等待新文件…")

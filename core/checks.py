@@ -1142,6 +1142,7 @@ def _array_gap_from_doc(doc):
     """
     if doc is None:
         return None
+    edge_pin_points = _board_edge_pin_points(doc)
     circles = []
     other_points = []
     for e in _iter_entities(doc):
@@ -1149,6 +1150,9 @@ def _array_gap_from_doc(doc):
         try:
             if kind == "CIRCLE":
                 c = e.dxf.center
+                point = (round(float(c.x), 6), round(float(c.y), 6))
+                if point in edge_pin_points:
+                    continue
                 circles.append((round(float(e.dxf.radius), 3), c.x, c.y))
                 other_points.append((c.x, c.y))
             elif kind == "LINE":
@@ -1390,6 +1394,91 @@ def _find_pin_rectangles(pins, max_span=400.0, tol=0.02):
                     continue
                 results.add((round(span, 3), guides))
     return sorted(results)
+
+
+def _board_edge_pin_points(doc):
+    """返回可靠板边定位孔组，供阵列检查排除工艺边孔。"""
+    pins = _pins_from_doc(doc)
+    if len(pins) < 4:
+        return set()
+    hull = _convex_hull_points(pins, 0.05)
+
+    def on_hull(point):
+        return any(abs(point[0] - h[0]) <= 0.05 and abs(point[1] - h[1]) <= 0.05
+                   for h in hull)
+
+    candidates = []
+    total = len(pins)
+    for i in range(total):
+        if not on_hull(pins[i]):
+            continue
+        for j in range(i + 1, total):
+            if not on_hull(pins[j]):
+                continue
+            ax, ay = pins[i]
+            bx, by = pins[j]
+            dx, dy = bx - ax, by - ay
+            span = math.hypot(dx, dy)
+            if span < 225.0 or span > 400.0:
+                continue
+            ux, uy = dx / span, dy / span
+            for k in range(total):
+                if k in (i, j):
+                    continue
+                vx, vy = pins[k][0] - ax, pins[k][1] - ay
+                if abs(vx * ux + vy * uy) > 0.5:
+                    continue
+                height = math.hypot(vx, vy)
+                if height < 1.0:
+                    continue
+                cx, cy = ax + vx, ay + vy
+                ex, ey = bx + vx, by + vy
+                has_c = any(abs(p[0] - cx) <= 0.05 and abs(p[1] - cy) <= 0.05
+                            for p in pins)
+                has_d = any(abs(p[0] - ex) <= 0.05 and abs(p[1] - ey) <= 0.05
+                            for p in pins)
+                if not (has_c and has_d and on_hull((cx, cy)) and on_hull((ex, ey))):
+                    continue
+                guides = sum(
+                    1 for p in pins
+                    if abs((p[0] - ax) * uy - (p[1] - ay) * ux) <= 0.05
+                    and 0.5 < (p[0] - ax) * ux + (p[1] - ay) * uy < span - 0.5
+                )
+                candidates.append((span, guides, (ax, ay), (bx, by), (cx, cy), (ex, ey)))
+    if not candidates:
+        return set()
+    _span, _guides, a, b, c, _d = max(candidates, key=lambda item: (item[0], item[1]))
+    ax, ay = a
+    bx, by = b
+    ux, uy = (bx - ax) / _span, (by - ay) / _span
+    vx, vy = (c[0] - ax) / math.hypot(c[0] - ax, c[1] - ay), \
+             (c[1] - ay) / math.hypot(c[0] - ax, c[1] - ay)
+    height = math.hypot(c[0] - ax, c[1] - ay)
+    # 工艺边上的辅助孔可能比四角定位孔再向板内偏移数毫米，按定位孔中心
+    # 向内扩展 3mm 覆盖这段工艺边，仍远小于正常板内阵列的间距。
+    edge_margin = BOARD_PIN_EDGE + 3.0
+    excluded = set()
+    edge_candidates = list(pins)
+    # 工艺边孔的半径不一定是 1.0mm。阵列检查只需排除位于已确认板边带内的
+    # 圆，不能把半径作为工艺孔的唯一判据。
+    for e in _iter_entities(doc):
+        if e.dxftype() != "CIRCLE":
+            continue
+        try:
+            c = e.dxf.center
+            edge_candidates.append((float(c.x), float(c.y)))
+        except Exception:
+            continue
+    for px, py in edge_candidates:
+        along = (px - ax) * ux + (py - ay) * uy
+        across = (px - ax) * vx + (py - ay) * vy
+        inside = -edge_margin <= along <= _span + edge_margin and \
+                 -edge_margin <= across <= height + edge_margin
+        on_edge = min(along, _span - along) <= edge_margin or \
+                   min(across, height - across) <= edge_margin
+        if inside and on_edge:
+            excluded.add((round(px, 6), round(py, 6)))
+    return excluded
 
 
 def _board_width_from_pins(doc):

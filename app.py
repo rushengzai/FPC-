@@ -155,10 +155,13 @@ def main() -> int:
     except Exception:
         logger.debug("设置 AppUserModelID 失败", exc_info=True)
 
+    from PySide2.QtCore import Qt
     from PySide2.QtWidgets import QApplication
 
     from ui.main_window import MainWindow
 
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName(APP_NAME)

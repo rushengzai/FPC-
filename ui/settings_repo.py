@@ -22,6 +22,18 @@ class SettingsRepository:
     def load(self) -> dict:
         return config.load()
 
+    def mark_intro_seen(self, version: str) -> bool:
+        """记录用户已确认的功能介绍版本，写盘失败时保持未确认状态。"""
+        cfg = dict(self._host._cfg or config.load())
+        versions = list(cfg.get("seen_intro_versions") or [])
+        if version not in versions:
+            versions.append(version)
+        cfg["seen_intro_versions"] = versions
+        if not config.save(cfg):
+            return False
+        self.apply_config(cfg)
+        return True
+
     def open_settings(self) -> None:
         host = self._host
         dlg = SettingsDialog(host, config.load())

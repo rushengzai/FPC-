@@ -8,6 +8,8 @@ import matplotlib.pyplot as plt
 
 from .models import Issue
 
+PREVIEW_DPI = 180
+
 
 def render_dxf(path: Path, issues: list[Issue], out_png: Path, doc=None) -> Path | None:
     """把 DXF 画成图片，红圈标出错误位置。
@@ -27,12 +29,15 @@ def render_dxf(path: Path, issues: list[Issue], out_png: Path, doc=None) -> Path
         ctx = RenderContext(doc)
         backend = MatplotlibBackend(ax)
         Frontend(ctx, backend).draw_layout(doc.modelspace(), finalize=True)
+        width, height = fig.get_size_inches()
+        if width > 0:
+            fig.set_size_inches(8.0, 8.0 * height / width)
         ax.set_facecolor("white")
         fig.patch.set_facecolor("white")
         for issue in issues:
             for x, y in issue.points[:50]:
                 ax.plot(x, y, "o", ms=14, mfc="none", mec="red", mew=2)
-        fig.savefig(out_png, dpi=110, facecolor="white")
+        fig.savefig(out_png, dpi=PREVIEW_DPI, facecolor="white")
         return out_png
     except Exception:
         return None
