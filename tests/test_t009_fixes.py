@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -326,6 +327,65 @@ class TestUniformGridIsNotText(unittest.TestCase):
             # 竖排孔阵：x 步 0.7、y 步 1.2，靠板左边，高 22.8mm 满足字带长度
             path = self._grid(td, 0.7, 1.2, x0=2.0, y0=30.0, cols=5, rows=20)
             self.assertEqual(self._text(path).verdict, "fail")
+
+
+def _rotated_grid_build(td, angle_deg, side=False):
+    def build(doc):
+        msp = doc.modelspace()
+        msp.add_lwpolyline([(0, 0), (250, 0), (250, 150), (0, 150)], close=True)
+        th = math.radians(angle_deg)
+        c, s = math.cos(th), math.sin(th)
+        for i in range(10):
+            for j in range(5):
+                lx, ly = 1.2 * i, 0.5 * j
+                if side:
+                    rx, ry = -ly, lx
+                    rx, ry = rx * c - ry * s, rx * s + ry * c
+                    x, y = 2 + rx, 30 + ry
+                else:
+                    x, y = 20 + lx * c - ly * s, 146 + lx * s + ly * c
+                msp.add_circle((x, y), 0.2)
+    return make_dxf_doc(td, "M-cb-.dxf", build)
+
+
+def _rotated_glyph_build(td, angle_deg=1.0):
+    def build(doc):
+        msp = doc.modelspace()
+        msp.add_lwpolyline([(0, 0), (60, 0), (60, 120), (0, 120)], close=True)
+        th = math.radians(angle_deg)
+        c, s = math.cos(th), math.sin(th)
+        for i in range(4):
+            for x, y in _transform(REF_GLYPH, 10 + i * 6.5, 115):
+                msp.add_circle((x * c - y * s, x * s + y * c), 0.2)
+    return make_dxf_doc(td, "M-cb-.dxf", build)
+
+
+class TestRotatedGrids(unittest.TestCase):
+    """轻微旋转的规则孔阵仍不能当作文字。"""
+
+    def setUp(self):
+        service._result_cache.clear()
+
+    @staticmethod
+    def _text(path):
+        result = check_items([("M", "A0", path, "jg", [])], False, None, None)[0]
+        return {c.name: c for c in result.checks}[CHECK_NAMES["text_break"]]
+
+    def test_slightly_rotated_grids_fail(self):
+        for angle in (0.0, 1.0, -1.0, 2.0):
+            with self.subTest(angle=angle), tempfile.TemporaryDirectory() as td:
+                detail = self._text(_rotated_grid_build(td, angle))
+                self.assertEqual(detail.verdict, "fail")
+                if angle != 0.0:
+                    self.assertIn("没有字符结构", detail.evidence)
+
+    def test_rotated_side_grid_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(self._text(_rotated_grid_build(td, 1.0, side=True)).verdict, "fail")
+
+    def test_rotated_asymmetric_glyph_still_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(self._text(_rotated_glyph_build(td, 1.0)).verdict, "pass")
 
 
 if __name__ == "__main__":

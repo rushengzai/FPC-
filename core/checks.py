@@ -502,6 +502,7 @@ EDGE_CHAR_MIN_CIRCLES = 5 # 个，单个字符至少的小圆数（排除零散�
 EDGE_CHAR_GAP = 10.0      # mm，字符簇之间的最大间距（字距）
 EDGE_BAND_MIN_THICK = 1.5 # mm，字带垂直方向的厚度下限（拒绝单直线孔列）
 EDGE_CHAR_GAP_MIN = 1.0   # mm，字符之间的无点间隙下限（识别字符结构）
+EDGE_PROJECT_QUANT = 0.05 # mm，主轴投影量化步长（过滤旋转残差）
 
 
 def _text_marker_xs(doc):
@@ -747,17 +748,34 @@ def _is_single_line(centers):
             or (h < EDGE_BAND_MIN_THICK and w >= EDGE_BAND_MIN_LEN))
 
 
-def _band_has_glyph_structure(pts, vertical):
-    """字带要有字符结构：垂直方向有厚度，且沿字串方向存在明显大于字内间距的字符间隙。
+def _band_has_glyph_structure(pts):
+    """字带要有字符结构：垂直方向有厚度，且沿主轴的字符间隙明显大于字内间距。
 
-    均匀孔阵（任意节距）的相邻间距相同，没有层级差异，不能据此当作点阵字；
-    真实点阵字的字符间距应 ≥ max(绝对下限, 1.5 × 字内间距中位数)。
+    先把点云按协方差主轴旋转到轴对齐，再用去重量化后的投影值计算间距，
+    避免轻微旋转在固定坐标轴上产生虚假的字内/字间距离；均匀孔阵任意节距
+    的间距层级差为 0，不能据此当作点阵字。
     """
-    vals = sorted(p[1] if vertical else p[0] for p in pts)
-    cross = [p[0] if vertical else p[1] for p in pts]
+    if len(pts) < 3:
+        return False
+    n = len(pts)
+    cx = sum(p[0] for p in pts) / n
+    cy = sum(p[1] for p in pts) / n
+    sxx = sum((p[0] - cx) ** 2 for p in pts)
+    syy = sum((p[1] - cy) ** 2 for p in pts)
+    sxy = sum((p[0] - cx) * (p[1] - cy) for p in pts)
+    theta = 0.5 * math.atan2(2 * sxy, sxx - syy)
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    u = [(p[0] - cx) * cos_t + (p[1] - cy) * sin_t for p in pts]
+    v = [-(p[0] - cx) * sin_t + (p[1] - cy) * cos_t for p in pts]
+    if max(u) - min(u) >= max(v) - min(v):
+        along, cross = u, v
+    else:
+        along, cross = v, u
     if max(cross) - min(cross) < EDGE_BAND_MIN_THICK:
         return False
-    diffs = sorted(b - a for a, b in zip(vals, vals[1:]) if b > a)
+    quant = EDGE_PROJECT_QUANT
+    values = sorted({round(a / quant) * quant for a in along})
+    diffs = sorted(b - a for a, b in zip(values, values[1:]) if b - a > quant)
     if len(diffs) < 2:
         return False
     median = diffs[len(diffs) // 2]
@@ -793,7 +811,7 @@ def _edge_glyph_groups(centers, board):
             continue
         if _band_coverage(pts, vertical) < 0.5:
             continue
-        if not _band_has_glyph_structure(pts, vertical):
+        if not _band_has_glyph_structure(pts):
             continue
         result.append({
             "orientation": "vertical" if vertical else "horizontal",
@@ -893,8 +911,7 @@ def _text_break_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
             small_count += 1
             top_markers.append((points[0][0] if points else 0.0, top))
     if (small_count >= TEXT_CIRCLE_MIN and not _is_single_line(top_markers)
-            and (_band_has_glyph_structure(top_markers, True)
-                 or _band_has_glyph_structure(top_markers, False))):
+            and _band_has_glyph_structure(top_markers)):
         return [], f"顶部料号字由 {small_count} 个 0.2mm 空心小圆组成"
     # 侧边/底部竖排或横排点阵字带（CAM350 常见：字带在板边，不在顶部 6mm 带内）
     edge_evidence = _edge_text_band(marker_centers, _bbox(all_points))
@@ -902,10 +919,13 @@ def _text_break_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
         return [], edge_evidence
     xmin, ymin, xmax, ymax = _bbox(band_points)
     center = ((xmin + xmax) / 2, (ymin + ymax) / 2)
-    return [Issue("text_break",
-                  f"顶部文字不是空心小圆组成（顶部小圆仅 {small_count} 个，"
-                  f"疑似字体未打散或导出为线条）",
-                  [center])], ""
+    if small_count >= TEXT_CIRCLE_MIN:
+        reason = (f"顶部有 {small_count} 个 0.2mm 小圆，但空间排列没有字符结构"
+                  f"（疑似规则孔阵），需人工确认")
+    else:
+        reason = (f"顶部文字不是空心小圆组成（顶部小圆仅 {small_count} 个，"
+                  f"疑似字体未打散或导出为线条）")
+    return [Issue("text_break", reason, [center])], ""
 
 
 def check_text_break(path: Path) -> list[Issue]:
