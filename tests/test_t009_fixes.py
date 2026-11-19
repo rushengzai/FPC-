@@ -196,5 +196,97 @@ class TestRealSample(unittest.TestCase):
         self.assertIn("独立", mirror.evidence)
 
 
+def _o_glyph():
+    """11×7 点阵的矩形边界（整数格点）。"""
+    return [(x, y) for x in range(11) for y in range(7)
+            if x in (0, 10) or y in (0, 6)]
+
+
+def _o_reference():
+    """四个完全对称的 O 形参考（横排）。"""
+    return [(0.5 * x + 6.5 * i, 0.5 * y) for i in range(4) for x, y in _o_glyph()]
+
+
+def _o_build(td):
+    def build(doc):
+        msp = doc.modelspace()
+        msp.add_lwpolyline([(0, 0), (60, 0), (60, 80), (0, 80)], close=True)
+        for i in range(4):
+            for x, y in _o_glyph():
+                a = 0.5 * x + 6.5 * i
+                b = 0.5 * y
+                msp.add_circle((3 + b, 30 + a), 0.2)
+    return make_dxf_doc(td, "M-cb-.dxf", build)
+
+
+def _top_grid_build(td):
+    def build(doc):
+        msp = doc.modelspace()
+        msp.add_lwpolyline([(0, 0), (250, 0), (250, 150), (0, 150)], close=True)
+        for i in range(10):
+            for j in range(5):
+                msp.add_circle((20 + 0.5 * i, 146 + 0.5 * j), 0.2)
+    return make_dxf_doc(td, "M-cb-.dxf", build)
+
+
+class TestReferenceCache(unittest.TestCase):
+    """同一进程内切换参考必须与冷启动结果一致。"""
+
+    def setUp(self):
+        service._result_cache.clear()
+
+    @staticmethod
+    def _mirror(path, reference):
+        result = check_items([("M", "A0", path, "jg", [])], False, None, reference)[0]
+        return {c.name: c for c in result.checks}[CHECK_NAMES["mirror"]]
+
+    def test_reference_switch_pass_then_none_then_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = _build(td, correct=True, shift_x=100.0)
+            ref = _reference_pts()
+            first = self._mirror(path, ref)
+            second = self._mirror(path, None)
+            third = self._mirror(path, ref)
+        self.assertEqual(first.verdict, "pass")
+        self.assertEqual(second.verdict, "error")
+        self.assertEqual(third.verdict, "pass")
+
+    def test_inplace_reference_change_invalidates_cache(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = _build(td, correct=True, shift_x=100.0)
+            ref = _reference_pts()
+            first = self._mirror(path, ref)
+            ref.pop()  # 原地修改参考内容：点数变化后必须重新计算
+            second = self._mirror(path, ref)
+        self.assertEqual(first.verdict, "pass")
+        self.assertEqual(second.verdict, "error")
+
+
+class TestDenseAndSymmetricGlyphs(unittest.TestCase):
+    def setUp(self):
+        service._result_cache.clear()
+
+    @staticmethod
+    def _details(path, reference=None):
+        result = check_items([("M", "A0", path, "jg", [])], False, None, reference)[0]
+        return {c.name: c for c in result.checks}, result
+
+    def test_top_dense_grid_is_not_text_evidence(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = _top_grid_build(td)
+            details, _result = self._details(path)
+        self.assertEqual(details[CHECK_NAMES["text_break"]].verdict, "fail")
+        mirror = details[CHECK_NAMES["mirror"]]
+        self.assertNotIn("文字判定正常", mirror.evidence)
+        self.assertIn("位置判定", mirror.evidence)
+
+    def test_symmetric_o_reference_is_unconfirmed(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = _o_build(td)
+            details, _result = self._details(path, _o_reference())
+        self.assertEqual(details[CHECK_NAMES["text_break"]].verdict, "pass")
+        self.assertEqual(details[CHECK_NAMES["mirror"]].verdict, "error")
+
+
 if __name__ == "__main__":
     unittest.main()

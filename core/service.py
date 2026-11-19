@@ -96,7 +96,7 @@ def _combine_bottom_issues(pos_issues: list[Issue], text_issues: list[Issue],
     elif text_issues:
         message = "底层镜像（位置判定正常，但文字判定未镜像）：" + text_issues[0].message
     else:
-        message = "底层镜像（文字判定正常，但位置判定未镜像）：" + pos_issues[0].message
+        message = "底层镜像（位置判定未镜像）：" + pos_issues[0].message
     return [Issue("mirror", message, points[:2])]
 
 
@@ -160,8 +160,15 @@ def _jg_checks(doc, path, connector_mode: bool,
                 evidence = ""
             else:
                 evidence = f"{glyph_ev}；{checks._x_region_label(doc)}"
+        elif combined:
+            evidence = ""
+        elif text_ev.startswith("文字标记缺失"):
+            evidence = f"{pos_ev}；{text_ev}"
+        elif checks._has_glyph_band(doc):
+            evidence = f"{pos_ev}；{text_ev}"
         else:
-            evidence = f"{pos_ev}；{text_ev}" if not combined else ""
+            # 有图形但识别不出点阵字带时，不把位置判据描述成“文字方向正常”
+            evidence = f"{pos_ev}；未识别到点阵字带，仅按位置判定"
         details.append(_detail(CHECK_NAMES["mirror"], combined, evidence))
     else:
         details.append(_detail(CHECK_NAMES["mirror"], [], skip_reason="非底层文件，不检查底层镜像"))
@@ -277,13 +284,14 @@ _result_cache = OrderedDict()
 
 
 def _result_cache_key(model, version, path, kind, connector_mode, preview_dir,
-                      connector_target: bool | None = None):
+                      connector_target: bool | None = None, glyph_key=None):
     """构造结果缓存键；stat 失败返回 None（不读不写缓存，走完整流程）。
 
     键必须覆盖所有能让 FileResult 变化的输入：
     - jg：文件自身 mtime_ns/size；料号/版本（写进结果）；connector_mode（决定连接位
       检查是否执行）；connector_target（仅连片模式下 gko/gko1 计算，反映同目录 gko2
-      是否存在，gko1 的结论随之变化）；preview_dir（预览图输出目录不同则 preview 路径不同）。
+      是否存在，gko1 的结论随之变化）；preview_dir（预览图输出目录不同则 preview 路径不同）；
+      glyph_key（本次调用的独立字形参考内容，None 表示无参考；参考改变时缓存必须失效）。
       普通 JG 与单 PCS 模式 connector_target 恒为 None，不枚举兄弟目录。
     - gerber：只有文件自身 mtime_ns/size 与料号/版本；该分支不产预览图，
       connector_mode / preview_dir 都不影响结论，不入键。
@@ -295,7 +303,7 @@ def _result_cache_key(model, version, path, kind, connector_mode, preview_dir,
     if kind == "gerber":
         return (str(path), st.st_mtime_ns, st.st_size, model, version)
     return (str(path), st.st_mtime_ns, st.st_size, model, version, connector_mode,
-            connector_target, str(preview_dir))
+            connector_target, glyph_key, str(preview_dir))
 
 
 def _cacheable_result(result: FileResult) -> bool:
@@ -349,8 +357,10 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
         if kind == "jg" and connector_mode and "gko1" in path.stem.lower():
             connector_target = _is_connector_target(
                 path, checks.sibling_dxf_names(path.parent, sibling_cache))
+        glyph_key = (None if glyph_reference is None else
+                     tuple((round(p[0], 6), round(p[1], 6)) for p in glyph_reference))
         key = (_result_cache_key(model, version, path, kind, connector_mode, preview_dir,
-                                 connector_target)
+                                 connector_target, glyph_key)
                if kind in ("jg", "gerber") else None)
         hit = _cached_result(key)
         if hit is not None:

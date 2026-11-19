@@ -609,7 +609,20 @@ def _cloud_reflected(ref_pts, test_pts):
     mirrored = min(dist(ref, [(-x, y) for x, y in v]) for v in variants)
     if min(same, mirrored) > 1.0:
         return None
+    # 对称/不可定向点阵：两种配准误差接近，不能凭浮点差判正反
+    if abs(same - mirrored) <= 0.2:
+        return None
     return mirrored < same
+
+
+def _has_glyph_band(doc):
+    """可见图形里是否识别到点阵字带（只用于明细措辞，不参与判定）。"""
+    if doc is None:
+        return False
+    points = _visible_points(doc)
+    if not points:
+        return False
+    return bool(_edge_glyph_groups(_marker_centers(doc), _bbox(points)))
 
 
 def _x_region_label(doc):
@@ -871,12 +884,10 @@ def _text_break_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
         if is_marker:
             small_count += 1
             top_markers.append((points[0][0] if points else 0.0, top))
-    if small_count >= TEXT_CIRCLE_MIN and not _is_single_line(top_markers):
-        xs = [p[0] for p in top_markers]
-        ys = [p[1] for p in top_markers]
-        # 顶部小圆群必须在两个方向都有厚度：单列/单行密集孔不能当作点阵字。
-        if min(max(xs) - min(xs), max(ys) - min(ys)) >= EDGE_BAND_MIN_THICK:
-            return [], f"顶部料号字由 {small_count} 个 0.2mm 空心小圆组成"
+    if (small_count >= TEXT_CIRCLE_MIN and not _is_single_line(top_markers)
+            and (_band_has_glyph_structure(top_markers, True)
+                 or _band_has_glyph_structure(top_markers, False))):
+        return [], f"顶部料号字由 {small_count} 个 0.2mm 空心小圆组成"
     # 侧边/底部竖排或横排点阵字带（CAM350 常见：字带在板边，不在顶部 6mm 带内）
     edge_evidence = _edge_text_band(marker_centers, _bbox(all_points))
     if edge_evidence:
