@@ -632,9 +632,9 @@ BOARD_ORIENT_MARGIN = 0.15
 
 
 def _circle_features(doc):
-    """非文字圆特征：[(radius_rounded, x, y)]。"""
+    """非文字圆特征：[(radius_rounded, x, y)]（含 INSERT 块内圆）。"""
     feats = []
-    for e in _iter_entities(doc):
+    for e in _iter_all_entities(doc):
         if e.dxftype() != "CIRCLE":
             continue
         try:
@@ -676,7 +676,8 @@ def _aligned_coverage(src, dst):
     sx, sy = _bbox_center(src)
     dx, dy = _bbox_center(dst)
     moved = [(p[0] - sx + dx, p[1] - sy + dy) for p in src]
-    return min(_match_ratio(moved, dst), _match_ratio(dst, moved))
+    # 基准→待检单向覆盖：待检层多出的同半径工艺孔不影响方向判定
+    return _match_ratio(moved, dst)
 
 
 def _best_coverage(pts, ref, mirror):
@@ -702,24 +703,34 @@ def _board_orientation_from_doc(doc, ref_feats):
     ref_by_radius = defaultdict(list)
     for r, x, y in ref_feats:
         ref_by_radius[r].append((x, y))
-    common = [r for r in by_radius if r in ref_by_radius]
+    common = [r for r in by_radius if r in ref_by_radius
+              and min(len(by_radius[r]), len(ref_by_radius[r])) >= BOARD_ORIENT_MIN_FEATURES]
     if not common:
         return None, ""
-    best_r = max(common, key=lambda r: min(len(by_radius[r]), len(ref_by_radius[r])))
-    pts = by_radius[best_r]
-    ref = ref_by_radius[best_r]
-    if min(len(pts), len(ref)) < BOARD_ORIENT_MIN_FEATURES:
-        return None, ""
-    same = _best_coverage(pts, ref, mirror=False)
-    mirrored = _best_coverage(pts, ref, mirror=True)
-    if max(same, mirrored) < BOARD_ORIENT_MIN_HITS:
-        return None, f"板向无法定向（共有 r={best_r:g}mm 孔匹配不足）"
-    if abs(same - mirrored) < BOARD_ORIENT_MARGIN:
-        return None, (f"板向无法定向（r={best_r:g}mm 孔组同向/镜像匹配接近："
+    best = None
+    for radius in common:
+        pts = by_radius[radius]
+        ref = ref_by_radius[radius]
+        same = _best_coverage(ref, pts, mirror=False)
+        mirrored = _best_coverage(ref, pts, mirror=True)
+        if max(same, mirrored) < BOARD_ORIENT_MIN_HITS:
+            continue
+        if abs(same - mirrored) < BOARD_ORIENT_MARGIN:
+            continue
+        kind = "镜像" if mirrored > same else "同向"
+        score = max(same, mirrored)
+        if best is None or score > best[0]:
+            best = (score, kind, radius, same, mirrored)
+    if best is None:
+        radius = max(common, key=lambda r: min(len(by_radius[r]), len(ref_by_radius[r])))
+        same = _best_coverage(ref_by_radius[radius], by_radius[radius], mirror=False)
+        mirrored = _best_coverage(ref_by_radius[radius], by_radius[radius], mirror=True)
+        return None, (f"板向无法定向（r={radius:g}mm 孔组同向/镜像匹配不足或接近："
                       f"{same:.0%}/{mirrored:.0%}）")
-    if mirrored > same:
-        return "镜像", f"板向相对基准镜像（r={best_r:g}mm 共有孔匹配 {mirrored:.0%}）"
-    return "同向", f"板向相对基准同向（r={best_r:g}mm 共有孔匹配 {same:.0%}）"
+    _score, kind, radius, same, mirrored = best
+    if kind == "镜像":
+        return "镜像", f"板向相对基准镜像（r={radius:g}mm 共有孔匹配 {mirrored:.0%}）"
+    return "同向", f"板向相对基准同向（r={radius:g}mm 共有孔匹配 {same:.0%}）"
 
 
 def _x_region_label(doc):

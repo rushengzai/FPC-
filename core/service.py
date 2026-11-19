@@ -282,7 +282,7 @@ def _jg_checks(doc, path, connector_mode: bool,
                 evidence = (evidence + "；" if evidence else "") + board_ev
         if board_kind is not None and board_kind != "镜像":
             extra = Issue("mirror", f"板向与工艺要求相反（{board_ev}）")
-            combined.append(extra)
+            combined.insert(0, extra)
             issues.append(extra)
         details.append(_detail(CHECK_NAMES["mirror"], combined, evidence))
     else:
@@ -309,7 +309,7 @@ def _jg_checks(doc, path, connector_mode: bool,
                 evidence = (evidence + "；" if evidence else "") + board_ev
         if board_kind is not None and board_kind != "同向":
             extra = Issue("ct_mirror", f"板向与工艺要求相反（{board_ev}）")
-            combined.append(extra)
+            combined.insert(0, extra)
             issues.append(extra)
         details.append(_detail(CHECK_NAMES["ct_mirror"], combined, evidence))
     else:

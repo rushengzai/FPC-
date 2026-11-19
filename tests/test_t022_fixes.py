@@ -90,5 +90,17 @@ class TestNoFallbackToBbox(unittest.TestCase):
         self.assertIn("四角孔距 245.00mm", detail.evidence)
 
 
+class TestWidthInvariance(unittest.TestCase):
+    def test_translation_and_mirror_keep_width(self):
+        transforms = (lambda p: (p[0] + 10.0, p[1] + 5.0),
+                      lambda p: (-p[0], p[1]))
+        for transform in transforms:
+            pins = [transform(p) for p in CORNERS + [(15.5, 2.5)]]
+            with tempfile.TemporaryDirectory() as td:
+                _result, detail = _board(_build(td, pins))
+            self.assertEqual(detail.verdict, "pass")
+            self.assertIn("四角孔距 245.00mm", detail.evidence)
+
+
 if __name__ == "__main__":
     unittest.main()
