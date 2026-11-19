@@ -1078,6 +1078,186 @@ def check_text_break(path: Path) -> list[Issue]:
 
 
 # ------------------------------------------------------------------ 3 整板（DXF）
+ARRAY_MIN_POINTS = 9
+ARRAY_MATCH_TOL = 0.15
+
+
+def _grid_axis(values, tol=ARRAY_MATCH_TOL):
+    """合并近似相同的坐标值，返回 (唯一坐标列表, 中位间距)。
+
+    只保留至少两个点支持的坐标，过滤板外样板或零星图形造成的离群行/列。
+    """
+    merged = []
+    for v in sorted(values):
+        if merged and v - merged[-1] <= tol:
+            continue
+        merged.append(v)
+    counts = [sum(1 for v in values if abs(v - m) <= tol) for m in merged]
+    merged = [m for m, c in zip(merged, counts) if c >= 2]
+    diffs = sorted(b - a for a, b in zip(merged, merged[1:]) if b - a > tol)
+    gap = diffs[len(diffs) // 2] if diffs else 0.0
+    return merged, gap
+
+
+def _largest_cluster(values, gap):
+    """按间距把坐标值聚成连续簇，返回最大簇的 (起, 止)。"""
+    if not values:
+        return None
+    runs = []
+    start = prev = values[0]
+    count = 1
+    for v in values[1:]:
+        if gap > 0 and v - prev <= gap * 1.5:
+            count += 1
+        else:
+            runs.append((count, start, prev))
+            start = v
+            count = 1
+        prev = v
+    runs.append((count, start, prev))
+    best = max(runs, key=lambda r: r[0])
+    return best[1], best[2]
+
+
+def _array_gap_from_doc(doc):
+    """检测规则阵列内部的空位和局部缺图；无法建立阵列时返回 None。
+
+    以高频重复的圆（同一半径、规则行列）作为单元锚点；只在锚点网格内部
+    缺失且四邻完整时判确定缺失，其余情况标疑似（不判不合格）。
+    """
+    if doc is None:
+        return None
+    circles = []
+    other_points = []
+    for e in _iter_entities(doc):
+        kind = e.dxftype()
+        try:
+            if kind == "CIRCLE":
+                c = e.dxf.center
+                circles.append((round(float(e.dxf.radius), 3), c.x, c.y))
+                other_points.append((c.x, c.y))
+            elif kind == "LINE":
+                other_points.append((e.dxf.start.x, e.dxf.start.y))
+                other_points.append((e.dxf.end.x, e.dxf.end.y))
+            elif kind == "LWPOLYLINE":
+                for p in e.get_points():
+                    other_points.append((p[0], p[1]))
+            elif kind == "ARC":
+                other_points.append((e.dxf.center.x, e.dxf.center.y))
+        except Exception:
+            continue
+    if not circles:
+        return None
+    by_radius = defaultdict(list)
+    for r, x, y in circles:
+        by_radius[r].append((x, y))
+    best_anchor = None
+    for radius, pts in by_radius.items():
+        if len(pts) < ARRAY_MIN_POINTS:
+            continue
+        merged_x, gap_x = _grid_axis([p[0] for p in pts])
+        merged_y, gap_y = _grid_axis([p[1] for p in pts])
+        if len(merged_x) < 3 or len(merged_y) < 3:
+            continue
+        cluster_x = _largest_cluster(merged_x, gap_x)
+        cluster_y = _largest_cluster(merged_y, gap_y)
+        if cluster_x is None or cluster_y is None:
+            continue
+        cols = [v for v in merged_x if cluster_x[0] - ARRAY_MATCH_TOL <= v <= cluster_x[1] + ARRAY_MATCH_TOL]
+        rows = [v for v in merged_y if cluster_y[0] - ARRAY_MATCH_TOL <= v <= cluster_y[1] + ARRAY_MATCH_TOL]
+        if len(cols) < 3 or len(rows) < 3:
+            continue
+        in_grid = [p for p in pts if p[0] in cols or any(abs(p[0] - c) <= ARRAY_MATCH_TOL for c in cols)]
+        in_grid = [p for p in in_grid if any(abs(p[1] - r) <= ARRAY_MATCH_TOL for r in rows)]
+        if len(in_grid) < len(cols) * len(rows) * 0.8:
+            continue
+        score = len(cols) * len(rows)
+        if best_anchor is None or score > best_anchor[0]:
+            best_anchor = (score, radius, cols, rows, in_grid)
+    if best_anchor is None:
+        return None
+    _score, radius, cols, rows, anchors = best_anchor
+    present = set()
+    for x, y in anchors:
+        ci = min(range(len(cols)), key=lambda i: abs(cols[i] - x))
+        rj = min(range(len(rows)), key=lambda j: abs(rows[j] - y))
+        if abs(cols[ci] - x) <= ARRAY_MATCH_TOL and abs(rows[rj] - y) <= ARRAY_MATCH_TOL:
+            present.add((ci, rj))
+    missing = [(i, j) for i in range(len(cols)) for j in range(len(rows)) if (i, j) not in present]
+    if not missing:
+        return None
+    gap_x = (cols[-1] - cols[0]) / max(1, len(cols) - 1)
+    gap_y = (rows[-1] - rows[0]) / max(1, len(rows) - 1)
+    def nearest_index(values, v):
+        best = min(range(len(values)), key=lambda k: abs(values[k] - v))
+        return best if abs(values[best] - v) <= min(gap_x, gap_y) * 0.45 else None
+
+    unit_points = defaultdict(list)
+    for p in other_points:
+        ci = nearest_index(cols, p[0])
+        rj = nearest_index(rows, p[1])
+        if ci is not None and rj is not None:
+            unit_points[(ci, rj)].append(p)
+    if not unit_points:
+        return None
+    template_key = max(unit_points, key=lambda k: len(unit_points[k]))
+    template_anchor = (cols[template_key[0]], rows[template_key[1]])
+    template_offsets = [(p[0] - template_anchor[0], p[1] - template_anchor[1])
+                        for p in unit_points[template_key]]
+    cell = 0.5
+    point_grid = defaultdict(list)
+    for p in other_points:
+        point_grid[(math.floor(p[0] / cell), math.floor(p[1] / cell))].append(p)
+
+    def point_exists(px, py, tol=0.05):
+        gx = math.floor(px / cell)
+        gy = math.floor(py / cell)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for q in point_grid.get((gx + dx, gy + dy), ()):
+                    if abs(q[0] - px) <= tol and abs(q[1] - py) <= tol:
+                        return True
+        return False
+
+    confirmed = []
+    partial = []
+    suspicious = []
+    for i, j in missing:
+        neighbors = [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)]
+        inner = i > 0 and i < len(cols) - 1 and j > 0 and j < len(rows) - 1
+        complete = all(0 <= a < len(cols) and 0 <= b < len(rows) and (a, b) in present
+                       for a, b in neighbors)
+        cx, cy = cols[i], rows[j]
+        label = f"第 {i + 1} 列第 {j + 1} 行（{cx:.2f}, {cy:.2f}）"
+        matched = sum(1 for ox, oy in template_offsets
+                      if point_exists(cx + ox, cy + oy))
+        ratio = matched / len(template_offsets) if template_offsets else 0.0
+        if inner and complete and ratio < 0.75:
+            confirmed.append(label)
+        elif inner and complete:
+            partial.append(label)
+        else:
+            suspicious.append(label)
+    if confirmed:
+        more = ""
+        if partial:
+            more = "；另有局部缺图 " + "、".join(partial[:3])
+        elif suspicious:
+            more = "；另有疑似空位 " + "、".join(suspicious[:3])
+        return Issue("board",
+                     f"整板阵列缺一组覆盖膜开窗：{confirmed[0]}{more}",
+                     [(cols[missing[0][0]], rows[missing[0][1]])])
+    if partial:
+        return Issue("board",
+                     f"阵列单元缺少重复特征：{'、'.join(partial[:3])}",
+                     [(cols[missing[0][0]], rows[missing[0][1]])])
+    if suspicious:
+        return Issue("board",
+                     f"疑似阵列空位（需复核）：{'、'.join(suspicious[:3])}",
+                     [(cols[missing[0][0]], rows[missing[0][1]])])
+    return None
+
+
 def _board_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
     """整板判定：只算可见图形，隐藏图层上另有超宽图形时转人工确认。
 
@@ -1105,6 +1285,9 @@ def _board_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
     width = xmax - xmin
     min_width = config.BOARD_MIN_WIDTH
     if width >= min_width:
+        array_issue = _array_gap_from_doc(doc)
+        if array_issue is not None:
+            return [array_issue], ""
         return [], f"宽度 {width:.1f}mm，满足整板 {min_width:.0f}mm 要求"
     # 可见宽度不足：再做一遍全实体遍历，只用来发现关闭/冻结图层上的超宽图形
     all_points = _visible_points(doc, None, include_hidden=True)
