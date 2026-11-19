@@ -232,7 +232,7 @@ def _board_reference(path: Path):
 def _jg_checks(doc, path, connector_mode: bool,
               connector_target: bool | None = None,
               glyph_reference=None, board_ref=None,
-              board_reason="", board_width: float = 250.0) -> tuple[list[Issue], list[CheckDetail]]:
+              board_reason="", board_width=None) -> tuple[list[Issue], list[CheckDetail]]:
     """DXF 的检查项明细：按触发条件执行，不执行的项写明原因。"""
     issues: list[Issue] = []
     details: list[CheckDetail] = []
@@ -417,7 +417,7 @@ _result_cache = OrderedDict()
 
 def _result_cache_key(model, version, path, kind, connector_mode, preview_dir,
                       connector_target: bool | None = None, glyph_key=None,
-                      board_key=None, board_width: float = 250.0):
+                      board_key=None, board_width=None):
     """构造结果缓存键；stat 失败返回 None（不读不写缓存，走完整流程）。
 
     键必须覆盖所有能让 FileResult 变化的输入：
@@ -436,8 +436,8 @@ def _result_cache_key(model, version, path, kind, connector_mode, preview_dir,
     if kind == "gerber":
         return (str(path), st.st_mtime_ns, st.st_size, model, version)
     return (str(path), st.st_mtime_ns, st.st_size, model, version, connector_mode,
-            connector_target, glyph_key, board_key, round(float(board_width), 3),
-            str(preview_dir))
+            connector_target, glyph_key, board_key,
+            None if board_width is None else round(float(board_width), 3), str(preview_dir))
 
 
 def _cacheable_result(result: FileResult) -> bool:
@@ -470,7 +470,7 @@ def _store_result(key, result):
 
 
 def check_items(items, connector_mode: bool = False, preview_dir: Path | None = None,
-                glyph_reference=None, board_width: float = 250.0) -> list[FileResult]:
+                glyph_reference=None, board_width=None) -> list[FileResult]:
     """items: [(model, version, path, kind, all_drl)]
 
     jg / gerber 的结果走进程级 LRU 缓存：数据未变时直接返回上次的 FileResult，不重新

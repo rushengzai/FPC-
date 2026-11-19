@@ -50,7 +50,7 @@ class TestOrderBoardWidth(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             _result, detail = _board(_build(td, pins))
         self.assertEqual(detail.verdict, "fail")
-        self.assertIn("只有一排", detail.evidence)
+        self.assertIn("板宽无法从本图确认", detail.evidence)
 
     def test_spec_250_and_260_with_cache_switch(self):
         with tempfile.TemporaryDirectory() as td:

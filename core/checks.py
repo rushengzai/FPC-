@@ -1262,10 +1262,31 @@ def _array_gap_from_doc(doc):
     return None
 
 
+def _iter_all_entities(doc):
+    """展开 INSERT 后的实体（块内定位孔也要参与识别）。"""
+    def walk(entities, depth=0):
+        if depth > 8:
+            return
+        for e in entities:
+            if e.dxftype() == "INSERT":
+                try:
+                    children = list(e.virtual_entities())
+                except Exception:
+                    continue
+                yield from walk(children, depth + 1)
+            else:
+                yield e
+
+    try:
+        yield from walk(doc.modelspace())
+    except Exception:
+        return
+
+
 def _pins_from_doc(doc):
-    """半径约 1.0mm 的定位孔圆心。"""
+    """半径约 1.0mm 的定位孔圆心（含块内孔）。"""
     pins = []
-    for e in _iter_entities(doc):
+    for e in _iter_all_entities(doc):
         if e.dxftype() != "CIRCLE":
             continue
         try:
@@ -1278,42 +1299,86 @@ def _pins_from_doc(doc):
     return pins
 
 
-def _collinear_rows(pins, tol=0.02):
-    """把定位孔按共线分成若干排：[(方向, 成员点, 排内跨度)]。"""
-    rows = []
-    used = set()
+def _convex_hull_points(points, tol=0.02):
+    """孔组的凸包顶点；定位孔四角应当在凸包上。"""
+    pts = sorted({(round(p[0], 4), round(p[1], 4)) for p in points})
+    if len(pts) <= 2:
+        return pts
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 1e-9:
+            lower.pop()
+        lower.append(p)
+    upper = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 1e-9:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]
+
+
+def _find_pin_rectangles(pins, max_span=400.0, tol=0.02):
+    """从候选圆中找四角定位孔矩形：返回 [(跨度, 排内方向孔数)]。
+
+    以任意两个孔为一条边的两端，要求存在一条平行的第二排（对边两端都有孔），
+    并统计该排两孔之间是否还有其他同排孔（方向孔）。额外同半径孔只能成为
+    新的候选边，不能直接扩大已确认边的跨度。
+    """
+    hull = _convex_hull_points(pins, tol)
+
+    def on_hull(p):
+        return any(abs(p[0] - h[0]) <= tol and abs(p[1] - h[1]) <= tol for h in hull)
+
+    results = set()
     total = len(pins)
     for i in range(total):
-        if i in used:
+        if not on_hull(pins[i]):
             continue
-        best = None
         for j in range(i + 1, total):
-            if j in used:
+            if not on_hull(pins[j]):
                 continue
-            dx = pins[j][0] - pins[i][0]
-            dy = pins[j][1] - pins[i][1]
-            length = math.hypot(dx, dy)
-            if length < 1.0:
+            ax, ay = pins[i]
+            bx, by = pins[j]
+            dx = bx - ax
+            dy = by - ay
+            span = math.hypot(dx, dy)
+            if span < 100.0 or span > max_span:
                 continue
-            ux, uy = dx / length, dy / length
-            members = [i, j]
+            ux, uy = dx / span, dy / span
+            guides = 0
             for k in range(total):
-                if k in (i, j) or k in used:
+                if k in (i, j):
                     continue
-                px = pins[k][0] - pins[i][0]
-                py = pins[k][1] - pins[i][1]
-                if abs(px * uy - py * ux) <= tol:
-                    members.append(k)
-            if best is None or len(members) > len(best[2]):
-                best = (ux, uy, members)
-        if best is None:
-            continue
-        ux, uy, members = best
-        proj = sorted((pins[k][0] - pins[i][0]) * ux + (pins[k][1] - pins[i][1]) * uy
-                      for k in members)
-        rows.append((ux, uy, [pins[k] for k in members], proj[-1] - proj[0]))
-        used.update(members)
-    return rows
+                px = pins[k][0] - ax
+                py = pins[k][1] - ay
+                cross = abs(px * uy - py * ux)
+                proj = px * ux + py * uy
+                if cross <= tol and 0.5 < proj < span - 0.5:
+                    guides += 1
+            for k in range(total):
+                if k in (i, j):
+                    continue
+                vx = pins[k][0] - ax
+                vy = pins[k][1] - ay
+                if abs(vx * ux + vy * uy) > 0.5:
+                    continue
+                vlen = math.hypot(vx, vy)
+                if vlen < 1.0:
+                    continue
+                cx, cy = ax + vx, ay + vy
+                ex, ey = bx + vx, by + vy
+                has_c = any(abs(p[0] - cx) <= tol and abs(p[1] - cy) <= tol for p in pins)
+                has_d = any(abs(p[0] - ex) <= tol and abs(p[1] - ey) <= tol for p in pins)
+                if not (has_c and has_d):
+                    continue
+                if not (on_hull((cx, cy)) and on_hull((ex, ey))):
+                    continue
+                results.add((round(span, 3), guides))
+    return sorted(results)
 
 
 def _board_width_from_pins(doc):
@@ -1326,34 +1391,26 @@ def _board_width_from_pins(doc):
     pins = _pins_from_doc(doc)
     if len(pins) < 4:
         return None, "", "absent"
-    rows = _collinear_rows(pins)
-    if len(rows) < 2:
-        return None, "定位孔只有一排，板宽无法从本图确认", "inconsistent"
-    main = max(rows, key=lambda r: len(r[2]))
-    second = None
-    for row in rows:
-        if row is main:
-            continue
-        if abs(main[0] * row[1] - main[1] * row[0]) > 0.01:
-            continue
-        px, py = main[2][0]
-        qx, qy = row[2][0]
-        if abs((qx - px) * (-main[1]) + (qy - py) * main[0]) < 1.0:
-            continue
-        second = row
-        break
-    if second is None:
-        return None, "定位孔不成上下两排（缺少平行第二排），板宽无法从本图确认", "inconsistent"
-    if abs(main[3] - second[3]) > 0.01:
-        return None, (f"两排定位孔间距不一致（{main[3]:.2f}mm / {second[3]:.2f}mm），"
-                      f"板宽无法从本图确认"), "inconsistent"
-    width = main[3] + 2 * BOARD_PIN_EDGE
+    rects = [r for r in _find_pin_rectangles(pins) if r[0] >= 225.0]
+    if not rects:
+        return None, "未找到整板定位孔组（四角定位孔跨度不足），板宽无法从本图确认", "inconsistent"
+    spans = sorted({r[0] for r in rects})
+    if len(spans) > 1:
+        guides = sorted({r[0] for r in rects if r[1] >= 1})
+        if len(guides) == 1:
+            span = guides[0]
+        else:
+            listed = ", ".join(f"{s:.2f}" for s in spans[:4])
+            return None, (f"定位孔候选冲突（跨度 {listed}mm），板宽无法从本图确认"), "inconsistent"
+    else:
+        span = spans[0]
+    width = span + 2 * BOARD_PIN_EDGE
     return width, (f"按定位孔中心距还原板宽 {width:.2f}mm"
-                   f"（两排孔距 {main[3]:.2f}mm，孔径约 1.0mm，边距 {BOARD_PIN_EDGE:.2f}mm）"), "ok"
+                   f"（四角孔距 {span:.2f}mm，孔径约 1.0mm，边距 {BOARD_PIN_EDGE:.2f}mm）"), "ok"
 
 
 def _board_from_doc(doc, dxf_error=None,
-                  board_width: float = 250.0) -> tuple[list[Issue], str]:
+                  board_width=None) -> tuple[list[Issue], str]:
     """整板判定：只算可见图形，隐藏图层上另有超宽图形时转人工确认。
 
     三档口径（阈值 config.BOARD_MIN_WIDTH）：
@@ -1380,9 +1437,14 @@ def _board_from_doc(doc, dxf_error=None,
     width = xmax - xmin
     min_width = config.BOARD_MIN_WIDTH
     pin_width, pin_evidence, pin_state = _board_width_from_pins(doc)
-    if pin_state == "inconsistent":
+    if pin_state == "inconsistent" and board_width is not None:
         return [Issue("board", pin_evidence)], ""
     if pin_width is not None:
+        if board_width is None:
+            array_issue = _array_gap_from_doc(doc)
+            if array_issue is not None:
+                return [array_issue], ""
+            return [], pin_evidence
         deviation = pin_width - board_width
         if abs(deviation) > 0.01:
             return [Issue("board",
@@ -1396,6 +1458,9 @@ def _board_from_doc(doc, dxf_error=None,
             return [array_issue], ""
         return [], (f"{pin_evidence}；要求 {board_width:.2f}mm，实测 {pin_width:.2f}mm，"
                     f"偏差 {deviation:+.2f}mm")
+    if board_width is not None:
+        return [Issue("board",
+                      "板宽无法从本图确认（未识别到可靠的四角定位孔组）")], ""
     if width > BOARD_WIDTH_SUSPECT:
         return [Issue("board",
                       "无可靠定位孔且可见范围异常超宽，板宽无法从本图确认")], ""
@@ -1404,7 +1469,6 @@ def _board_from_doc(doc, dxf_error=None,
         if array_issue is not None:
             return [array_issue], ""
         return [], f"宽度 {width:.1f}mm，满足整板 {min_width:.0f}mm 要求"
-    # 可见宽度不足：再做一遍全实体遍历，只用来发现关闭/冻结图层上的超宽图形
     all_points = _visible_points(doc, None, include_hidden=True)
     if all_points:
         axmin, _aymin, axmax, _aymax = _bbox(all_points)

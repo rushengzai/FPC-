@@ -25,7 +25,8 @@ def _build(td, pins):
 
 def _board(path):
     service._result_cache.clear()
-    result = check_items([("M", "A0", path, "jg", [])], False, None, None)[0]
+    result = check_items([("M", "A0", path, "jg", [])], False, None, None,
+                         board_width=250.0)[0]
     return result, {c.name: c for c in result.checks}[CHECK_NAMES["board"]]
 
 
@@ -49,7 +50,7 @@ class TestPinWidth(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             _result, detail = _board(_build(td, pins))
         self.assertEqual(detail.verdict, "fail")
-        self.assertIn("两排定位孔间距不一致", detail.evidence)
+        self.assertIn("板宽无法从本图确认", detail.evidence)
 
 
 if __name__ == "__main__":

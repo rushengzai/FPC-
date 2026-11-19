@@ -210,12 +210,12 @@ class TestBoardVisibilityTiers(unittest.TestCase):
             calls.clear()
             with mock.patch.object(checks, "_iter_entities", counting):
                 self.assertEqual(checks.check_board_dxf(wide_path), [])
-            # 合格路径：可见图形一次；定位孔与阵列漏图检查各再遍历一次实体
-            self.assertEqual(calls, [False, False, False])
+            # 合格路径：可见图形一次；阵列漏图检查再遍历一次实体（定位孔走展开遍历，不经过 _iter_entities）
+            self.assertEqual(calls, [False, False])
             calls.clear()
             with mock.patch.object(checks, "_iter_entities", counting):
                 self.assertEqual([i.rule for i in checks.check_board_dxf(narrow_path)], ["error"])
-            self.assertEqual(calls, [False, False, True])
+            self.assertEqual(calls, [False, True])
 
 
 class TestVisibilityFilterRules(unittest.TestCase):
