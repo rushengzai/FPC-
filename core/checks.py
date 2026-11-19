@@ -748,13 +748,21 @@ def _is_single_line(centers):
 
 
 def _band_has_glyph_structure(pts, vertical):
-    """字带要有字符结构：垂直方向有厚度，沿字串方向有字符间空隙。"""
+    """字带要有字符结构：垂直方向有厚度，且沿字串方向存在明显大于字内间距的字符间隙。
+
+    均匀孔阵（任意节距）的相邻间距相同，没有层级差异，不能据此当作点阵字；
+    真实点阵字的字符间距应 ≥ max(绝对下限, 1.5 × 字内间距中位数)。
+    """
     vals = sorted(p[1] if vertical else p[0] for p in pts)
     cross = [p[0] if vertical else p[1] for p in pts]
     if max(cross) - min(cross) < EDGE_BAND_MIN_THICK:
         return False
-    gaps = sum(1 for a, b in zip(vals, vals[1:]) if b - a > EDGE_CHAR_GAP_MIN)
-    return gaps >= 2
+    diffs = sorted(b - a for a, b in zip(vals, vals[1:]) if b > a)
+    if len(diffs) < 2:
+        return False
+    median = diffs[len(diffs) // 2]
+    threshold = max(EDGE_CHAR_GAP_MIN, median * 1.5)
+    return sum(1 for d in diffs if d >= threshold) >= 2
 
 
 def _edge_glyph_groups(centers, board):

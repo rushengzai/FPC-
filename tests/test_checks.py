@@ -187,10 +187,11 @@ class TestCtCombined(unittest.TestCase):
         for x in text_xs:
             msp.add_circle((x, 100), 0.2)
         # 文字打散检查上线后，ct/cb 夹具需要有顶部打散小圆；放在文字同侧，
-        # 保持文字镜像口径不变。列间距 1.2mm 留出字符间隙，符合点阵字结构。
+        # 保持文字镜像口径不变。按字符笔画排布（每字符 8 圆、字符间距 4mm）。
         base = text_xs[0] if text_xs else line_pts[0][0]
         for i in range(40):
-            msp.add_circle((base + (i % 10) * 1.2, 195.0 + (i // 10) * 0.7), 0.2)
+            msp.add_circle((base + (i // 8) * 4.0 + (i % 2) * 0.5,
+                            195.0 + ((i % 8) // 2) * 0.5), 0.2)
         p = Path(td) / name
         doc.saveas(p)
         return p
@@ -237,7 +238,8 @@ class TestBottomCombined(unittest.TestCase):
         # 同 TestCtCombined：顶部补足打散小圆，避免新增文字打散检查改变本组用例结论。
         base = text_xs[0] if text_xs else line_pts[0][0]
         for i in range(40):
-            msp.add_circle((base + (i % 10) * 1.2, 195.0 + (i // 10) * 0.7), 0.2)
+            msp.add_circle((base + (i // 8) * 4.0 + (i % 2) * 0.5,
+                            195.0 + ((i % 8) // 2) * 0.5), 0.2)
         p = Path(td) / name
         doc.saveas(p)
         return p
@@ -283,7 +285,8 @@ class TestBottomCombined(unittest.TestCase):
         def build(msp):
             msp.add_lwpolyline([(-240, 0), (-10, 0), (-10, 200)])
             for i in range(40):
-                msp.add_circle((-200 + (i % 10) * 1.2, 195.0 + (i // 10) * 0.7), 0.2)
+                msp.add_circle((-200 + (i // 8) * 4.0 + (i % 2) * 0.5,
+                                195.0 + ((i % 8) // 2) * 0.5), 0.2)
 
         with tempfile.TemporaryDirectory() as td:
             p = make_dxf(td, "m-ym-2-.dxf", build)

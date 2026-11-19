@@ -288,5 +288,45 @@ class TestDenseAndSymmetricGlyphs(unittest.TestCase):
         self.assertEqual(details[CHECK_NAMES["mirror"]].verdict, "error")
 
 
+class TestUniformGridIsNotText(unittest.TestCase):
+    """均匀孔阵不能因节距变化或位置变化被当作点阵字。"""
+
+    def setUp(self):
+        service._result_cache.clear()
+
+    @staticmethod
+    def _grid(td, sx, sy, x0=20.0, y0=146.0, cols=10, rows=5):
+        def build(doc):
+            msp = doc.modelspace()
+            msp.add_lwpolyline([(0, 0), (250, 0), (250, 150), (0, 150)], close=True)
+            for i in range(cols):
+                for j in range(rows):
+                    msp.add_circle((x0 + i * sx, y0 + j * sy), 0.2)
+        return make_dxf_doc(td, "M-cb-.dxf", build)
+
+    @staticmethod
+    def _text(path):
+        result = check_items([("M", "A0", path, "jg", [])], False, None, None)[0]
+        return {c.name: c for c in result.checks}[CHECK_NAMES["text_break"]]
+
+    def test_top_uniform_grids_with_three_pitches_fail(self):
+        for sx, sy in ((0.5, 0.5), (1.2, 0.5), (1.2, 0.7)):
+            with self.subTest(sx=sx, sy=sy), tempfile.TemporaryDirectory() as td:
+                # 10 列 × 5 行共 50 个孔，全部在顶部 6mm 带内
+                path = self._grid(td, sx, sy, x0=20.0, y0=146.0)
+                self.assertEqual(self._text(path).verdict, "fail")
+
+    def test_translated_top_grid_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._grid(td, 1.2, 0.7, x0=60.0, y0=146.0)
+            self.assertEqual(self._text(path).verdict, "fail")
+
+    def test_rotated_side_grid_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 竖排孔阵：x 步 0.7、y 步 1.2，靠板左边，高 22.8mm 满足字带长度
+            path = self._grid(td, 0.7, 1.2, x0=2.0, y0=30.0, cols=5, rows=20)
+            self.assertEqual(self._text(path).verdict, "fail")
+
+
 if __name__ == "__main__":
     unittest.main()

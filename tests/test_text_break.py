@@ -23,9 +23,16 @@ def _routing(msp):
 
 
 def _circles(msp, count=40, x0=10.0, y0=96.0, radius=0.2):
-    """顶部空心小圆群：10 个一行，全部落在顶部 6mm 带内。"""
+    """顶部点阵字：每个字符 8 个小圆（2 列 × 4 行），字符间距 4mm。
+
+    保留原夹具的数量语义（默认 40 圆 = 5 个字符），但改成有笔画占位、
+    字符边界明确的点阵字，避免均匀孔阵被当作文字正例。
+    """
     for i in range(count):
-        msp.add_circle((x0 + (i % 10) * 1.2, y0 + (i // 10) * 0.7), radius)
+        char = i // 8
+        k = i % 8
+        msp.add_circle((x0 + char * 4.0 + (k % 2) * 0.5,
+                        y0 + (k // 2) * 0.5), radius)
 
 
 def _load(path):
