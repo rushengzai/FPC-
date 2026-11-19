@@ -495,6 +495,11 @@ TEXT_MARKER_R_MIN = 0.15  # mm，料号文字由 0.2mm 小圆拼接
 TEXT_MARKER_R_MAX = 0.22
 TEXT_BAND_HEIGHT = 6.0    # mm，顶部料号文字带：字高约 4mm，6mm 留余量
 TEXT_CIRCLE_MIN = 30      # 个，完整料号字约 180 圆（每字符约 16 圆），30 为宽松下限
+EDGE_BAND_MIN_LEN = 20.0  # mm，板边点阵字带沿字串方向的最小长度
+EDGE_BAND_MAX_THICK = 8.0 # mm，字带垂直于字串方向的最大厚度（字高约 4mm）
+EDGE_BAND_MARGIN = 10.0   # mm，字带离板边的最大距离
+EDGE_CHAR_MIN_CIRCLES = 5 # 个，单个字符至少的小圆数（排除零散过孔）
+EDGE_CHAR_GAP = 10.0      # mm，字符簇之间的最大间距（字距）
 
 
 def _text_marker_xs(doc):
@@ -556,6 +561,92 @@ def _bottom_text_mirror_from_doc(doc) -> tuple[list[Issue], str]:
     return [], "文字判定正常（料号文字在图形左侧）"
 
 
+def _marker_centers(doc):
+    """可见的 0.2mm 小圆圆心（板边点阵字带的原始点云）。"""
+    centers = []
+    if doc is None:
+        return centers
+    for e in _iter_entities(doc):
+        if e.dxftype() != "CIRCLE":
+            continue
+        try:
+            if TEXT_MARKER_R_MIN <= float(e.dxf.radius) <= TEXT_MARKER_R_MAX:
+                c = e.dxf.center
+                centers.append((c.x, c.y))
+        except Exception:
+            continue
+    return centers
+
+
+def _cloud_reflected(ref_pts, test_pts):
+    """判断 test 点云是否为 ref 的左右反射；无法可靠配准时返回 None。"""
+    if len(ref_pts) != len(test_pts) or len(ref_pts) < 3:
+        return None
+
+    def normalize(pts):
+        n = len(pts)
+        cx = sum(p[0] for p in pts) / n
+        cy = sum(p[1] for p in pts) / n
+        centered = [(p[0] - cx, p[1] - cy) for p in pts]
+        sxx = sum(p[0] * p[0] for p in centered)
+        syy = sum(p[1] * p[1] for p in centered)
+        sxy = sum(p[0] * p[1] for p in centered)
+        theta = 0.5 * math.atan2(2 * sxy, sxx - syy)
+        cos_t, sin_t = math.cos(-theta), math.sin(-theta)
+        return [(p[0] * cos_t - p[1] * sin_t, p[0] * sin_t + p[1] * cos_t)
+                for p in centered]
+
+    def dist(a, b):
+        return sum(min(math.hypot(q[0] - p[0], q[1] - p[1]) for q in b)
+                   for p in a) / len(a)
+
+    ref = normalize(ref_pts)
+    test = normalize(test_pts)
+    variants = [test, [(-x, -y) for x, y in test]]
+    same = min(dist(ref, v) for v in variants)
+    mirrored = min(dist(ref, [(-x, y) for x, y in v]) for v in variants)
+    if min(same, mirrored) > 1.0:
+        return None
+    return mirrored < same
+
+
+def _bottom_glyph_mirror_from_doc(doc):
+    """底层字形镜像：用横排参考字带比对竖排待检字带的手性。
+
+    返回 (issues, evidence)；没有竖排字带时返回 None，交回原有的位置判据。
+    无参考、字符数不一致或点云无法配准时给出无法确认的 error。
+    """
+    if doc is None:
+        return None
+    points = _visible_points(doc)
+    if not points:
+        return None
+    bands = _edge_glyph_groups(_marker_centers(doc), _bbox(points))
+    vertical = [b for b in bands if b["orientation"] == "vertical"]
+    if not vertical:
+        return None
+    horizontal = [b for b in bands if b["orientation"] == "horizontal"]
+    if not horizontal:
+        return [Issue("error",
+                      "识别到侧边点阵字带，但文件里没有正常朝向的参考字形，"
+                      "无法确认字形是否镜像，需人工复核")], ""
+    ref = horizontal[0]
+    test = vertical[0]
+    ref_pts = ref["points"]
+    test_pts = test["points"]
+    if len(ref_pts) != len(test_pts):
+        return [Issue("error",
+                      "参考字形与待检字带的点数不一致，无法确认字形是否镜像，需人工复核")], ""
+    flag = _cloud_reflected(ref_pts, test_pts)
+    if flag is None:
+        return [Issue("error",
+                      "字形点阵无法可靠配准，无法确认字形是否镜像，需人工复核")], ""
+    if flag:
+        return [], "字形已镜像（与横排参考字带比对一致）"
+    return [Issue("bottom_text_mirror",
+                  "底层字形未镜像（与横排参考字形同向）")], ""
+
+
 # ------------------------------------------------------------------ 2e 文字打散
 def _text_insert_point(e):
     """TEXT/MTEXT 的插入点（WCS）；取不到时返回 None。"""
@@ -565,6 +656,113 @@ def _text_insert_point(e):
         return (q[0], q[1])
     except Exception:
         return None
+
+
+def _cluster_points(points, cell):
+    """网格连通聚类：返回 [[(x, y), ...], ...]。"""
+    grid = defaultdict(list)
+    for i, (x, y) in enumerate(points):
+        grid[(math.floor(x / cell), math.floor(y / cell))].append(i)
+    seen = set()
+    clusters = []
+    for key in grid:
+        if key in seen:
+            continue
+        stack = [key]
+        seen.add(key)
+        idxs = []
+        while stack:
+            k = stack.pop()
+            idxs.extend(grid[k])
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    nk = (k[0] + dx, k[1] + dy)
+                    if nk in grid and nk not in seen:
+                        seen.add(nk)
+                        stack.append(nk)
+        clusters.append([points[i] for i in idxs])
+    return clusters
+
+
+def _band_coverage(pts, vertical):
+    """沿字串方向的投影覆盖率：稀疏工艺孔远低于密集点阵字。"""
+    vals = sorted(p[1] if vertical else p[0] for p in pts)
+    r = TEXT_MARKER_R_MAX
+    lo, hi = vals[0] - r, vals[-1] + r
+    total = hi - lo
+    if total <= 0:
+        return 0.0
+    covered = 0.0
+    cur_lo = cur_hi = None
+    for v in vals:
+        a, b = v - r, v + r
+        if cur_lo is None:
+            cur_lo, cur_hi = a, b
+        elif a <= cur_hi:
+            cur_hi = max(cur_hi, b)
+        else:
+            covered += cur_hi - cur_lo
+            cur_lo, cur_hi = a, b
+    covered += cur_hi - cur_lo
+    return covered / total
+
+
+def _edge_glyph_groups(centers, board):
+    """把板边点阵小圆按字距聚成字带（不再依赖逐字符分割）。
+
+    board 为全部可见图形的包围盒 (x0, y0, x1, y1)，用于判断字带是否贴板边。
+    返回 [{orientation, side, points, bbox}]：只保留沿字串方向足够长、
+    垂直于字串方向足够窄、靠近板边且沿长轴覆盖足够密的组，
+    以排除规则排列的工艺孔和散点。
+    """
+    if len(centers) < TEXT_CIRCLE_MIN:
+        return []
+    result = []
+    for pts in _cluster_points(centers, EDGE_CHAR_GAP):
+        if len(pts) < TEXT_CIRCLE_MIN:
+            continue
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        gx0, gy0, gx1, gy1 = min(xs), min(ys), max(xs), max(ys)
+        w = gx1 - gx0
+        h = gy1 - gy0
+        vertical = h >= EDGE_BAND_MIN_LEN and w <= EDGE_BAND_MAX_THICK
+        horizontal = w >= EDGE_BAND_MIN_LEN and h <= EDGE_BAND_MAX_THICK
+        if not (vertical or horizontal):
+            continue
+        margin = min(gx0 - board[0], board[2] - gx1, gy0 - board[1], board[3] - gy1)
+        if margin > EDGE_BAND_MARGIN:
+            continue
+        if _band_coverage(pts, vertical) < 0.5:
+            continue
+        result.append({
+            "orientation": "vertical" if vertical else "horizontal",
+            "side": _band_side(gx0, gy0, gx1, gy1, board),
+            "points": pts,
+            "bbox": (gx0, gy0, gx1, gy1),
+        })
+    return result
+
+
+def _band_side(x0, y0, x1, y1, board):
+    """按字带 bbox 到板各边的距离判断所在边。"""
+    options = (((x0 - board[0]), "left"), ((board[2] - x1), "right"),
+               ((y0 - board[1]), "bottom"), ((board[3] - y1), "top"))
+    return min(options)[1]
+
+
+def _edge_text_band(centers, board):
+    """识别板边横排/竖排点阵字带；返回证据字符串或 None。"""
+    groups = _edge_glyph_groups(centers, board)
+    if not groups:
+        return None
+    best = max(groups, key=lambda g: len(g["points"]))
+    circles = len(best["points"])
+    side_cn = {"left": "左侧", "right": "右侧", "top": "顶部", "bottom": "底部"}[best["side"]]
+    orient_cn = "竖排" if best["orientation"] == "vertical" else "横排"
+    x0, y0, x1, y1 = best["bbox"]
+    return (f"{side_cn}{orient_cn}料号字由 {circles} 个 0.2mm 空心小圆组成"
+            f"（区域 X {x0:.1f}~{x1:.1f}、Y {y0:.1f}~{y1:.1f}）")
 
 
 def _text_break_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
@@ -583,6 +781,7 @@ def _text_break_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
     unsupported = Counter()
     entities = []  # (包围盒最高点 y, 是否 0.2mm 小圆, 边界点)
     all_points = []
+    marker_centers = []  # 0.2mm 小圆的圆心，供板边字带识别
     try:
         for e in _iter_entities(doc, unsupported):
             kind = e.dxftype()
@@ -602,6 +801,9 @@ def _text_break_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
             if kind == "CIRCLE":
                 try:
                     is_marker = TEXT_MARKER_R_MIN <= float(e.dxf.radius) <= TEXT_MARKER_R_MAX
+                    if is_marker:
+                        center = e.dxf.center
+                        marker_centers.append((center.x, center.y))
                 except Exception:
                     is_marker = False
             entities.append((max(p[1] for p in points), is_marker, points))
@@ -630,6 +832,10 @@ def _text_break_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
             small_count += 1
     if small_count >= TEXT_CIRCLE_MIN:
         return [], f"顶部料号字由 {small_count} 个 0.2mm 空心小圆组成"
+    # 侧边/底部竖排或横排点阵字带（CAM350 常见：字带在板边，不在顶部 6mm 带内）
+    edge_evidence = _edge_text_band(marker_centers, _bbox(all_points))
+    if edge_evidence:
+        return [], edge_evidence
     xmin, ymin, xmax, ymax = _bbox(band_points)
     center = ((xmin + xmax) / 2, (ymin + ymax) / 2)
     return [Issue("text_break",

@@ -68,12 +68,20 @@ def _combine_ct_issues(pos_issues: list[Issue], text_issues: list[Issue]) -> lis
     return [Issue("ct_mirror", message, points[:2])]
 
 
-def _combine_bottom_issues(pos_issues: list[Issue], text_issues: list[Issue]) -> list[Issue]:
+def _combine_bottom_issues(pos_issues: list[Issue], text_issues: list[Issue],
+                           glyph=None) -> list[Issue]:
     """底层镜像两条口径并行：位置和文字都正常才算合格，任一条判未镜像即不合格。
 
+    glyph 为字形证据 (issues, evidence)：不为 None 时按方案 A 以字形为准——
+    字形正确则通过（位置只作提示），字形错误则不通过，证据不足的 error 直接透传。
     两条结论不一致时，说明里要写清楚哪条判了正常、哪条判了未镜像。
     无法解析、没有可识别图形这类“判定不了”的原始错误直接透传，不包装成镜像结论。
     """
+    if glyph is not None:
+        glyph_issues, _glyph_evidence = glyph
+        if glyph_issues:
+            return glyph_issues
+        return []
     errors = [i for i in pos_issues + text_issues if i.rule == "error"]
     if errors:
         return errors
@@ -142,9 +150,19 @@ def _jg_checks(doc, path, connector_mode: bool,
     if _is_bottom(path.name):
         pos, pos_ev = checks._mirror_from_doc(doc)
         text, text_ev = checks._bottom_text_mirror_from_doc(doc)
-        combined = _combine_bottom_issues(pos, text)
+        glyph = checks._bottom_glyph_mirror_from_doc(doc)
+        combined = _combine_bottom_issues(pos, text, glyph)
         issues += combined
-        evidence = f"{pos_ev}；{text_ev}" if not combined else ""
+        if glyph is not None:
+            glyph_issues, glyph_ev = glyph
+            if glyph_issues:
+                evidence = ""
+            else:
+                position = ("整板位于 X 正区（方案 A：位置仅作提示）" if pos
+                            else "整板位于 X 负区")
+                evidence = f"{glyph_ev}；{position}"
+        else:
+            evidence = f"{pos_ev}；{text_ev}" if not combined else ""
         details.append(_detail(CHECK_NAMES["mirror"], combined, evidence))
     else:
         details.append(_detail(CHECK_NAMES["mirror"], [], skip_reason="非底层文件，不检查底层镜像"))
