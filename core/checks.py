@@ -500,6 +500,8 @@ EDGE_BAND_MAX_THICK = 8.0 # mm，字带垂直于字串方向的最大厚度（�
 EDGE_BAND_MARGIN = 10.0   # mm，字带离板边的最大距离
 EDGE_CHAR_MIN_CIRCLES = 5 # 个，单个字符至少的小圆数（排除零散过孔）
 EDGE_CHAR_GAP = 10.0      # mm，字符簇之间的最大间距（字距）
+EDGE_BAND_MIN_THICK = 1.5 # mm，字带垂直方向的厚度下限（拒绝单直线孔列）
+EDGE_CHAR_GAP_MIN = 1.0   # mm，字符之间的无点间隙下限（识别字符结构）
 
 
 def _text_marker_xs(doc):
@@ -610,11 +612,29 @@ def _cloud_reflected(ref_pts, test_pts):
     return mirrored < same
 
 
-def _bottom_glyph_mirror_from_doc(doc):
-    """底层字形镜像：用横排参考字带比对竖排待检字带的手性。
+def _x_region_label(doc):
+    """可见图形的 X 坐标区：正区 / 负区 / 跨零，附实测范围。"""
+    points = _visible_points(doc)
+    if not points:
+        return "整板 X 范围无法确定"
+    xs = [p[0] for p in points]
+    lo, hi = min(xs), max(xs)
+    tol = config.MIRROR_TOL
+    if lo >= -tol:
+        region = "X 正区"
+    elif hi <= tol:
+        region = "X 负区"
+    else:
+        region = "跨 X=0"
+    return f"整板位于 {region}（实测 X {lo:.1f}~{hi:.1f}）"
 
-    返回 (issues, evidence)；没有竖排字带时返回 None，交回原有的位置判据。
-    无参考、字符数不一致或点云无法配准时给出无法确认的 error。
+
+def _bottom_glyph_mirror_from_doc(doc, reference=None):
+    """底层字形镜像：只用独立于本图的已知朝向参考判定。
+
+    返回 (issues, evidence)；文件里没有点阵字带时返回 None，交回原有的位置判据。
+    有字带但没有独立参考、点数不一致或点云无法配准时给出无法确认的 error。
+    文件内的横排/竖排字带只作排版说明，不能证明绝对朝向。
     """
     if doc is None:
         return None
@@ -622,29 +642,24 @@ def _bottom_glyph_mirror_from_doc(doc):
     if not points:
         return None
     bands = _edge_glyph_groups(_marker_centers(doc), _bbox(points))
-    vertical = [b for b in bands if b["orientation"] == "vertical"]
-    if not vertical:
+    if not bands:
         return None
-    horizontal = [b for b in bands if b["orientation"] == "horizontal"]
-    if not horizontal:
+    band_pts = max(bands, key=lambda b: len(b["points"]))["points"]
+    if reference is None:
         return [Issue("error",
-                      "识别到侧边点阵字带，但文件里没有正常朝向的参考字形，"
+                      "识别到点阵字带，但缺少独立于本图的已知朝向参考，"
                       "无法确认字形是否镜像，需人工复核")], ""
-    ref = horizontal[0]
-    test = vertical[0]
-    ref_pts = ref["points"]
-    test_pts = test["points"]
-    if len(ref_pts) != len(test_pts):
+    if len(reference) != len(band_pts):
         return [Issue("error",
-                      "参考字形与待检字带的点数不一致，无法确认字形是否镜像，需人工复核")], ""
-    flag = _cloud_reflected(ref_pts, test_pts)
+                      "参考字形与文件字带的点数不一致，无法确认字形是否镜像，需人工复核")], ""
+    flag = _cloud_reflected(reference, band_pts)
     if flag is None:
         return [Issue("error",
                       "字形点阵无法可靠配准，无法确认字形是否镜像，需人工复核")], ""
     if flag:
-        return [], "字形已镜像（与横排参考字带比对一致）"
+        return [], "字形已镜像（与独立参考字形比对一致）"
     return [Issue("bottom_text_mirror",
-                  "底层字形未镜像（与横排参考字形同向）")], ""
+                  "底层字形未镜像（与独立参考字形同向）")], ""
 
 
 # ------------------------------------------------------------------ 2e 文字打散
@@ -707,6 +722,28 @@ def _band_coverage(pts, vertical):
     return covered / total
 
 
+def _is_single_line(centers):
+    """整组小圆是否退化成一条直线（长 ≥ 20mm、另一个方向几乎为零）。"""
+    if not centers:
+        return False
+    xs = [p[0] for p in centers]
+    ys = [p[1] for p in centers]
+    w = max(xs) - min(xs)
+    h = max(ys) - min(ys)
+    return ((w < EDGE_BAND_MIN_THICK and h >= EDGE_BAND_MIN_LEN)
+            or (h < EDGE_BAND_MIN_THICK and w >= EDGE_BAND_MIN_LEN))
+
+
+def _band_has_glyph_structure(pts, vertical):
+    """字带要有字符结构：垂直方向有厚度，沿字串方向有字符间空隙。"""
+    vals = sorted(p[1] if vertical else p[0] for p in pts)
+    cross = [p[0] if vertical else p[1] for p in pts]
+    if max(cross) - min(cross) < EDGE_BAND_MIN_THICK:
+        return False
+    gaps = sum(1 for a, b in zip(vals, vals[1:]) if b - a > EDGE_CHAR_GAP_MIN)
+    return gaps >= 2
+
+
 def _edge_glyph_groups(centers, board):
     """把板边点阵小圆按字距聚成字带（不再依赖逐字符分割）。
 
@@ -734,6 +771,8 @@ def _edge_glyph_groups(centers, board):
         if margin > EDGE_BAND_MARGIN:
             continue
         if _band_coverage(pts, vertical) < 0.5:
+            continue
+        if not _band_has_glyph_structure(pts, vertical):
             continue
         result.append({
             "orientation": "vertical" if vertical else "horizontal",
@@ -782,6 +821,7 @@ def _text_break_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
     entities = []  # (包围盒最高点 y, 是否 0.2mm 小圆, 边界点)
     all_points = []
     marker_centers = []  # 0.2mm 小圆的圆心，供板边字带识别
+    top_markers = []     # 顶部带内的小圆圆心，用于拒绝单直线孔列
     try:
         for e in _iter_entities(doc, unsupported):
             kind = e.dxftype()
@@ -830,8 +870,13 @@ def _text_break_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
         band_points.extend(points)
         if is_marker:
             small_count += 1
-    if small_count >= TEXT_CIRCLE_MIN:
-        return [], f"顶部料号字由 {small_count} 个 0.2mm 空心小圆组成"
+            top_markers.append((points[0][0] if points else 0.0, top))
+    if small_count >= TEXT_CIRCLE_MIN and not _is_single_line(top_markers):
+        xs = [p[0] for p in top_markers]
+        ys = [p[1] for p in top_markers]
+        # 顶部小圆群必须在两个方向都有厚度：单列/单行密集孔不能当作点阵字。
+        if min(max(xs) - min(xs), max(ys) - min(ys)) >= EDGE_BAND_MIN_THICK:
+            return [], f"顶部料号字由 {small_count} 个 0.2mm 空心小圆组成"
     # 侧边/底部竖排或横排点阵字带（CAM350 常见：字带在板边，不在顶部 6mm 带内）
     edge_evidence = _edge_text_band(marker_centers, _bbox(all_points))
     if edge_evidence:

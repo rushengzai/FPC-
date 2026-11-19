@@ -127,7 +127,8 @@ def _parse_failure_checks(dxf_error, kind: str) -> list[CheckDetail]:
 
 
 def _jg_checks(doc, path, connector_mode: bool,
-              connector_target: bool | None = None) -> tuple[list[Issue], list[CheckDetail]]:
+              connector_target: bool | None = None,
+              glyph_reference=None) -> tuple[list[Issue], list[CheckDetail]]:
     """DXF 的检查项明细：按触发条件执行，不执行的项写明原因。"""
     issues: list[Issue] = []
     details: list[CheckDetail] = []
@@ -150,7 +151,7 @@ def _jg_checks(doc, path, connector_mode: bool,
     if _is_bottom(path.name):
         pos, pos_ev = checks._mirror_from_doc(doc)
         text, text_ev = checks._bottom_text_mirror_from_doc(doc)
-        glyph = checks._bottom_glyph_mirror_from_doc(doc)
+        glyph = checks._bottom_glyph_mirror_from_doc(doc, glyph_reference)
         combined = _combine_bottom_issues(pos, text, glyph)
         issues += combined
         if glyph is not None:
@@ -158,9 +159,7 @@ def _jg_checks(doc, path, connector_mode: bool,
             if glyph_issues:
                 evidence = ""
             else:
-                position = ("整板位于 X 正区（方案 A：位置仅作提示）" if pos
-                            else "整板位于 X 负区")
-                evidence = f"{glyph_ev}；{position}"
+                evidence = f"{glyph_ev}；{checks._x_region_label(doc)}"
         else:
             evidence = f"{pos_ev}；{text_ev}" if not combined else ""
         details.append(_detail(CHECK_NAMES["mirror"], combined, evidence))
@@ -328,7 +327,8 @@ def _store_result(key, result):
         _result_cache.popitem(last=False)
 
 
-def check_items(items, connector_mode: bool = False, preview_dir: Path | None = None) -> list[FileResult]:
+def check_items(items, connector_mode: bool = False, preview_dir: Path | None = None,
+                glyph_reference=None) -> list[FileResult]:
     """items: [(model, version, path, kind, all_drl)]
 
     jg / gerber 的结果走进程级 LRU 缓存：数据未变时直接返回上次的 FileResult，不重新
@@ -370,7 +370,8 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                     res.status = "error"
                     res.checks = _parse_failure_checks(dxf_error, "jg")
                 else:
-                    issues, details = _jg_checks(doc, path, connector_mode, connector_target)
+                    issues, details = _jg_checks(doc, path, connector_mode, connector_target,
+                                                 glyph_reference)
                     res.issues = issues
                     res.status = _status(issues)
                     res.checks = details

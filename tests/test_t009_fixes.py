@@ -1,10 +1,12 @@
-"""T009 回归：侧边点阵字带与字形镜像证据。"""
+"""T009/T010 回归：侧边点阵字带、独立参考字形与镜像证据。"""
 
 from __future__ import annotations
 
 import tempfile
 import unittest
 from pathlib import Path
+
+import ezdxf
 
 from core import checks, service
 from core.models import CHECK_NAMES
@@ -13,7 +15,7 @@ from helpers import make_dxf_doc
 
 SAMPLE = Path(r"C:/Users/Administrator/Desktop/cb.dxf")
 
-# 非对称 L 形字符点阵（8 个 0.2mm 小圆），用于字形朝向判定。
+# 非对称 L 形字符点阵（17 个 0.2mm 小圆），用于字形朝向判定。
 REF_GLYPH = ([(i * 0.5, 0.0) for i in range(11)]
              + [(0.0, i * 0.5) for i in range(1, 7)])
 
@@ -29,56 +31,97 @@ def _transform(pts, tx, ty, mirror=False, rotate=False):
     return out
 
 
-def _build(td, correct=True, shift_x=0.0, with_reference=True, holes_only=False):
+def _reference_pts():
+    """独立于被测图的已知正常朝向参考（横排布局）。"""
+    out = []
+    for i in range(4):
+        out.extend(_transform(REF_GLYPH, 10 + i * 6.5, 115))
+    return out
+
+
+def _build(td, correct=True, shift_x=0.0, flip_x=None):
     def build(doc):
         msp = doc.modelspace()
         msp.add_lwpolyline([(shift_x, 0), (shift_x + 60, 0),
                             (shift_x + 60, 120), (shift_x, 120)], close=True)
-        if holes_only:
-            # 规则排列的板边工艺孔：没有字符结构，不能当打散文字
-            for i in range(30):
-                msp.add_circle((shift_x + 10, 20 + i * 4), 0.2)
-            return
-        if with_reference:
-            for i in range(4):
-                for x, y in _transform(REF_GLYPH, shift_x + 10 + i * 6, 115):
-                    msp.add_circle((x, y), 0.2)
+        pts = []
         for i in range(4):
-            for x, y in _transform(REF_GLYPH, shift_x + 3, 50 - i * 6,
-                                   mirror=correct, rotate=True):
-                msp.add_circle((x, y), 0.2)
+            pts.extend(_transform(REF_GLYPH, shift_x + 3, 50 - i * 6.5,
+                                  mirror=correct, rotate=True))
+        for x, y in pts:
+            if flip_x is not None:
+                x = flip_x - x
+            msp.add_circle((x, y), 0.2)
     return make_dxf_doc(td, "M-cb-.dxf", build)
 
 
-class TestGlyphMirror(unittest.TestCase):
+def _hole_build(td, top=False):
+    def build(doc):
+        msp = doc.modelspace()
+        msp.add_lwpolyline([(0, 0), (250, 0), (250, 150), (0, 150)], close=True)
+        if top:
+            for i in range(61):
+                msp.add_circle((2, 143 + i * 0.1), 0.2)
+        else:
+            for i in range(61):
+                msp.add_circle((2, 30 + i * 0.5), 0.2)
+    return make_dxf_doc(td, "M-cb-.dxf", build)
+
+
+def _rotate_sample_90(src: Path, dst: Path) -> Path:
+    doc = ezdxf.readfile(str(src))
+    for e in doc.modelspace():
+        t = e.dxftype()
+        if t == "CIRCLE":
+            c = e.dxf.center
+            e.dxf.center = (-c.y, c.x, c.z)
+        elif t == "LINE":
+            s, en = e.dxf.start, e.dxf.end
+            e.dxf.start = (-s.y, s.x, s.z)
+            e.dxf.end = (-en.y, en.x, en.z)
+        elif t == "LWPOLYLINE":
+            pts = [(p[0], p[1]) for p in e.get_points()]
+            e.set_points([(-y, x) for x, y in pts])
+    doc.saveas(str(dst))
+    return dst
+
+
+class TestIndependentGlyphReference(unittest.TestCase):
     def setUp(self):
         service._result_cache.clear()
 
     @staticmethod
-    def _details(path):
-        result = check_items([("M", "A0", path, "jg", [])], connector_mode=False)[0]
+    def _details(path, reference=None):
+        result = check_items([("M", "A0", path, "jg", [])], False, None, reference)[0]
         return {c.name: c for c in result.checks}
 
-    def test_correct_mirrored_glyph_passes_in_x_positive(self):
+    def test_correct_mirror_with_independent_reference_passes(self):
         with tempfile.TemporaryDirectory() as td:
             path = _build(td, correct=True, shift_x=100.0)
-            detail = self._details(path)[CHECK_NAMES["mirror"]]
+            detail = self._details(path, _reference_pts())[CHECK_NAMES["mirror"]]
         self.assertEqual(detail.verdict, "pass")
         self.assertIn("字形已镜像", detail.evidence)
         self.assertIn("X 正区", detail.evidence)
 
-    def test_wrong_orientation_fails(self):
+    def test_reflected_whole_file_fails(self):
         with tempfile.TemporaryDirectory() as td:
-            path = _build(td, correct=False, shift_x=100.0)
-            detail = self._details(path)[CHECK_NAMES["mirror"]]
+            path = _build(td, correct=True, shift_x=100.0, flip_x=300.0)
+            detail = self._details(path, _reference_pts())[CHECK_NAMES["mirror"]]
         self.assertEqual(detail.verdict, "fail")
 
     def test_missing_reference_is_unconfirmed(self):
         with tempfile.TemporaryDirectory() as td:
-            path = _build(td, with_reference=False)
+            path = _build(td, correct=True, shift_x=100.0)
             detail = self._details(path)[CHECK_NAMES["mirror"]]
         self.assertEqual(detail.verdict, "error")
-        self.assertIn("参考字形", detail.evidence)
+        self.assertIn("独立", detail.evidence)
+
+    def test_x_region_labels(self):
+        for shift, label in ((100.0, "X 正区"), (-300.0, "X 负区"), (-30.0, "跨 X=0")):
+            with self.subTest(shift=shift), tempfile.TemporaryDirectory() as td:
+                path = _build(td, shift_x=shift)
+                doc, _error = checks.load_dxf(path)
+                self.assertIn(label, checks._x_region_label(doc))
 
     def test_cloud_reflected_is_translation_and_rotation_invariant(self):
         ref = REF_GLYPH
@@ -90,18 +133,48 @@ class TestGlyphMirror(unittest.TestCase):
         self.assertTrue(checks._cloud_reflected(ref, shifted))
         self.assertFalse(checks._cloud_reflected(ref, rotated_only))
 
+
+class TestEdgeBands(unittest.TestCase):
+    def setUp(self):
+        service._result_cache.clear()
+
+    @staticmethod
+    def _text_detail(path):
+        result = check_items([("M", "A0", path, "jg", [])], False, None, None)[0]
+        return {c.name: c for c in result.checks}[CHECK_NAMES["text_break"]]
+
     def test_side_band_text_break_passes(self):
         with tempfile.TemporaryDirectory() as td:
             path = _build(td, correct=True)
-            detail = self._details(path)[CHECK_NAMES["text_break"]]
+            detail = self._text_detail(path)
         self.assertEqual(detail.verdict, "pass")
         self.assertIn("空心小圆", detail.evidence)
 
-    def test_regular_holes_do_not_pass_text_break(self):
+    def test_collinear_holes_side_and_top_fail(self):
+        for top in (False, True):
+            with self.subTest(top=top), tempfile.TemporaryDirectory() as td:
+                path = _hole_build(td, top=top)
+                self.assertEqual(self._text_detail(path).verdict, "fail")
+
+
+class TestRotatedSample(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not SAMPLE.exists():
+            raise unittest.SkipTest("样本 cb.dxf 不存在")
+
+    def setUp(self):
+        service._result_cache.clear()
+
+    @unittest.skipUnless(SAMPLE.exists(), "样本 cb.dxf 不存在")
+    def test_rotated_sample_keeps_text_break_and_unconfirmed_mirror(self):
         with tempfile.TemporaryDirectory() as td:
-            path = _build(td, holes_only=True)
-            detail = self._details(path)[CHECK_NAMES["text_break"]]
-        self.assertEqual(detail.verdict, "fail")
+            rotated = _rotate_sample_90(SAMPLE, Path(td) / "rotated-cb.dxf")
+            result = check_items([("2S43195A0", "A0", rotated, "jg", [])], False, None, None)[0]
+        details = {c.name: c for c in result.checks}
+        self.assertEqual(details[CHECK_NAMES["text_break"]].verdict, "pass")
+        self.assertEqual(details[CHECK_NAMES["mirror"]].verdict, "error")
+        self.assertIn("独立", details[CHECK_NAMES["mirror"]].evidence)
 
 
 class TestRealSample(unittest.TestCase):
@@ -110,8 +183,7 @@ class TestRealSample(unittest.TestCase):
 
     @unittest.skipUnless(SAMPLE.exists(), "样本 cb.dxf 不存在")
     def test_sample_text_break_and_mirror_evidence(self):
-        result = check_items([("2S43195A0", "A0", SAMPLE, "jg", [])],
-                             connector_mode=False)[0]
+        result = check_items([("2S43195A0", "A0", SAMPLE, "jg", [])], False, None, None)[0]
         details = {c.name: c for c in result.checks}
 
         text_break = details[CHECK_NAMES["text_break"]]
@@ -121,7 +193,7 @@ class TestRealSample(unittest.TestCase):
 
         mirror = details[CHECK_NAMES["mirror"]]
         self.assertEqual(mirror.verdict, "error")
-        self.assertIn("参考字形", mirror.evidence)
+        self.assertIn("独立", mirror.evidence)
 
 
 if __name__ == "__main__":
