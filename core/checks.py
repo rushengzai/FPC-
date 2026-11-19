@@ -1961,18 +1961,43 @@ def _find_gaps(ents, lo=None, hi=None):
 
 
 def _pick_connector_layer(doc, gko_path: Path) -> tuple[str | None, str]:
-    """按文件名契约明确目标图层，不做"断口最多"的兜底。"""
+    """按文件名契约选层，并用层内断口验证；目标层为空时才按可验证证据改用备选层。
+
+    gko2 文件仍优先 gko2 层；但该层没有 0.30~0.40mm 断口时，不能用空层直接
+    报"没有找到连接位"：若同文件存在轮廓完整、断口数达到连接位结构下限的
+    备选层（gko3），按可验证证据改用备选层，并把选层依据返回给明细。
+    目标层有断口（哪怕偏少）时仍保留文件名语义，交给最少连接位规则判不足。
+    """
     layers = [ly.dxf.name for ly in doc.layers]
     stem = gko_path.stem.lower()
     wanted = ["gko2", "gko3"] if "gko2" in stem else ["gko3", "gko2"]
+    candidates = []
     for key in wanted:
         for ly in layers:
-            if key in ly.lower():
-                return ly, ""
-    for ly in layers:
-        if "gko" in ly.lower():
-            return ly, ""
-    return None, "无法确定连接位图层（文件里没有 gko 图层），需人工确认"
+            if key in ly.lower() and ly not in candidates:
+                candidates.append(ly)
+    if not candidates:
+        for ly in layers:
+            if "gko" in ly.lower() and ly not in candidates:
+                candidates.append(ly)
+    if not candidates:
+        return None, "无法确定连接位图层（文件里没有 gko 图层），需人工确认"
+    by_layer = _endpoints_by_layer(doc)
+    stats = []
+    for idx, ly in enumerate(candidates):
+        ents = by_layer.get(ly, [])
+        gaps = _find_gaps(ents) if ents else []
+        stats.append((idx, ly, len(ents), len(gaps)))
+    _idx, target, _n, n_gaps = stats[0]
+    if n_gaps > 0:
+        return target, f"按文件名优先使用 {target} 层（{n_gaps} 个断口）"
+    min_gaps = max(2, int(config.CONNECTOR_MIN_PER_UNIT))
+    for _idx, ly, n_ents, n_gaps in stats[1:]:
+        if n_ents and n_gaps >= min_gaps:
+            return ly, (f"{target} 层没有 0.30~0.40mm 断口，改用 {ly} 层"
+                        f"（{n_ents} 个轮廓实体、{n_gaps} 个断口）")
+    detail = "；".join(f"{ly}: {n} 实体/{g} 断口" for _i, ly, n, g in stats)
+    return None, f"连接位图层无法判定（{detail}），需人工确认"
 
 
 ISOLATED_COMPONENT_DIST = 15.0  # mm，断口分量间距超过它视为独立单元
@@ -2231,7 +2256,8 @@ def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> tuple[list[Issue]
         return [Issue("connector",
                       f"有连片单元连接位不足 {min_per_unit} 个"
                       f"（共 {units} 个单元、{len(gaps)} 个断口，平均 {avg:.1f} 个/单元）")], ""
-    return [], (f"{units} 个连片单元、{len(gaps)} 个断口"
+    layer_note = f"选层：{detail}；" if detail else ""
+    return [], (f"{layer_note}{units} 个连片单元、{len(gaps)} 个断口"
                 f"（{min(dists):.3f}~{max(dists):.3f}mm，平均 {avg:.1f} 个/单元）")
 
 def check_connector(gko_path: Path) -> list[Issue]:

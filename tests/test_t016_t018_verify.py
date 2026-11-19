@@ -15,6 +15,8 @@ from core.service import check_items
 from helpers import make_dxf_doc
 
 BASE = Path(r"C:/Users/Administrator/Desktop/测试")
+HAS_42988 = (BASE / "4S42988A0 CT.dxf").exists() and (BASE / "4S42988A0 CB.dxf").exists()
+HAS_SAMPLES = (BASE / "1S43186A0-ct.dxf").exists() and HAS_42988
 CORNERS = [(2.5, 2.5), (247.5, 2.5), (2.5, 253.5), (247.5, 253.5), (15.5, 2.5)]
 
 
@@ -51,7 +53,7 @@ def _board(path, board_width=250.0):
 
 
 class TestRealBoardOrientation(unittest.TestCase):
-    @unittest.skipUnless(BASE.exists(), "样本目录不存在")
+    @unittest.skipUnless(HAS_SAMPLES, "样本文件不存在")
     def test_six_models_orientation(self):
         cases = {
             "1S43186A0-ct.dxf": ("1S43186A0-gko.dxf", "同向"),
@@ -68,7 +70,7 @@ class TestRealBoardOrientation(unittest.TestCase):
                     doc, checks._circle_features(gko_doc))
                 self.assertEqual(kind, expected, f"{layer}: {evidence}")
 
-    @unittest.skipUnless(BASE.exists(), "样本目录不存在")
+    @unittest.skipUnless(HAS_SAMPLES, "样本文件不存在")
     def test_unpaired_models_report_unconfirmed(self):
         for layer, gko in (("2s42909a0 ct.dxf", "2s42909a0 gko.dxf"),
                            ("2s43075a0 ct.dxf", "2s43075a0 gko.dxf")):
@@ -82,7 +84,7 @@ class TestRealBoardOrientation(unittest.TestCase):
 
 
 class TestBoardCache(unittest.TestCase):
-    @unittest.skipUnless(BASE.exists(), "样本目录不存在")
+    @unittest.skipUnless(HAS_42988, "42988 样本不存在")
     def test_gko_change_invalidates_cached_orientation(self):
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
@@ -95,6 +97,7 @@ class TestBoardCache(unittest.TestCase):
             _r2, d2 = _board(td / "M-ct.dxf")
             self.assertIn("板向相对基准镜像", d2[CHECK_NAMES["ct_mirror"]].evidence)
 
+    @unittest.skipUnless(HAS_42988, "42988 样本不存在")
     def test_gko_removed_reports_unconfirmed(self):
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
@@ -108,7 +111,7 @@ class TestBoardCache(unittest.TestCase):
 
 
 class TestT018Isolation(unittest.TestCase):
-    @unittest.skipUnless(BASE.exists(), "样本目录不存在")
+    @unittest.skipUnless(HAS_42988, "42988 样本不存在")
     def test_batch_and_single_scan_agree(self):
         files = [BASE / "4S42988A0 CT.dxf", BASE / "4S42988A0 CB.dxf",
                  BASE / "4S42988A0 GKO.dxf"]

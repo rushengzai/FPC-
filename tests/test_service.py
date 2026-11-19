@@ -166,7 +166,7 @@ class TestCheckFailurePaths(unittest.TestCase):
             self.assertEqual(len(issues), 1)
             self.assertEqual(issues[0].rule, "connector")
             self.assertIn("GKO2", issues[0].message)
-            self.assertIn("没有轮廓实体", issues[0].message)
+            self.assertIn("连接位图层无法判定", issues[0].message)
 
     def test_missing_gko_reports_parse_error(self):
         with tempfile.TemporaryDirectory() as td:
