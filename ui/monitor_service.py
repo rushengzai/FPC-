@@ -47,7 +47,8 @@ class MonitorService:
     def status_text(self) -> str:
         root = self._host.path_edit.text().strip()
         interval = max(1, self._timer.interval() // 1000)
-        return f"监控中：{root}（每 {interval} 秒检查一次）"
+        ship = "连片出货" if self._connector_mode() else "单 PCS 出货"
+        return f"监控中：{root} · {ship} · {self._board_width:.0f} mm · 每 {interval} 秒"
 
     def _show_diagnostics(self, diagnostics) -> None:
         """本轮有 stat 失败的文件时，用一条状态栏提示聚合，不逐文件刷屏。"""
@@ -100,6 +101,7 @@ class MonitorService:
         self.first_tick_done = False
         self.queued_stamps = {}
         host._set_mode(True)
+        host.width_combo.setEnabled(False)
         host.start_btn.setText("停止监控")
         host.start_btn.setEnabled(True)
         host.monitor_action.setText("停止监控")
@@ -128,6 +130,7 @@ class MonitorService:
         self._deferred = None
         self.first_tick_done = False
         host._set_mode(False)
+        host.width_combo.setEnabled(True)
         host.start_btn.setText("开始扫描")
         host.start_btn.setEnabled(True)
         host.monitor_action.setText("开始监控")
