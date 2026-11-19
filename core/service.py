@@ -217,6 +217,13 @@ def _board_reference(path: Path):
         doc, error = checks.load_dxf(gko)
         if error is not None or doc is None:
             return None, None, "GKO 无法解析，板向无法定向"
+        visible = checks._visible_points(doc)
+        width = 0.0
+        if visible:
+            xs = [p[0] for p in visible]
+            width = max(xs) - min(xs)
+        if width < checks.config.BOARD_MIN_WIDTH:
+            return None, None, "GKO 为单 PCS（宽度不足整板），板向不参与判定"
         cached = checks._circle_features(doc)
         _board_ref_cache[cache_key] = cached
     return cached, ("board",) + cache_key, ""
@@ -273,6 +280,10 @@ def _jg_checks(doc, path, connector_mode: bool,
                 combined[0].message = combined[0].message + f"；{board_ev}"
             else:
                 evidence = (evidence + "；" if evidence else "") + board_ev
+        if board_kind is not None and board_kind != "镜像":
+            extra = Issue("mirror", f"板向与工艺要求相反（{board_ev}）")
+            combined.append(extra)
+            issues.append(extra)
         details.append(_detail(CHECK_NAMES["mirror"], combined, evidence))
     else:
         details.append(_detail(CHECK_NAMES["mirror"], [], skip_reason="非底层文件，不检查底层镜像"))
@@ -296,6 +307,10 @@ def _jg_checks(doc, path, connector_mode: bool,
                 combined[0].message = combined[0].message + f"；{board_ev}"
             else:
                 evidence = (evidence + "；" if evidence else "") + board_ev
+        if board_kind is not None and board_kind != "同向":
+            extra = Issue("ct_mirror", f"板向与工艺要求相反（{board_ev}）")
+            combined.append(extra)
+            issues.append(extra)
         details.append(_detail(CHECK_NAMES["ct_mirror"], combined, evidence))
     else:
         details.append(_detail(CHECK_NAMES["ct_mirror"], [],
