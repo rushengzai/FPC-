@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 from PySide2.QtCore import Qt, QTimer
@@ -21,7 +20,6 @@ import config
 from ui.main_window_ui import build_ui as build_main_window_ui
 from ui.monitor_service import MonitorService
 from ui.notifications import NotificationService
-from ui import status
 from ui.result_store import ResultStore
 from ui.scan_controller import ScanController, Worker
 from ui.settings_repo import SettingsRepository
@@ -56,9 +54,6 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._results = ResultStore(self.table, self.summary, self.preview,
                                     self.statusBar().showMessage)
-        self._applied = {}
-        self._last_applied = {}
-        self._previous_results = []
         self._monitor = MonitorService(self, self._scans, self._timer)
         self._setup_tray()
         self._settings = SettingsRepository(self)
@@ -99,8 +94,6 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         build_main_window_ui(self)
-        self.table.currentCellChanged.connect(self._on_current_changed)
-        self.next_bad_btn.clicked.connect(self._next_bad)
 
     def _setup_tray(self) -> None:
         self._tray_available = bool(QSystemTrayIcon.isSystemTrayAvailable())
@@ -214,18 +207,10 @@ class MainWindow(QMainWindow):
         if not root or not Path(root).is_dir():
             QMessageBox.warning(self, "路径无效", "请选择存在的扫描目录。")
             return
-        self._applied = {
-            "root": root,
-            "connector": bool(self.ship_combo.currentData()),
-            "board_width": float(self.width_combo.currentData()),
-            "minutes": self.time_combo.currentData(),
-            "time": time.strftime("%H:%M:%S"),
-        }
         self._results.clear()
-        self._clear_details()
+        self.preview.clear()
         self.summary.setText("扫描中…")
-        self._set_controls_locked(True)
-        self._update_applied_label("正在扫描")
+        self.start_btn.setEnabled(False)
         self._show_loading("正在扫描…")
         worker = Worker(root, bool(self.ship_combo.currentData()),
                         self.time_combo.currentData(), str(self._preview_dir),
@@ -240,26 +225,20 @@ class MainWindow(QMainWindow):
         self._finish_worker()
         if scan_id != self._active_scan or self._shutting_down:
             return
-        self._set_controls_locked(False)
+        self.start_btn.setEnabled(True)
         self._hide_loading()
         self._results.clear()
-        self._clear_details()
         self.summary.setText("扫描失败")
         self.preview.setText(f"扫描失败：{message}")
-        self._update_applied_label(failed=True)
         self.statusBar().showMessage("扫描失败")
 
     def _on_done(self, scan_id: int, results) -> None:
         self._finish_worker()
         if scan_id != self._active_scan or self._shutting_down:
             return
-        self._set_controls_locked(False)
+        self.start_btn.setEnabled(True)
         self._hide_loading()
-        self._results.set_results(results, previous=self._previous_results)
-        self._previous_results = list(self._results.results)
-        self._update_applied_label(previous=self._last_applied)
-        self._last_applied = dict(self._applied)
-        self._select_first_actionable()
+        self._results.set_results(results)
         self._notify_bad_results(self._results.results)
 
     # ------------------------------------------------------------- 监控
@@ -328,99 +307,20 @@ class MainWindow(QMainWindow):
 
     # ----------------------------------------------------------------- 结果
     def _on_row_clicked(self, row: int, _col: int) -> None:
-        self._select_row(row)
-
-    def _select_row(self, row: int) -> None:
         r = self._results.result_at(row)
         if r is None:
             return
         self._show_details(r)
-        self.detail_title.setText(f"检查项明细 · {r.model} {r.version} {r.path.name}")
         if r.preview and r.preview.exists():
             pix = QPixmap(str(r.preview))
             if not pix.isNull():
                 self.preview.setPixmap(pix.scaled(self.preview.size(), Qt.KeepAspectRatio,
                                                   Qt.SmoothTransformation))
-                self.preview.setToolTip(str(r.preview))
                 return
         if r.issues:
             self.preview.setText("\n".join(i.message for i in r.issues))
         else:
             self.preview.setText("该文件没有浏览图")
-
-    def _on_current_changed(self, row: int, _c: int, _pr: int, _pc: int) -> None:
-        if row >= 0:
-            self._select_row(row)
-
-    def _select_first_actionable(self) -> None:
-        row = self._results.first_actionable_row()
-        if row < 0 and self._results.results:
-            row = 0
-        if row >= 0:
-            self.table.selectRow(row)
-            self.table.setCurrentCell(row, 0)
-            self._select_row(row)
-        else:
-            self._clear_details()
-        self.next_bad_btn.setEnabled(bool(self._results.results))
-
-    def _next_bad(self) -> None:
-        total = len(self._results.results)
-        if total == 0:
-            return
-        start = max(0, self.table.currentRow() + 1)
-        for row in list(range(start, total)) + list(range(0, start)):
-            r = self._results.result_at(row)
-            if r is not None and status.file_status_text(r) != status.OK:
-                self.table.selectRow(row)
-                self.table.setCurrentCell(row, 0)
-                self._select_row(row)
-                return
-        self.statusBar().showMessage("没有其他需要处理的文件")
-
-    def _clear_details(self) -> None:
-        self.detail_title.setText("检查项明细")
-        self.detail_table.setRowCount(0)
-        self.preview.clear()
-        self.preview.setText("选中文件后显示浏览图与明细")
-        if hasattr(self, "next_bad_btn"):
-            self.next_bad_btn.setEnabled(False)
-
-    def _set_controls_locked(self, locked: bool) -> None:
-        for widget in (self.path_edit, self.ship_combo, self.width_combo, self.time_combo):
-            widget.setEnabled(not locked)
-        self.start_btn.setEnabled(not locked and self._thread is None)
-
-    def _update_applied_label(self, pending: str = "", failed: bool = False,
-                             previous=None) -> None:
-        cond = self._applied
-        if not cond:
-            self.applied_label.setText("尚未扫描")
-            return
-        ship = "连片出货" if cond.get("connector") else "单 PCS 出货"
-        width = cond.get("board_width")
-        width_text = f"{width:.0f} mm" if width else "—"
-        minutes = cond.get("minutes")
-        time_text = "全部时间" if minutes is None else f"最近 {int(minutes)} 分钟"
-        parts = [f"本轮条件：{ship}", width_text, time_text]
-        if cond.get("time"):
-            parts.append(f"扫描时间 {cond['time']}")
-        text = " · ".join(parts)
-        if failed:
-            text = f"（扫描失败）{text}"
-        elif pending:
-            text = f"（{pending}）{text}"
-        old_width = (previous or {}).get("board_width")
-        if old_width is not None and width and abs(float(old_width) - float(width)) > 0.01:
-            text += f" · 规格变化：{float(old_width):.0f} → {float(width):.0f} mm"
-        labels = self._results.round_labels
-        if labels:
-            fixed = sum(1 for v in labels.values() if v == status.FIXED)
-            still = sum(1 for v in labels.values() if v == status.STILL_BAD)
-            missing = sum(1 for v in labels.values() if v == status.MISSING)
-            if fixed or still or missing:
-                text += f" · 复扫对比：已修复 {fixed}，仍不合格 {still}，本轮未扫到 {missing}"
-        self.applied_label.setText(text)
 
     def _show_details(self, r) -> None:
         """右侧明细面板：检查项 / 结论 / 依据或未执行原因。"""

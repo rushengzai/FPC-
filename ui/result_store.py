@@ -11,7 +11,9 @@ from PySide2.QtGui import QColor, QFontMetrics
 from PySide2.QtWidgets import QTableWidgetItem
 
 from core.models import FileResult
-from ui import status
+
+STATUS_TEXT = {"ok": "合格", "bad": "不合格", "error": "读取失败"}
+STATUS_COLOR = {"ok": "#15803d", "bad": "#dc2626", "error": "#b45309"}
 
 
 class ResultStore:
@@ -21,19 +23,14 @@ class ResultStore:
         self._preview = preview
         self._set_status = set_status
         self.results: list[FileResult] = []
-        self.previous: list[FileResult] = []
-        self.round_labels: dict = {}
 
     # ------------------------------------------------------------ 读写
     def clear(self) -> None:
         self.results.clear()
         self._table.setRowCount(0)
 
-    def set_results(self, results, previous=None) -> None:
-        self.previous = list(previous or [])
+    def set_results(self, results) -> None:
         self.results = list(results)
-        self.round_labels = (status.compare_rounds(self.previous, self.results)
-                             if self.previous else {})
         self.fill_table()
 
     def result_at(self, row: int):
@@ -71,25 +68,20 @@ class ResultStore:
 
     def _fill_row(self, row: int, r: FileResult) -> None:
         self._table.setItem(row, 0, QTableWidgetItem(r.model))
-        self._table.setItem(row, 1, QTableWidgetItem(r.version))
         name_item = QTableWidgetItem(r.path.name)
         name_item.setToolTip(str(r.path))
-        self._table.setItem(row, 2, name_item)
-        text = status.file_status_text(r)
-        status_item = QTableWidgetItem(text)
+        self._table.setItem(row, 1, name_item)
+        status_item = QTableWidgetItem(STATUS_TEXT.get(r.status, r.status))
         font = status_item.font()
         font.setPointSize(12)
         font.setBold(True)
         status_item.setFont(font)
-        status_item.setForeground(QColor(status.status_color(text)))
-        self._table.setItem(row, 3, status_item)
+        status_item.setForeground(QColor(STATUS_COLOR.get(r.status, "#24292f")))
+        self._table.setItem(row, 2, status_item)
         message = self._detail_summary(r)
-        label = self.round_labels.get(str(r.path), "")
-        if label:
-            message = f"[{label}] {message}"
         desc_item = QTableWidgetItem(message)
         desc_item.setToolTip(message)
-        self._table.setItem(row, 4, desc_item)
+        self._table.setItem(row, 3, desc_item)
         self._set_row_height(row, message)
 
     def _detail_summary(self, r: FileResult) -> str:
@@ -103,8 +95,8 @@ class ResultStore:
             return "；".join(seen)
         fails = [c for c in checks if c.verdict in ("fail", "error")]
         passes = [c for c in checks if c.verdict == "pass"]
-        if status.file_status_text(r) in (status.READ_FAILED, status.REVIEW):
-            return (fails[0].evidence or fails[0].name) if fails else status.file_status_text(r)
+        if r.status == "error":
+            return (fails[0].evidence or fails[0].name) if fails else "读取失败"
         if fails:
             parts = [f"{c.name} ✗ {c.evidence}" for c in fails[:2]]
             if passes:
@@ -116,7 +108,7 @@ class ResultStore:
 
     def _recalc_all_heights(self) -> None:
         for row in range(self._table.rowCount()):
-            item = self._table.item(row, 4)
+            item = self._table.item(row, 3)
             if item is not None:
                 self._set_row_height(row, item.text())
 
@@ -128,7 +120,7 @@ class ResultStore:
         import math
 
         fm = QFontMetrics(self._table.font())
-        width = self._table.columnWidth(4)
+        width = self._table.columnWidth(3)
         if width < 120:
             width = 380
         # 按文本总宽 / 可用宽估算行数：换行点会有损耗，向上取整并留一行余量更稳。
@@ -140,46 +132,26 @@ class ResultStore:
     # ------------------------------------------------------------ 统计
     def update_summary(self, incremental: bool = False) -> None:
         total = len(self.results)
-        counts = {}
-        for r in self.results:
-            text = status.file_status_text(r)
-            counts[text] = counts.get(text, 0) + 1
-        bad = counts.get(status.BAD, 0)
-        failed = counts.get(status.READ_FAILED, 0)
-        review = counts.get(status.REVIEW, 0)
-        na = counts.get(status.NA, 0)
-        ok = counts.get(status.OK, 0)
+        bad = sum(1 for r in self.results if r.status == "bad")
+        err = sum(1 for r in self.results if r.status == "error")
+        ok = total - bad - err
         if total == 0:
             self._summary.setText("未发现可检查资料")
             if not incremental:
                 self._preview.setText("未发现可检查资料")
                 self._set_status("扫描完成：未发现可检查资料")
             return
-        parts = [f"共扫描 {total} 个文件", f"合格 {ok} 个"]
-        if bad:
-            parts.append(f"不合格 {bad} 个")
-        if failed:
-            parts.append(f"读取失败 {failed} 个")
-        if review:
-            parts.append(f"需人工复核 {review} 个")
-        if na:
-            parts.append(f"不适用 {na} 个")
-        self._summary.setText("，".join(parts))
+        self._summary.setText(f"共扫描 {total} 个文件：合格 {ok} 个，不合格 {bad} 个，读取失败 {err} 个")
         if incremental:
             # 监控增量：预览和状态栏由监控流程维护，不覆盖用户正在看的内容。
             return
         self._set_status("扫描完成")
-        if failed > 0:
-            self._preview.setText(f"有 {failed} 个文件读取失败，结果不完整，请检查")
+        if err > 0:
+            self._preview.setText(f"有 {err} 个文件读取失败，结果不完整，请检查")
         elif bad > 0:
             self._preview.setText(f"发现 {bad} 个不合格文件，点击对应行查看浏览图")
-        elif review > 0:
-            self._preview.setText(f"有 {review} 个文件需要人工复核")
         else:
             self._preview.setText("全部合格")
-
-    def first_actionable_row(self) -> int:
-        return status.first_actionable_row(self.results)
 
     # ------------------------------------------------------------ 兼容旧脚本
     def __iter__(self):
