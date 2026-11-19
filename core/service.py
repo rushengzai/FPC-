@@ -141,9 +141,15 @@ def _paired_glyph_reference(path: Path):
     if "ym-2" in low:
         idx = low.index("ym-2")
         candidates.append(stem[:idx] + "ym-1" + stem[idx + 4:])
+    elif "ym-1" in low:
+        idx = low.index("ym-1")
+        candidates.append(stem[:idx] + "ym-2" + stem[idx + 4:])
     if "cb" in low:
         idx = low.index("cb")
         candidates.append(stem[:idx] + "ct" + stem[idx + 2:])
+    elif "ct" in low:
+        idx = low.index("ct")
+        candidates.append(stem[:idx] + "cb" + stem[idx + 2:])
     for cand in candidates:
         cand_path = None
         try:
@@ -224,9 +230,15 @@ def _jg_checks(doc, path, connector_mode: bool,
     if _is_top(path.stem):
         pos, pos_ev = checks._ct_mirror_from_doc(doc)
         text, text_ev = checks._ct_text_mirror_from_doc(doc)
-        combined = _combine_ct_issues(pos, text)
+        glyph = checks._bottom_glyph_mirror_from_doc(doc, glyph_reference, "顶层")
+        if glyph is not None:
+            glyph_issues, glyph_ev = glyph
+            combined = glyph_issues
+            evidence = "" if combined else f"{glyph_ev}；{checks._x_region_label(doc)}"
+        else:
+            combined = _combine_ct_issues(pos, text)
+            evidence = f"{pos_ev}；{text_ev}" if not combined else ""
         issues += combined
-        evidence = f"{pos_ev}；{text_ev}" if not combined else ""
         details.append(_detail(CHECK_NAMES["ct_mirror"], combined, evidence))
     else:
         details.append(_detail(CHECK_NAMES["ct_mirror"], [],
@@ -408,7 +420,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
         if glyph_reference is not None:
             reference = glyph_reference
             glyph_key = tuple((round(p[0], 6), round(p[1], 6)) for p in glyph_reference)
-        elif kind == "jg" and _is_bottom(path.name):
+        elif kind == "jg" and (_is_bottom(path.name) or _is_top(path.stem)):
             reference, glyph_key = _paired_glyph_reference(path)
         else:
             reference = None

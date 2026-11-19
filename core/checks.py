@@ -671,7 +671,7 @@ def _match_ratio(source, target, tol=0.01):
     return hit / len(source)
 
 
-def _bottom_glyph_mirror_from_doc(doc, reference=None):
+def _bottom_glyph_mirror_from_doc(doc, reference=None, label="底层"):
     """底层字形镜像：只用独立于本图的已知朝向参考判定。
 
     返回 (issues, evidence)；文件里没有点阵字带时返回 None，交回原有的位置判据。
@@ -699,7 +699,7 @@ def _bottom_glyph_mirror_from_doc(doc, reference=None):
         if flag:
             return [], "字形已镜像（与参考字形比对一致）"
         return [Issue("bottom_text_mirror",
-                      "底层字形未镜像（与参考字形同向）")], ""
+                      f"{label}字形未镜像（与参考字形同向）")], ""
     # 点数不同（配对层带后缀差异）：质心对齐后按双向覆盖率判断镜像
     def centered(pts):
         xs = [p[0] for p in pts]
@@ -724,7 +724,7 @@ def _bottom_glyph_mirror_from_doc(doc, reference=None):
     if mirror > same:
         return [], f"字形已镜像（与配对参考字形匹配 {mirror:.0%}）"
     return [Issue("bottom_text_mirror",
-                  f"底层字形未镜像（与配对参考字形同向匹配 {same:.0%}）")], ""
+                  f"{label}字形未镜像（与配对参考字形同向匹配 {same:.0%}）")], ""
 
 
 # ------------------------------------------------------------------ 2e 文字打散
