@@ -1,10 +1,9 @@
-"""T024：GKO2 多图层连接位选层回归。"""
+"""T024：GKO2 多图层连接位回归（T025 起改为扫描全部 GKO 图层）。"""
 
 from __future__ import annotations
 
 import tempfile
 import unittest
-from pathlib import Path
 
 from core import service
 from core.models import CHECK_NAMES
@@ -21,45 +20,48 @@ def _pair_entities(msp, layer, base_x, y=0.0):
 
 
 def _build(td, name, layers):
-    """layers: {layer_name: 断口对数}。"""
+    """layers: {layer_name: 断口对数}；0 表示只建层、不放轮廓实体。"""
     def build(doc):
         for layer, count in layers.items():
             if layer != "0":
                 doc.layers.new(layer)
             msp = doc.modelspace()
+            if count == 0:
+                # 有轮廓但没有任何 0.30~0.40mm 断口
+                msp.add_line((0.0, -10.0), (50.0, -10.0), dxfattribs={"layer": layer})
             for k in range(count):
                 _pair_entities(msp, layer, 30.0 + k * 30.0)
     return make_dxf_doc(td, name, build)
 
 
-def _connector(path, connector_mode=True):
+def _connector(path):
     service._result_cache.clear()
-    result = check_items([("M", "A0", path, "jg", [])], connector_mode=connector_mode)[0]
+    result = check_items([("M", "A0", path, "jg", [])], connector_mode=True)[0]
     return result, {c.name: c for c in result.checks}[CONNECTOR]
 
 
 class TestConnectorLayerPick(unittest.TestCase):
-    def test_gko2_layer_with_gaps_is_preferred(self):
+    def test_single_valid_layer_used(self):
         with tempfile.TemporaryDirectory() as td:
-            path = _build(td, "M-gko2-.dxf", {"gko2-": 4, "gko3-": 6})
+            path = _build(td, "M-gko2-.dxf", {"gko2-": 4, "gko3-": 0})
             _result, detail = _connector(path)
         self.assertEqual(detail.verdict, "pass")
-        self.assertIn("按文件名优先使用 gko2- 层", detail.evidence)
+        self.assertIn("使用 gko2- 层", detail.evidence)
 
     def test_empty_gko2_falls_back_to_gko3(self):
         with tempfile.TemporaryDirectory() as td:
             path = _build(td, "M-gko2-.dxf", {"gko2-": 0, "gko3-": 4})
             _result, detail = _connector(path)
         self.assertEqual(detail.verdict, "pass")
-        self.assertIn("改用 gko3- 层", detail.evidence)
-        self.assertNotIn("没有找到连接位", detail.evidence)
+        self.assertIn("使用 gko3- 层", detail.evidence)
 
-    def test_both_layers_without_gaps_is_unconfirmed(self):
+    def test_all_layers_without_gaps(self):
         with tempfile.TemporaryDirectory() as td:
             path = _build(td, "M-gko2-.dxf", {"gko2-": 0, "gko3-": 0})
             _result, detail = _connector(path)
         self.assertEqual(detail.verdict, "fail")
-        self.assertIn("连接位图层无法判定", detail.evidence)
+        self.assertIn("没有找到连接位", detail.evidence)
+        self.assertIn("已扫描", detail.evidence)
 
     def test_gko1_still_skips(self):
         with tempfile.TemporaryDirectory() as td:

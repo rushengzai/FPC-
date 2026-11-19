@@ -1960,46 +1960,6 @@ def _find_gaps(ents, lo=None, hi=None):
     return [(gx, gy, a, b) for _i, _j, gx, gy, a, b in found]
 
 
-def _pick_connector_layer(doc, gko_path: Path) -> tuple[str | None, str]:
-    """按文件名契约选层，并用层内断口验证；目标层为空时才按可验证证据改用备选层。
-
-    gko2 文件仍优先 gko2 层；但该层没有 0.30~0.40mm 断口时，不能用空层直接
-    报"没有找到连接位"：若同文件存在轮廓完整、断口数达到连接位结构下限的
-    备选层（gko3），按可验证证据改用备选层，并把选层依据返回给明细。
-    目标层有断口（哪怕偏少）时仍保留文件名语义，交给最少连接位规则判不足。
-    """
-    layers = [ly.dxf.name for ly in doc.layers]
-    stem = gko_path.stem.lower()
-    wanted = ["gko2", "gko3"] if "gko2" in stem else ["gko3", "gko2"]
-    candidates = []
-    for key in wanted:
-        for ly in layers:
-            if key in ly.lower() and ly not in candidates:
-                candidates.append(ly)
-    if not candidates:
-        for ly in layers:
-            if "gko" in ly.lower() and ly not in candidates:
-                candidates.append(ly)
-    if not candidates:
-        return None, "无法确定连接位图层（文件里没有 gko 图层），需人工确认"
-    by_layer = _endpoints_by_layer(doc)
-    stats = []
-    for idx, ly in enumerate(candidates):
-        ents = by_layer.get(ly, [])
-        gaps = _find_gaps(ents) if ents else []
-        stats.append((idx, ly, len(ents), len(gaps)))
-    _idx, target, _n, n_gaps = stats[0]
-    if n_gaps > 0:
-        return target, f"按文件名优先使用 {target} 层（{n_gaps} 个断口）"
-    min_gaps = max(2, int(config.CONNECTOR_MIN_PER_UNIT))
-    for _idx, ly, n_ents, n_gaps in stats[1:]:
-        if n_ents and n_gaps >= min_gaps:
-            return ly, (f"{target} 层没有 0.30~0.40mm 断口，改用 {ly} 层"
-                        f"（{n_ents} 个轮廓实体、{n_gaps} 个断口）")
-    detail = "；".join(f"{ly}: {n} 实体/{g} 断口" for _i, ly, n, g in stats)
-    return None, f"连接位图层无法判定（{detail}），需人工确认"
-
-
 ISOLATED_COMPONENT_DIST = 15.0  # mm，断口分量间距超过它视为独立单元
 COINCIDENT_TOL = 1e-5           # mm，合并 GKO 的跨层重合端点容差（按 5 位小数核对）
 
@@ -2009,14 +1969,18 @@ def _pair_min_dist(seg_a, seg_b) -> float:
     return min(math.hypot(q[0] - p[0], q[1] - p[1]) for p in seg_a for q in seg_b)
 
 
-def _merged_connector_groups(by_layer, layers, closed_by_layer=None):
+def _merged_connector_groups(by_layer, layers, closed_by_layer=None, include_single=False):
     """合并 GKO：按“同层断口 + 同层/跨层重合端点”把实体连成跨层分组。
 
     只统计开放端点之间的断口：与任何端点重合（≤ COINCIDENT_TOL）的端点视为已相接，
     闭合折线没有开放端点；每个物理端点至多参与一个断口，候选按距离确定性排序后配对。
 
+    include_single=True 供“扫描全部 GKO 图层”使用：单层但有断口的分量也作为单元，
+    同一物理位置（中点+距离相同）的跨层重复断口只计一次，避免叠层重复计数。
+
     返回 (units, gaps)：
-      units: 含 ≥2 个 gko 图层实体的分量，每项 {"gaps": 断口数, "dists": [断口距离]}
+      units: 含 ≥2 个 gko 图层实体的分量；include_single 时含单层断口分量，
+             每项 {"gaps": 断口数, "dists": [断口距离]}
       gaps: 全部断口 [(mid_x, mid_y, dist, a_global, b_global)]
     """
     nodes = []
@@ -2127,6 +2091,17 @@ def _merged_connector_groups(by_layer, layers, closed_by_layer=None):
             union(ga, gb)
             gaps.append((mx, my, d, ga, gb))
 
+    if include_single:
+        # 叠层同一物理断口只计一次：中点与距离都相同（≤1e-6mm）视为重复。
+        seen = set()
+        deduped = []
+        for g in gaps:
+            key = (round(g[0], 6), round(g[1], 6), round(g[2], 6))
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(g)
+        gaps = deduped
     comp_gaps = Counter()
     comp_dists = defaultdict(list)
     for _gx, _gy, d, a, _b in gaps:
@@ -2137,7 +2112,8 @@ def _merged_connector_groups(by_layer, layers, closed_by_layer=None):
     for idx, (ly, _seg) in enumerate(nodes):
         comp_layers[find(idx)].add(ly)
     units = [{"gaps": comp_gaps.get(r, 0), "dists": comp_dists.get(r, [])}
-             for r, layer_set in comp_layers.items() if len(layer_set) >= 2]
+             for r, layer_set in comp_layers.items()
+             if len(layer_set) >= 2 or (include_single and comp_gaps.get(r, 0) > 0)]
 
     # 多候选只在可能影响跨层被检单元时才需要人工确认：
     # 用“贪心前的确定连接 + 全部候选边”判断可达分量，不能只看贪心选中的连接。
@@ -2196,28 +2172,35 @@ def _merged_connector_from_doc(doc, gko_path):
                 f"（{min(dists):.3f}~{max(dists):.3f}mm，平均 {total / len(units):.1f} 个/单元）")
 
 
-def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> tuple[list[Issue], str]:
-    if doc is None:
-        return _parse_error(dxf_error, "无法解析 GKO"), ""
-    path = gko_path or Path("")
-    stem = path.stem.lower()
-    numbered = ("gko1" in stem) or ("gko2" in stem) or ("gko3" in stem)
-    if not numbered:
-        merged = _merged_connector_from_doc(doc, path)
-        if merged is not None:
-            return merged
-    target, detail = _pick_connector_layer(doc, path)
-    if target is None:
-        return [Issue("connector", detail)], ""
-    ents = _endpoints_by_layer(doc).get(target, [])
-    if not ents:
-        return [Issue("connector", f"连接位图层 {target} 没有轮廓实体，无法判定")], ""
-    gaps = _find_gaps(ents)
-    if not gaps:
-        return [Issue("connector",
-                      f"GKO 上没有找到连接位（{GAP_MIN:.2f}~{GAP_MAX:.2f}mm 断口），不能连片出货")], ""
+def _connector_stats(doc):
+    """扫描所有“名字含 gko”的图层，返回 [(layer, 端点实体列表, 断口列表)] 与 by_layer/closed。"""
+    by_layer, closed = _endpoints_by_layer_meta(doc)
+    stats = []
+    for ly in doc.layers:
+        name = ly.dxf.name
+        if "gko" not in name.lower():
+            continue
+        ents = by_layer.get(name, [])
+        stats.append((name, ents, _find_gaps(ents) if ents else []))
+    return stats, by_layer, closed
 
+
+def _estimate_units(n_comp, gaps_count):
+    """按最少连接位数量把断口分量折算成连片单元数（单层与多图层共用）。"""
     min_per_unit = config.CONNECTOR_MIN_PER_UNIT
+    per_comp = gaps_count / n_comp if n_comp else 0
+    # 每个单元由若干个断口分量组成：单元内断口数 = 分量均值 × 分量数，
+    # 取满足下限所需的最小分量数（ceil），使“平均每单元断口数”贴近实际设计值。
+    if per_comp > 0:
+        comps_per_unit = max(1, math.ceil(min_per_unit / per_comp))
+    else:
+        comps_per_unit = 1
+    units = max(1, int(round(n_comp / comps_per_unit)))
+    return units, gaps_count / units
+
+
+def _single_layer_connector(ents, gaps, min_per_unit):
+    """单层断口统计；返回 (问题列表, 单元数, 断口距离列表, 平均每单元断口数)。"""
     parent = list(range(len(ents)))
 
     def find(x):
@@ -2234,30 +2217,71 @@ def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> tuple[list[Issue]
     for _gx, _gy, a, b in gaps:
         union(a, b)
     comp_gaps = Counter()
-    comp_pts = {}
-    for gx, gy, a, b in gaps:
-        r = find(a)
-        comp_gaps[r] += 1
-        comp_pts.setdefault(r, []).append((gx, gy))
-
-    n_comp = len(comp_gaps)
-    per_comp = len(gaps) / n_comp if n_comp else 0
-    # 每个单元由若干个断口分量组成：单元内断口数 = 分量均值 × 分量数，
-    # 取满足下限所需的最小分量数（ceil），使“平均每单元断口数”贴近实际设计值。
-    if per_comp > 0:
-        comps_per_unit = max(1, math.ceil(min_per_unit / per_comp))
-    else:
-        comps_per_unit = 1
-    units = max(1, int(round(n_comp / comps_per_unit)))
-    avg = len(gaps) / units
-
+    for _gx, _gy, a, _b in gaps:
+        comp_gaps[find(a)] += 1
+    units, avg = _estimate_units(len(comp_gaps), len(gaps))
     dists = [_pair_min_dist(ents[a], ents[b]) for _gx, _gy, a, b in gaps]
     if avg < min_per_unit:
         return [Issue("connector",
                       f"有连片单元连接位不足 {min_per_unit} 个"
-                      f"（共 {units} 个单元、{len(gaps)} 个断口，平均 {avg:.1f} 个/单元）")], ""
-    layer_note = f"选层：{detail}；" if detail else ""
-    return [], (f"{layer_note}{units} 个连片单元、{len(gaps)} 个断口"
+                      f"（共 {units} 个单元、{len(gaps)} 个断口，平均 {avg:.1f} 个/单元）")], units, dists, avg
+    return [], units, dists, avg
+
+
+def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> tuple[list[Issue], str]:
+    """扫描文件内全部 GKO 图层：任意图层有有效断口就参与连片判定。
+
+    只有一个有效图层时沿用单层断口统计；多个有效图层按跨层合并统计，
+    同一物理断口的跨层重复只计一次，配对有歧义时报人工复核。
+    """
+    if doc is None:
+        return _parse_error(dxf_error, "无法解析 GKO"), ""
+    path = gko_path or Path("")
+    stem = path.stem.lower()
+    numbered = ("gko1" in stem) or ("gko2" in stem) or ("gko3" in stem)
+    if not numbered:
+        merged = _merged_connector_from_doc(doc, path)
+        if merged is not None:
+            return merged
+    stats, by_layer, closed = _connector_stats(doc)
+    if not stats or not any(ents for _ly, ents, _gaps in stats):
+        declared = [ly.dxf.name for ly in doc.layers if "gko" in ly.dxf.name.lower()]
+        if declared:
+            scan = "；".join(f"{ly}: 0 实体/0 断口" for ly in declared)
+            return [Issue("connector", f"连接位图层无法判定（{scan}），需人工确认")], ""
+        return [Issue("connector", "无法确定连接位图层（文件里没有 gko 图层），需人工确认")], ""
+    scan = "；".join(f"{ly}: {len(ents)} 实体/{len(gaps)} 断口" for ly, ents, gaps in stats)
+    valid = [ly for ly, ents, gaps in stats if ents and gaps]
+    min_per_unit = config.CONNECTOR_MIN_PER_UNIT
+    if not valid:
+        return [Issue("connector",
+                      f"GKO 上没有找到连接位（{GAP_MIN:.2f}~{GAP_MAX:.2f}mm 断口），不能连片出货；"
+                      f"已扫描 {scan}")], ""
+    if len(valid) == 1:
+        layer = valid[0]
+        ents = by_layer[layer]
+        gaps = next(g for ly, _e, g in stats if ly == layer)
+        issues, units, dists, avg = _single_layer_connector(ents, gaps, min_per_unit)
+        if issues:
+            return issues, ""
+        return [], (f"扫描图层：{scan}；使用 {layer} 层；{units} 个连片单元、{len(gaps)} 个断口"
+                    f"（{min(dists):.3f}~{max(dists):.3f}mm，平均 {avg:.1f} 个/单元）")
+    units, gaps, ambiguous = _merged_connector_groups(by_layer, valid, closed, include_single=True)
+    if ambiguous:
+        return [Issue("connector",
+                      "连接位配对有歧义：相关跨层单元存在多个候选端点对，无法确定唯一方案，需人工确认")], ""
+    if not units:
+        return [Issue("connector",
+                      f"合并 GKO 中没有找到连片单元（有效图层：{'、'.join(valid)}），不能连片出货")], ""
+    total = sum(u["gaps"] for u in units)
+    unit_count, avg = _estimate_units(len(units), total)
+    dists = [d for u in units for d in u["dists"]]
+    if avg < min_per_unit:
+        return [Issue("connector",
+                      f"有连片单元连接位不足 {min_per_unit} 个"
+                      f"（共 {unit_count} 个单元、{total} 个断口，平均 {avg:.1f} 个/单元）")], ""
+    return [], (f"扫描图层：{scan}；使用 {len(valid)} 个有效图层（{'、'.join(valid)}）；"
+                f"{unit_count} 个连片单元、{total} 个断口"
                 f"（{min(dists):.3f}~{max(dists):.3f}mm，平均 {avg:.1f} 个/单元）")
 
 def check_connector(gko_path: Path) -> list[Issue]:
