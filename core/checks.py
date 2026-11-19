@@ -643,6 +643,34 @@ def _x_region_label(doc):
     return f"整板位于 {region}（实测 X {lo:.1f}~{hi:.1f}）"
 
 
+def _match_ratio(source, target, tol=0.01):
+    """source 中每个点在 target 中足够近的比例（网格加速）。"""
+    if not source or not target:
+        return 0.0
+    cell = max(tol * 2, 1e-3)
+    grid = defaultdict(list)
+    for p in target:
+        grid[(math.floor(p[0] / cell), math.floor(p[1] / cell))].append(p)
+    hit = 0
+    for p in source:
+        gx = math.floor(p[0] / cell)
+        gy = math.floor(p[1] / cell)
+        ok = False
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for q in grid.get((gx + dx, gy + dy), ()):
+                    if math.hypot(q[0] - p[0], q[1] - p[1]) <= tol:
+                        ok = True
+                        break
+                if ok:
+                    break
+            if ok:
+                break
+        if ok:
+            hit += 1
+    return hit / len(source)
+
+
 def _bottom_glyph_mirror_from_doc(doc, reference=None):
     """底层字形镜像：只用独立于本图的已知朝向参考判定。
 
@@ -663,17 +691,40 @@ def _bottom_glyph_mirror_from_doc(doc, reference=None):
         return [Issue("error",
                       "识别到点阵字带，但缺少独立于本图的已知朝向参考，"
                       "无法确认字形是否镜像，需人工复核")], ""
-    if len(reference) != len(band_pts):
+    if len(reference) == len(band_pts):
+        flag = _cloud_reflected(reference, band_pts)
+        if flag is None:
+            return [Issue("error",
+                          "字形点阵无法可靠配准，无法确认字形是否镜像，需人工复核")], ""
+        if flag:
+            return [], "字形已镜像（与参考字形比对一致）"
+        return [Issue("bottom_text_mirror",
+                      "底层字形未镜像（与参考字形同向）")], ""
+    # 点数不同（配对层带后缀差异）：质心对齐后按双向覆盖率判断镜像
+    def centered(pts):
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        cx = (min(xs) + max(xs)) / 2
+        cy = (min(ys) + max(ys)) / 2
+        return [(p[0] - cx, p[1] - cy) for p in pts]
+
+    def coverage(a, b):
+        return min(_match_ratio(a, b), _match_ratio(b, a))
+
+    ref_c = centered(reference)
+    band_c = centered(band_pts)
+    same = coverage(ref_c, band_c)
+    mirror = coverage([(-x, y) for x, y in ref_c], band_c)
+    if max(same, mirror) < 0.5:
         return [Issue("error",
-                      "参考字形与文件字带的点数不一致，无法确认字形是否镜像，需人工复核")], ""
-    flag = _cloud_reflected(reference, band_pts)
-    if flag is None:
+                      "参考字形与文件字带的匹配点不足，无法确认字形是否镜像，需人工复核")], ""
+    if abs(same - mirror) < 0.2:
         return [Issue("error",
-                      "字形点阵无法可靠配准，无法确认字形是否镜像，需人工复核")], ""
-    if flag:
-        return [], "字形已镜像（与独立参考字形比对一致）"
+                      "同向与镜像的匹配率接近，无法确认字形朝向，需人工复核")], ""
+    if mirror > same:
+        return [], f"字形已镜像（与配对参考字形匹配 {mirror:.0%}）"
     return [Issue("bottom_text_mirror",
-                  "底层字形未镜像（与独立参考字形同向）")], ""
+                  f"底层字形未镜像（与配对参考字形同向匹配 {same:.0%}）")], ""
 
 
 # ------------------------------------------------------------------ 2e 文字打散
@@ -805,9 +856,6 @@ def _edge_glyph_groups(centers, board):
         vertical = h >= EDGE_BAND_MIN_LEN and w <= EDGE_BAND_MAX_THICK
         horizontal = w >= EDGE_BAND_MIN_LEN and h <= EDGE_BAND_MAX_THICK
         if not (vertical or horizontal):
-            continue
-        margin = min(gx0 - board[0], board[2] - gx1, gy0 - board[1], board[3] - gy1)
-        if margin > EDGE_BAND_MARGIN:
             continue
         if _band_coverage(pts, vertical) < 0.5:
             continue

@@ -4,6 +4,7 @@ import math
 import random
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
@@ -165,7 +166,10 @@ class TestDocReuse(unittest.TestCase):
             with mock.patch.object(checks, "_read_dxf", counting):
                 results = check_items(items)
             self.assertEqual(len(results), 3)
-            self.assertEqual(len(calls), 3)
+            # cb 文件会为字形配对再读一次同料号的 ct；每个文件检查时仍只读一次
+            counts = Counter(str(p) for p in calls)
+            self.assertEqual(len(counts), 3)
+            self.assertTrue(all(v <= 2 for v in counts.values()), counts)
 
     def test_render_dxf_accepts_parsed_doc(self):
         with tempfile.TemporaryDirectory() as td:

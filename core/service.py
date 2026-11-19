@@ -126,6 +126,54 @@ def _parse_failure_checks(dxf_error, kind: str) -> list[CheckDetail]:
     return details
 
 
+_pair_ref_cache: dict = {}
+
+
+def _paired_glyph_reference(path: Path):
+    """底层文件找同目录同料号的顶层配对文件，返回 (参考点云, 缓存键)。
+
+    配对规则：ym-2 -> ym-1，cb -> ct，文件名大小写不敏感；只接受可解析、
+    且含足够 0.2mm 文字小圆的配对文件。参考点云缓存按文件指纹失效。
+    """
+    stem = path.stem
+    low = stem.lower()
+    candidates = []
+    if "ym-2" in low:
+        idx = low.index("ym-2")
+        candidates.append(stem[:idx] + "ym-1" + stem[idx + 4:])
+    if "cb" in low:
+        idx = low.index("cb")
+        candidates.append(stem[:idx] + "ct" + stem[idx + 2:])
+    for cand in candidates:
+        cand_path = None
+        try:
+            for p in path.parent.iterdir():
+                if p.is_file() and p.stem.lower() == cand.lower()                         and p.suffix.lower() == path.suffix.lower():
+                    cand_path = p
+                    break
+        except OSError:
+            continue
+        if cand_path is None:
+            continue
+        try:
+            st = cand_path.stat()
+        except OSError:
+            continue
+        cache_key = (str(cand_path), st.st_mtime_ns, st.st_size)
+        cached = _pair_ref_cache.get(cache_key)
+        if cached is not None:
+            return cached, ("pair",) + cache_key
+        doc, error = checks.load_dxf(cand_path)
+        if error is not None or doc is None:
+            continue
+        pts = checks._marker_centers(doc)
+        if len(pts) < checks.TEXT_CIRCLE_MIN:
+            continue
+        _pair_ref_cache[cache_key] = pts
+        return pts, ("pair",) + cache_key
+    return None, None
+
+
 def _jg_checks(doc, path, connector_mode: bool,
               connector_target: bool | None = None,
               glyph_reference=None) -> tuple[list[Issue], list[CheckDetail]]:
@@ -357,8 +405,14 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
         if kind == "jg" and connector_mode and "gko1" in path.stem.lower():
             connector_target = _is_connector_target(
                 path, checks.sibling_dxf_names(path.parent, sibling_cache))
-        glyph_key = (None if glyph_reference is None else
-                     tuple((round(p[0], 6), round(p[1], 6)) for p in glyph_reference))
+        if glyph_reference is not None:
+            reference = glyph_reference
+            glyph_key = tuple((round(p[0], 6), round(p[1], 6)) for p in glyph_reference)
+        elif kind == "jg" and _is_bottom(path.name):
+            reference, glyph_key = _paired_glyph_reference(path)
+        else:
+            reference = None
+            glyph_key = None
         key = (_result_cache_key(model, version, path, kind, connector_mode, preview_dir,
                                  connector_target, glyph_key)
                if kind in ("jg", "gerber") else None)
@@ -381,7 +435,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                     res.checks = _parse_failure_checks(dxf_error, "jg")
                 else:
                     issues, details = _jg_checks(doc, path, connector_mode, connector_target,
-                                                 glyph_reference)
+                                                 reference)
                     res.issues = issues
                     res.status = _status(issues)
                     res.checks = details
