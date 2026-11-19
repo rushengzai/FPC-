@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 from collections import Counter, OrderedDict
 from pathlib import Path
@@ -180,9 +181,51 @@ def _paired_glyph_reference(path: Path):
     return None, None
 
 
+_board_ref_cache: dict = {}
+
+
+def _board_reference(path: Path):
+    """同目录同料号唯一 GKO 的非文字圆特征。
+
+    返回 (features, cache_key, reason)；找不到唯一基准时 features 为 None，
+    reason 写明具体原因，供明细说明“板向无法定向”。
+    """
+    low = path.stem.lower()
+    model = re.split(r"[-_ ](?:cb|ct|ym|gko)", low, maxsplit=1)[0].strip("-_ ")
+    gkos = []
+    try:
+        for p in path.parent.iterdir():
+            if not p.is_file() or p.suffix.lower() != ".dxf":
+                continue
+            name = p.name.lower()
+            if "gko" in name and model and model in name:
+                gkos.append(p)
+    except OSError:
+        return None, None, "同目录不可读，板向无法定向"
+    if not gkos:
+        return None, None, "同目录没有可配对的 GKO，板向无法定向"
+    if len(gkos) != 1:
+        return None, None, f"同目录有 {len(gkos)} 个 GKO，无法唯一配对，板向无法定向"
+    gko = gkos[0]
+    try:
+        st = gko.stat()
+    except OSError:
+        return None, None, "GKO 状态不可读，板向无法定向"
+    cache_key = (str(gko), st.st_mtime_ns, st.st_size)
+    cached = _board_ref_cache.get(cache_key)
+    if cached is None:
+        doc, error = checks.load_dxf(gko)
+        if error is not None or doc is None:
+            return None, None, "GKO 无法解析，板向无法定向"
+        cached = checks._circle_features(doc)
+        _board_ref_cache[cache_key] = cached
+    return cached, ("board",) + cache_key, ""
+
+
 def _jg_checks(doc, path, connector_mode: bool,
               connector_target: bool | None = None,
-              glyph_reference=None) -> tuple[list[Issue], list[CheckDetail]]:
+              glyph_reference=None, board_ref=None,
+              board_reason="") -> tuple[list[Issue], list[CheckDetail]]:
     """DXF 的检查项明细：按触发条件执行，不执行的项写明原因。"""
     issues: list[Issue] = []
     details: list[CheckDetail] = []
@@ -223,6 +266,13 @@ def _jg_checks(doc, path, connector_mode: bool,
         else:
             # 有图形但识别不出点阵字带时，不把位置判据描述成“文字方向正常”
             evidence = f"{pos_ev}；未识别到点阵字带，仅按位置判定"
+        board_kind, board_ev = (checks._board_orientation_from_doc(doc, board_ref)
+                                if board_ref is not None else (None, board_reason))
+        if board_ev:
+            if combined:
+                combined[0].message = combined[0].message + f"；{board_ev}"
+            else:
+                evidence = (evidence + "；" if evidence else "") + board_ev
         details.append(_detail(CHECK_NAMES["mirror"], combined, evidence))
     else:
         details.append(_detail(CHECK_NAMES["mirror"], [], skip_reason="非底层文件，不检查底层镜像"))
@@ -239,6 +289,13 @@ def _jg_checks(doc, path, connector_mode: bool,
             combined = _combine_ct_issues(pos, text)
             evidence = f"{pos_ev}；{text_ev}" if not combined else ""
         issues += combined
+        board_kind, board_ev = (checks._board_orientation_from_doc(doc, board_ref)
+                                if board_ref is not None else (None, board_reason))
+        if board_ev:
+            if combined:
+                combined[0].message = combined[0].message + f"；{board_ev}"
+            else:
+                evidence = (evidence + "；" if evidence else "") + board_ev
         details.append(_detail(CHECK_NAMES["ct_mirror"], combined, evidence))
     else:
         details.append(_detail(CHECK_NAMES["ct_mirror"], [],
@@ -344,7 +401,8 @@ _result_cache = OrderedDict()
 
 
 def _result_cache_key(model, version, path, kind, connector_mode, preview_dir,
-                      connector_target: bool | None = None, glyph_key=None):
+                      connector_target: bool | None = None, glyph_key=None,
+                      board_key=None):
     """构造结果缓存键；stat 失败返回 None（不读不写缓存，走完整流程）。
 
     键必须覆盖所有能让 FileResult 变化的输入：
@@ -363,7 +421,7 @@ def _result_cache_key(model, version, path, kind, connector_mode, preview_dir,
     if kind == "gerber":
         return (str(path), st.st_mtime_ns, st.st_size, model, version)
     return (str(path), st.st_mtime_ns, st.st_size, model, version, connector_mode,
-            connector_target, glyph_key, str(preview_dir))
+            connector_target, glyph_key, board_key, str(preview_dir))
 
 
 def _cacheable_result(result: FileResult) -> bool:
@@ -417,6 +475,8 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
         if kind == "jg" and connector_mode and "gko1" in path.stem.lower():
             connector_target = _is_connector_target(
                 path, checks.sibling_dxf_names(path.parent, sibling_cache))
+        board_ref = None
+        board_key = None
         if glyph_reference is not None:
             reference = glyph_reference
             glyph_key = tuple((round(p[0], 6), round(p[1], 6)) for p in glyph_reference)
@@ -425,8 +485,11 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
         else:
             reference = None
             glyph_key = None
+        board_reason = ""
+        if kind == "jg" and (_is_bottom(path.name) or _is_top(path.stem)):
+            board_ref, board_key, board_reason = _board_reference(path)
         key = (_result_cache_key(model, version, path, kind, connector_mode, preview_dir,
-                                 connector_target, glyph_key)
+                                 connector_target, glyph_key, board_key)
                if kind in ("jg", "gerber") else None)
         hit = _cached_result(key)
         if hit is not None:
@@ -447,7 +510,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                     res.checks = _parse_failure_checks(dxf_error, "jg")
                 else:
                     issues, details = _jg_checks(doc, path, connector_mode, connector_target,
-                                                 reference)
+                                                 reference, board_ref, board_reason)
                     res.issues = issues
                     res.status = _status(issues)
                     res.checks = details

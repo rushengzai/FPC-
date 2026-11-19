@@ -626,6 +626,102 @@ def _has_glyph_band(doc):
     return bool(_edge_glyph_groups(_marker_centers(doc), _bbox(points)))
 
 
+BOARD_ORIENT_MIN_FEATURES = 3
+BOARD_ORIENT_MIN_HITS = 0.6
+BOARD_ORIENT_MARGIN = 0.15
+
+
+def _circle_features(doc):
+    """非文字圆特征：[(radius_rounded, x, y)]。"""
+    feats = []
+    for e in _iter_entities(doc):
+        if e.dxftype() != "CIRCLE":
+            continue
+        try:
+            r = float(e.dxf.radius)
+            c = e.dxf.center
+        except Exception:
+            continue
+        if TEXT_MARKER_R_MIN <= r <= TEXT_MARKER_R_MAX:
+            continue
+        feats.append((round(r, 3), c.x, c.y))
+    return feats
+
+
+def _transform_points(pts, mirror, rot):
+    out = []
+    for x, y in pts:
+        if mirror:
+            x = -x
+        if rot == 90:
+            x, y = -y, x
+        elif rot == 180:
+            x, y = -x, -y
+        elif rot == 270:
+            x, y = y, -x
+        out.append((x, y))
+    return out
+
+
+def _bbox_center(pts):
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+
+
+def _aligned_coverage(src, dst):
+    """bbox 中心对齐后的双向覆盖率。"""
+    if not src or not dst:
+        return 0.0
+    sx, sy = _bbox_center(src)
+    dx, dy = _bbox_center(dst)
+    moved = [(p[0] - sx + dx, p[1] - sy + dy) for p in src]
+    return min(_match_ratio(moved, dst), _match_ratio(dst, moved))
+
+
+def _best_coverage(pts, ref, mirror):
+    best = 0.0
+    for rot in (0, 90, 180, 270):
+        transformed = _transform_points(pts, mirror, rot)
+        best = max(best, _aligned_coverage(transformed, ref))
+    return best
+
+
+def _board_orientation_from_doc(doc, ref_feats):
+    """用共有非文字圆判断本图相对基准 GKO 的板向。
+
+    返回 (kind, evidence)：kind 为 "同向" / "镜像" / None（无法定向）。
+    矩形四角、重复孔列等对称布局同向与镜像匹配接近，会返回无法定向。
+    """
+    if doc is None or not ref_feats:
+        return None, ""
+    feats = _circle_features(doc)
+    by_radius = defaultdict(list)
+    for r, x, y in feats:
+        by_radius[r].append((x, y))
+    ref_by_radius = defaultdict(list)
+    for r, x, y in ref_feats:
+        ref_by_radius[r].append((x, y))
+    common = [r for r in by_radius if r in ref_by_radius]
+    if not common:
+        return None, ""
+    best_r = max(common, key=lambda r: min(len(by_radius[r]), len(ref_by_radius[r])))
+    pts = by_radius[best_r]
+    ref = ref_by_radius[best_r]
+    if min(len(pts), len(ref)) < BOARD_ORIENT_MIN_FEATURES:
+        return None, ""
+    same = _best_coverage(pts, ref, mirror=False)
+    mirrored = _best_coverage(pts, ref, mirror=True)
+    if max(same, mirrored) < BOARD_ORIENT_MIN_HITS:
+        return None, f"板向无法定向（共有 r={best_r:g}mm 孔匹配不足）"
+    if abs(same - mirrored) < BOARD_ORIENT_MARGIN:
+        return None, (f"板向无法定向（r={best_r:g}mm 孔组同向/镜像匹配接近："
+                      f"{same:.0%}/{mirrored:.0%}）")
+    if mirrored > same:
+        return "镜像", f"板向相对基准镜像（r={best_r:g}mm 共有孔匹配 {mirrored:.0%}）"
+    return "同向", f"板向相对基准同向（r={best_r:g}mm 共有孔匹配 {same:.0%}）"
+
+
 def _x_region_label(doc):
     """可见图形的 X 坐标区：正区 / 负区 / 跨零，附实测范围。"""
     points = _visible_points(doc)
