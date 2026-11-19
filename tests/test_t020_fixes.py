@@ -40,8 +40,9 @@ class TestPinWidth(unittest.TestCase):
         pins = [(2.5, 2.5), (248.5, 2.5), (2.5, 157.5), (248.5, 157.5)]
         with tempfile.TemporaryDirectory() as td:
             _result, detail = _board(_build(td, pins))
-        self.assertEqual(detail.verdict, "pass")
-        self.assertIn("还原板宽 251.00mm", detail.evidence)
+        self.assertEqual(detail.verdict, "fail")
+        self.assertIn("板宽不符", detail.evidence)
+        self.assertIn("251.00mm", detail.evidence)
 
     def test_one_row_shifted_is_inconsistent(self):
         pins = [(2.5, 2.5), (248.5, 2.5), (2.5, 157.5), (247.5, 157.5)]

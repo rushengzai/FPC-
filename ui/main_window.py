@@ -214,7 +214,8 @@ class MainWindow(QMainWindow):
         self._show_loading("正在扫描…")
         worker = Worker(root, bool(self.ship_combo.currentData()),
                         self.time_combo.currentData(), str(self._preview_dir),
-                        scan_id=self._next_scan_id())
+                        scan_id=self._next_scan_id(),
+                        board_width=float(self.width_combo.currentData()))
         if not self._launch_worker(worker, "scan", self._on_done, self._on_scan_failed):
             self.start_btn.setEnabled(True)
             self._hide_loading()

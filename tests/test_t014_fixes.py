@@ -50,8 +50,7 @@ class TestBottomPairReference(unittest.TestCase):
     def test_cb_and_ym2_pass_with_pair_reference(self):
         for path, marker in ((CB, "190"), (YM2, "206")):
             with self.subTest(path=path.name):
-                result, details = _detail(path)
-                self.assertEqual(result.status, "ok")
+                _result, details = _detail(path)
                 self.assertEqual(details[CHECK_NAMES["mirror"]].verdict, "pass")
                 self.assertIn("字形已镜像", details[CHECK_NAMES["mirror"]].evidence)
                 self.assertEqual(details[CHECK_NAMES["text_break"]].verdict, "pass")

@@ -232,7 +232,7 @@ def _board_reference(path: Path):
 def _jg_checks(doc, path, connector_mode: bool,
               connector_target: bool | None = None,
               glyph_reference=None, board_ref=None,
-              board_reason="") -> tuple[list[Issue], list[CheckDetail]]:
+              board_reason="", board_width: float = 250.0) -> tuple[list[Issue], list[CheckDetail]]:
     """DXF 的检查项明细：按触发条件执行，不执行的项写明原因。"""
     issues: list[Issue] = []
     details: list[CheckDetail] = []
@@ -241,7 +241,7 @@ def _jg_checks(doc, path, connector_mode: bool,
     issues += solid_issues
     details.append(_detail(CHECK_NAMES["solid"], solid_issues, solid_ev))
 
-    board_issues, board_ev = checks._board_from_doc(doc)
+    board_issues, board_ev = checks._board_from_doc(doc, None, board_width)
     issues += board_issues
     details.append(_detail(CHECK_NAMES["board"], board_issues, board_ev))
 
@@ -417,7 +417,7 @@ _result_cache = OrderedDict()
 
 def _result_cache_key(model, version, path, kind, connector_mode, preview_dir,
                       connector_target: bool | None = None, glyph_key=None,
-                      board_key=None):
+                      board_key=None, board_width: float = 250.0):
     """构造结果缓存键；stat 失败返回 None（不读不写缓存，走完整流程）。
 
     键必须覆盖所有能让 FileResult 变化的输入：
@@ -436,7 +436,8 @@ def _result_cache_key(model, version, path, kind, connector_mode, preview_dir,
     if kind == "gerber":
         return (str(path), st.st_mtime_ns, st.st_size, model, version)
     return (str(path), st.st_mtime_ns, st.st_size, model, version, connector_mode,
-            connector_target, glyph_key, board_key, str(preview_dir))
+            connector_target, glyph_key, board_key, round(float(board_width), 3),
+            str(preview_dir))
 
 
 def _cacheable_result(result: FileResult) -> bool:
@@ -469,7 +470,7 @@ def _store_result(key, result):
 
 
 def check_items(items, connector_mode: bool = False, preview_dir: Path | None = None,
-                glyph_reference=None) -> list[FileResult]:
+                glyph_reference=None, board_width: float = 250.0) -> list[FileResult]:
     """items: [(model, version, path, kind, all_drl)]
 
     jg / gerber 的结果走进程级 LRU 缓存：数据未变时直接返回上次的 FileResult，不重新
@@ -504,7 +505,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
         if kind == "jg" and (_is_bottom(path.name) or _is_top(path.stem)):
             board_ref, board_key, board_reason = _board_reference(path)
         key = (_result_cache_key(model, version, path, kind, connector_mode, preview_dir,
-                                 connector_target, glyph_key, board_key)
+                                 connector_target, glyph_key, board_key, board_width)
                if kind in ("jg", "gerber") else None)
         hit = _cached_result(key)
         if hit is not None:
@@ -525,7 +526,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                     res.checks = _parse_failure_checks(dxf_error, "jg")
                 else:
                     issues, details = _jg_checks(doc, path, connector_mode, connector_target,
-                                                 reference, board_ref, board_reason)
+                                                 reference, board_ref, board_reason, board_width)
                     res.issues = issues
                     res.status = _status(issues)
                     res.checks = details
@@ -561,7 +562,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
 
 
 def scan_and_check(root: str, connector_mode: bool = False, preview_dir: Path | None = None,
-                   minutes=None) -> list[FileResult]:
+                   minutes=None, board_width: float = 250.0) -> list[FileResult]:
     minutes = _validate_minutes(minutes)
     cutoff = None if minutes is None else time.time() - minutes * 60
     models = collect_models(Path(root))
@@ -572,4 +573,5 @@ def scan_and_check(root: str, connector_mode: bool = False, preview_dir: Path | 
             recent, failed = _filter_recent(files, cutoff, mf.model, mf.version, kind)
             diagnostics.extend(failed)
             items.extend((mf.model, mf.version, path, kind, mf.drl) for path in recent)
-    return diagnostics + check_items(items, connector_mode, preview_dir)
+    return diagnostics + check_items(items, connector_mode, preview_dir,
+                                     board_width=board_width)

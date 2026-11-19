@@ -84,6 +84,12 @@ def build_ui(win) -> None:
     win.ship_combo.addItem("连片出货", True)
     row2.addWidget(win.ship_combo)
     row2.addSpacing(12)
+    row2.addWidget(QLabel("订单板宽："))
+    win.width_combo = QComboBox()
+    win.width_combo.addItem("250 mm", 250.0)
+    win.width_combo.addItem("260 mm", 260.0)
+    row2.addWidget(win.width_combo)
+    row2.addSpacing(12)
     row2.addWidget(QLabel("时间范围："))
     win.time_combo = QComboBox()
     for label, minutes in TIME_OPTIONS:

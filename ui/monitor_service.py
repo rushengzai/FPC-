@@ -25,6 +25,7 @@ class MonitorService:
         self.first_tick_done = False
         self.notify_on_results = True
         self.queued_stamps: dict = {}
+        self._board_width = 250.0
         # 旧 Worker 线程清理期间 start_incremental 会被 busy 拒绝：先排队，线程退出后重试。
         self._deferred = None  # (items, stamps, notify, retries)
 
@@ -35,6 +36,13 @@ class MonitorService:
             return bool(self._host.ship_combo.currentData())
         except Exception:
             return False
+
+    def _host_board_width(self) -> float:
+        """启动监控时记录的订单板宽；本次监控会话内保持不变。"""
+        try:
+            return float(self._host.width_combo.currentData())
+        except Exception:
+            return 250.0
 
     def status_text(self) -> str:
         root = self._host.path_edit.text().strip()
@@ -86,6 +94,7 @@ class MonitorService:
             QMessageBox.warning(host, "路径无效", "请选择存在的扫描目录。")
             host._set_mode(False)
             return
+        self._board_width = self._host_board_width()
         self.state.reset()
         self.active = True
         self.first_tick_done = False
@@ -259,7 +268,8 @@ class MonitorService:
         self.queued_stamps = dict(stamps)
         self.notify_on_results = bool(notify)
         worker = Worker(items=items, connector=bool(host.ship_combo.currentData()),
-                        preview_dir=str(host._preview_dir), scan_id=self._scans.next_scan_id())
+                        preview_dir=str(host._preview_dir), scan_id=self._scans.next_scan_id(),
+                        board_width=self._board_width)
         return self._scans.launch(worker, "incremental",
                                   self.on_incremental_done, self.on_incremental_failed)
 

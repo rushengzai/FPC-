@@ -15,8 +15,8 @@ from helpers import make_dxf_doc
 def _build(td, missing=None, circle_only=False):
     def build(doc):
         msp = doc.modelspace()
-        msp.add_lwpolyline([(0, 0), (240, 0), (240, 180), (0, 180)], close=True)
-        for x, y in [(2.5, 2.5), (237.5, 2.5), (2.5, 177.5), (237.5, 177.5)]:
+        msp.add_lwpolyline([(0, 0), (250, 0), (250, 180), (0, 180)], close=True)
+        for x, y in [(2.5, 2.5), (247.5, 2.5), (2.5, 177.5), (247.5, 177.5)]:
             msp.add_circle((x, y), 1.0)
         for c in range(5):
             for r in range(3):
@@ -34,8 +34,8 @@ def _build(td, missing=None, circle_only=False):
 def _build_no_array(td):
     def build(doc):
         msp = doc.modelspace()
-        msp.add_lwpolyline([(0, 0), (240, 0), (240, 180), (0, 180)], close=True)
-        for x, y in [(2.5, 2.5), (237.5, 2.5), (2.5, 177.5), (237.5, 177.5)]:
+        msp.add_lwpolyline([(0, 0), (250, 0), (250, 180), (0, 180)], close=True)
+        for x, y in [(2.5, 2.5), (247.5, 2.5), (2.5, 177.5), (247.5, 177.5)]:
             msp.add_circle((x, y), 1.0)
     return make_dxf_doc(td, "M.dxf", build)
 

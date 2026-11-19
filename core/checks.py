@@ -1082,6 +1082,7 @@ ARRAY_MIN_POINTS = 9
 BOARD_PIN_RADIUS_MIN = 0.95
 BOARD_PIN_RADIUS_MAX = 1.05
 BOARD_PIN_EDGE = 2.5
+BOARD_WIDTH_SUSPECT = 300.0
 ARRAY_MATCH_TOL = 0.15
 
 
@@ -1261,12 +1262,8 @@ def _array_gap_from_doc(doc):
     return None
 
 
-def _board_width_from_pins(doc):
-    """用上下两排定位孔（半径约 1.0mm）的中心距还原板宽。
-
-    返回 (width, evidence)；定位孔不足、不成两排或两排孔距不一致时返回
-    (None, 原因)，由调用方退回包围盒宽度，不凭局部孔对直接判板宽。
-    """
+def _pins_from_doc(doc):
+    """半径约 1.0mm 的定位孔圆心。"""
     pins = []
     for e in _iter_entities(doc):
         if e.dxftype() != "CIRCLE":
@@ -1278,25 +1275,85 @@ def _board_width_from_pins(doc):
             continue
         if BOARD_PIN_RADIUS_MIN <= r <= BOARD_PIN_RADIUS_MAX:
             pins.append((c.x, c.y))
+    return pins
+
+
+def _collinear_rows(pins, tol=0.02):
+    """把定位孔按共线分成若干排：[(方向, 成员点, 排内跨度)]。"""
+    rows = []
+    used = set()
+    total = len(pins)
+    for i in range(total):
+        if i in used:
+            continue
+        best = None
+        for j in range(i + 1, total):
+            if j in used:
+                continue
+            dx = pins[j][0] - pins[i][0]
+            dy = pins[j][1] - pins[i][1]
+            length = math.hypot(dx, dy)
+            if length < 1.0:
+                continue
+            ux, uy = dx / length, dy / length
+            members = [i, j]
+            for k in range(total):
+                if k in (i, j) or k in used:
+                    continue
+                px = pins[k][0] - pins[i][0]
+                py = pins[k][1] - pins[i][1]
+                if abs(px * uy - py * ux) <= tol:
+                    members.append(k)
+            if best is None or len(members) > len(best[2]):
+                best = (ux, uy, members)
+        if best is None:
+            continue
+        ux, uy, members = best
+        proj = sorted((pins[k][0] - pins[i][0]) * ux + (pins[k][1] - pins[i][1]) * uy
+                      for k in members)
+        rows.append((ux, uy, [pins[k] for k in members], proj[-1] - proj[0]))
+        used.update(members)
+    return rows
+
+
+def _board_width_from_pins(doc):
+    """用上下两排定位孔（半径约 1.0mm）的中心距还原板宽。
+
+    先按共线关系分排，再要求存在一条平行的第二排且两排跨度一致；这样
+    旋转后不打乱判定，同一排孔也不能同时充当上、下两排。返回
+    (width, evidence, state)，state 为 ok / absent / inconsistent。
+    """
+    pins = _pins_from_doc(doc)
     if len(pins) < 4:
         return None, "", "absent"
-    ys = [p[1] for p in pins]
-    ymin, ymax = min(ys), max(ys)
-    bottom = [p for p in pins if abs(p[1] - ymin) <= 0.01]
-    top = [p for p in pins if abs(p[1] - ymax) <= 0.01]
-    if len(bottom) < 2 or len(top) < 2:
-        return None, "定位孔不成上下两排，板宽无法从本图确认", "inconsistent"
-    span_b = max(p[0] for p in bottom) - min(p[0] for p in bottom)
-    span_t = max(p[0] for p in top) - min(p[0] for p in top)
-    if abs(span_b - span_t) > 0.01:
-        return None, (f"两排定位孔间距不一致（下排 {span_b:.2f}mm、上排 {span_t:.2f}mm），"
+    rows = _collinear_rows(pins)
+    if len(rows) < 2:
+        return None, "定位孔只有一排，板宽无法从本图确认", "inconsistent"
+    main = max(rows, key=lambda r: len(r[2]))
+    second = None
+    for row in rows:
+        if row is main:
+            continue
+        if abs(main[0] * row[1] - main[1] * row[0]) > 0.01:
+            continue
+        px, py = main[2][0]
+        qx, qy = row[2][0]
+        if abs((qx - px) * (-main[1]) + (qy - py) * main[0]) < 1.0:
+            continue
+        second = row
+        break
+    if second is None:
+        return None, "定位孔不成上下两排（缺少平行第二排），板宽无法从本图确认", "inconsistent"
+    if abs(main[3] - second[3]) > 0.01:
+        return None, (f"两排定位孔间距不一致（{main[3]:.2f}mm / {second[3]:.2f}mm），"
                       f"板宽无法从本图确认"), "inconsistent"
-    width = span_b + 2 * BOARD_PIN_EDGE
+    width = main[3] + 2 * BOARD_PIN_EDGE
     return width, (f"按定位孔中心距还原板宽 {width:.2f}mm"
-                   f"（两排孔距 {span_b:.2f}mm，孔径约 1.0mm，边距 {BOARD_PIN_EDGE:.2f}mm）"), "ok"
+                   f"（两排孔距 {main[3]:.2f}mm，孔径约 1.0mm，边距 {BOARD_PIN_EDGE:.2f}mm）"), "ok"
 
 
-def _board_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
+def _board_from_doc(doc, dxf_error=None,
+                  board_width: float = 250.0) -> tuple[list[Issue], str]:
     """整板判定：只算可见图形，隐藏图层上另有超宽图形时转人工确认。
 
     三档口径（阈值 config.BOARD_MIN_WIDTH）：
@@ -1326,15 +1383,22 @@ def _board_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
     if pin_state == "inconsistent":
         return [Issue("board", pin_evidence)], ""
     if pin_width is not None:
-        if pin_width < min_width:
+        deviation = pin_width - board_width
+        if abs(deviation) > 0.01:
             return [Issue("board",
-                          f"按定位孔还原板宽 {pin_width:.1f}mm，不满足整板 {min_width:.0f}mm 要求，"
-                          f"疑似单 PCS")], ""
+                          f"板宽不符：要求 {board_width:.2f}mm，实测 {pin_width:.2f}mm，"
+                          f"偏差 {deviation:+.2f}mm；{pin_evidence}")], ""
         array_issue = _array_gap_from_doc(doc)
         if array_issue is not None:
-            array_issue.message = array_issue.message + f"；{pin_evidence}"
+            array_issue.message = (array_issue.message + f"；{pin_evidence}；"
+                                   f"要求 {board_width:.2f}mm，实测 {pin_width:.2f}mm，"
+                                   f"偏差 {deviation:+.2f}mm")
             return [array_issue], ""
-        return [], pin_evidence
+        return [], (f"{pin_evidence}；要求 {board_width:.2f}mm，实测 {pin_width:.2f}mm，"
+                    f"偏差 {deviation:+.2f}mm")
+    if width > BOARD_WIDTH_SUSPECT:
+        return [Issue("board",
+                      "无可靠定位孔且可见范围异常超宽，板宽无法从本图确认")], ""
     if width >= min_width:
         array_issue = _array_gap_from_doc(doc)
         if array_issue is not None:

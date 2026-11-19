@@ -31,11 +31,13 @@ class Worker(QObject):
     finished = Signal(int, object)
     failed = Signal(int, str)
 
-    def __init__(self, root=None, connector=False, minutes=None, preview_dir=None, items=None, scan_id=0):
+    def __init__(self, root=None, connector=False, minutes=None, preview_dir=None, items=None,
+                 scan_id=0, board_width=250.0):
         super().__init__()
         self.root = root
         self.connector = connector
         self.minutes = minutes
+        self.board_width = float(board_width)
         self.preview_dir = preview_dir
         self.items = items
         self.scan_id = scan_id
@@ -43,9 +45,11 @@ class Worker(QObject):
     def run(self):
         try:
             if self.items is not None:
-                results = check_items(self.items, self.connector, Path(self.preview_dir))
+                results = check_items(self.items, self.connector, Path(self.preview_dir),
+                                      board_width=self.board_width)
             else:
-                results = scan_and_check(self.root, self.connector, Path(self.preview_dir), self.minutes)
+                results = scan_and_check(self.root, self.connector, Path(self.preview_dir),
+                                         self.minutes, board_width=self.board_width)
         except Exception as exc:
             _log_exception(exc)
             self.failed.emit(self.scan_id, f"{type(exc).__name__}: {exc}")
