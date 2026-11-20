@@ -16,3 +16,7 @@ build/*
 !build/build_all.bat
 !build/installer.iss
 !build/version.py
+
+# 本地工具产物（Multica 项目元数据、快捷创建临时文件）
+.multica/
+quick-create-*
