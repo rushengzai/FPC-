@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FPC 工程自检 · 交互演示</title>
+<style>
+*{box-sizing:border-box} :root{--ink:#1e3533;--muted:#5c706c;--line:#d6dfda;--green:#116b56;--pale:#ecf5ef;--red:#ad3e30}
+body{margin:0;background:#f1f4f0;color:var(--ink);font:14px/1.55 "Microsoft YaHei UI","Microsoft YaHei",sans-serif} button,select{font:inherit;color:inherit}button{cursor:pointer}button:focus-visible,select:focus-visible,tr:focus-visible{outline:3px solid #429d89;outline-offset:-3px}
+.bar{height:69px;background:#133e35;color:white;display:flex;align-items:center;justify-content:space-between;padding:0 3.4vw}.brand{display:flex;align-items:center;gap:13px}.mark{height:42px;width:auto}.brand b{font-size:20px;letter-spacing:.4px}.company{font-size:12px;color:#c7d9ce;border-left:1px solid #608075;padding-left:16px}.mode{color:#d6e7dc;font-size:13px}.mode-button{background:transparent;color:#d6e7dc;border:1px solid #638579;border-radius:4px;padding:5px 10px;font-size:12px}.mode-button:hover{background:#245347}
+main{max-width:1560px;margin:auto;padding:25px 3.4vw 30px}.head,.row,.files-head,.detail-head,.foot{display:flex;align-items:center;justify-content:space-between;gap:12px}h1,h2,h3,p{margin:0}h1{font-size:27px;letter-spacing:-.6px}h2{font-size:18px}h3{font-size:15px}.demo,.time,.sub{color:var(--muted);font-size:12px}.controls{margin:15px 0 22px;padding:14px 18px;background:#fff;border:1px solid var(--line);border-radius:8px;display:flex;align-items:end;gap:16px}.controls label{display:grid;gap:5px;color:var(--muted);font-size:12px}.path{flex:1;min-width:0}.field,select{height:35px;background:#f8faf8;border:1px solid #ced9d3;border-radius:5px;padding:6px 10px;color:var(--ink);font-size:13px}.field{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.primary,.next{border:1px solid var(--green);border-radius:5px;font-weight:600;padding:7px 14px;min-height:35px}.primary{background:var(--green);color:white}.primary:hover{background:#0e5746}.next{background:white;color:var(--green)}button:disabled{cursor:default;opacity:.48}.board{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr);gap:16px;align-items:stretch}.panel{background:white;border:1px solid var(--line);border-radius:9px;overflow:hidden;min-width:0}.files-head,.detail-head{padding:18px 20px 14px}.sub{margin-top:3px}.batch{font:600 14px Consolas,monospace;color:var(--green)}.counts{display:flex;gap:6px;padding:1px 20px 15px;flex-wrap:wrap}.count,.badge{border-radius:4px;padding:3px 8px;font-size:12px;font-weight:600;white-space:nowrap}.count{background:#edf3ef;color:#35584b}.bad{background:#faeae4;color:#9b392a}.good{background:#e7f2e9;color:#29694b}.warn{background:#fbefcf;color:#785511}
+table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}th{background:#f4f7f4;font-weight:500;color:var(--muted);font-size:12px}td,th{padding:12px 10px;border-top:1px solid #e5ebe6}td:first-child,th:first-child{padding-left:20px}td:last-child{padding-right:14px}.file{font:600 13px Consolas,monospace}.files tbody tr{cursor:pointer}.files tbody tr:hover{background:#f3f8f3}.files tr.sel{background:#eaf4ee;box-shadow:inset 3px 0 var(--green)}.muted{color:var(--muted)}.detail-head{border-bottom:1px solid var(--line)}.detail-head h2{font:600 22px Consolas,monospace}.inside{padding:15px 20px}.finding{display:flex;gap:9px;padding:11px 0;align-items:flex-start}.finding p{font-size:13px;color:#485f59;margin-top:3px}.preview{background:#14362f;border-radius:5px;overflow:hidden;position:relative;margin-top:4px;color:#d0e7d9}.preview svg{display:block;width:100%;height:173px}.caption{padding:7px 11px;font:12px Consolas,"Microsoft YaHei",sans-serif;background:#103027;color:#bbd6c7}.foot{border-top:1px solid var(--line);padding:12px 20px}.hidden{display:none!important}.message{padding:14px 20px;background:#e6f2e8;color:#285d46;border-radius:6px;margin-bottom:14px}
+@media(max-width:950px){.controls{flex-wrap:wrap}.path{flex-basis:100%}.board{grid-template-columns:1fr 1.05fr}td,th{padding:10px 6px}.files-head,.detail-head,.inside,.foot{padding-left:12px;padding-right:12px}}
+@media(max-width:720px){.board{grid-template-columns:1fr}.company{display:none}.head{align-items:start;flex-wrap:wrap}main{padding:15px}.controls{gap:8px}.primary{margin-left:auto}.files-head,.detail-head{padding:14px}}
+.open-drawing{position:absolute;inset:0;width:100%;border:0;background:transparent;cursor:zoom-in;text-align:right;padding:8px;display:flex;align-items:flex-start;justify-content:flex-end}
+.open-drawing span,.viewer button{background:#244d42;color:white;border:1px solid #68917f;border-radius:4px;padding:5px 10px;font-size:13px}
+.viewer{position:fixed;inset:0;z-index:10;width:100%;height:100%;display:flex;flex-direction:column;background:#14362f;color:#e8f4eb}
+.viewer header,.viewer footer{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 20px;background:#0e2e26}.viewer header strong{margin-right:auto}.viewer footer{justify-content:center}.stage{flex:1;min-height:0;overflow:hidden;touch-action:none;cursor:grab}.stage:active{cursor:grabbing}.stage svg{width:100%;height:100%;display:block}.viewer button:hover{background:#33624f}
+.file-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.text-action{background:transparent;border:0;border-bottom:1px solid #9ebfb0;padding:3px 0;font-weight:600;color:var(--green)}
+.message{background:#f9f0da;color:#674e20}
+.history{display:block;margin-top:4px;font-size:11px;color:#63716d}
+.folder{width:min(460px,92vw);padding:0;color:var(--ink);border:1px solid var(--line);border-radius:9px}.folder::backdrop{background:#132f2880}
+.folder header,.folder .folder-path{padding:12px 18px;border-bottom:1px solid var(--line)}.folder header{display:flex;justify-content:space-between;align-items:center}.folder ul{list-style:none;margin:10px;padding:0}.folder li{padding:7px 12px;font:14px Consolas,monospace}.folder li[aria-current]{background:#e2f1e8;border-left:3px solid var(--green);font-weight:700}
+.evidence-choice{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--muted);margin-top:8px}.evidence-choice select{height:29px;padding:2px 8px}.comparison{margin-top:12px;color:var(--muted);font-size:13px;border-top:1px solid var(--line);padding-top:10px}
+.detail-head h2{overflow-wrap:anywhere}.detail-head>div:first-child{min-width:0}.files td:first-child{overflow-wrap:anywhere}.counts{row-gap:6px}#pendingConditions{margin:-10px 0 15px}.conditions{font-size:12px;color:var(--muted);margin:0 20px 12px;padding-bottom:10px;border-bottom:1px solid #edf1ed}.locked-note{color:#785511}
+</style>
+<header class="bar"><div class="brand"><img class="mark" src="../assets/logo_xy.png" alt="鑫盈通达公司 Logo"><b>FPC 工程自检</b><span class="company">鑫盈通达</span></div><div class="mode"><span id="modeText">●　手动扫描</span><button class="mode-button" id="monitorToggle">监控状态演示</button></div></header>
+<main>
+<div class="head"><h1>文件复核</h1><span class="demo">交互演示 · 示例数据</span></div>
+<section class="controls" aria-label="扫描条件"><label class="path">扫描目录<span class="field">D:&#92;工程资料&#92;XY-240618&#92;B0</span></label><label>出货方式<select id="ship"><option>连片出货</option><option>单 PCS 出货</option></select></label><label>订单板宽<select id="width"><option value="250">250 mm</option><option value="260">260 mm</option></select></label><label>时间范围<select id="range"><option>全部时间</option><option>最近 1 小时</option></select></label><button class="primary" id="scan">⟳　重新扫描当前目录</button></section>
+<p id="pendingConditions" class="sub hidden" role="status"></p>
+<p id="message" class="message hidden" role="status"></p>
+<div class="board"><section class="panel"><div class="files-head"><div><h2>文件清单</h2><div class="sub">当前料号　<span class="batch">XY-240618 / B0</span></div></div><span id="time" class="time">上次扫描 14:32:06</span></div><div id="counts" class="counts"></div>
+<p id="appliedConditions" style="margin:0 20px 12px;color:var(--muted)"></p>
+<table class="files"><thead><tr><th>文件名</th><th>状态</th><th>问题摘要</th></tr></thead><tbody id="list"></tbody></table></section>
+<section class="panel"><div class="detail-head"><div><div class="sub">当前文件</div><h2 id="name"></h2></div><div class="file-actions"><button class="text-action" id="showFolder">在文件夹中定位</button><span id="badge" class="badge"></span></div></div><div class="inside"><h3 id="heading"></h3><div id="findings"></div><button class="text-action hidden" id="showIssue">看位置　↗</button>
+<div id="preview" class="preview">
+<svg viewBox="0 0 520 178" role="img" aria-label="四拼 JG 切割轮廓示意。虚框标出待复核单元，绿色圆圈表示已识别的连接位。">
+<defs>
+ <pattern id="grid" width="10" height="10" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".45" fill="#53786b"/></pattern>
+ <g id="tool-hole" fill="none" stroke="#97bfac" stroke-width=".55"><circle r="3.2"/><circle r="1.45"/><path d="M-4.8 0h2m5.6 0h2M0-4.8v2m0 5.6v2"/></g>
+ <g id="part-interior" fill="none" stroke="#6fa490" stroke-width=".62">
+  <rect x="4" y="12" width="14" height="11" rx="4.7"/><rect x="7" y="15" width="8" height="5" rx="2.5"/>
+  <path d="M28 10h8l16 13q2 2 5 2h33l13 10h15M28 13h7l16 13q2 2 5 2h33l13 10h16"/>
+  <rect x="119" y="31" width="11" height="14" rx="2"/><circle cx="134" cy="29" r="1.3"/><circle cx="134" cy="47" r="1.3"/>
+ </g>
+ <path id="outline-upper" d="M0 16V12Q0 4 8 4h30q4 0 7 3l8 7q2 2 6 2h30q4 0 7 3l5 4q2 2 6 2h28q5 0 5 5v6.3"/>
+ <path id="outline-lower" d="M140 39.7V47q0 5-5 5h-29q-4 0-7-3l-7-6q-2-2-5-2H49q-4 0-7-3l-8-7q-2-2-5-2H8q-8 0-8-7v-2.6"/>
+ <g id="unit" fill="none" stroke="#d3eeda" stroke-width="1.05" stroke-linejoin="round"><use href="#outline-upper"/><use href="#outline-lower"/><use href="#part-interior"/></g>
+ <g id="unit-four"><use href="#unit"/><path d="M24 4h3.4M111 52h3.4" fill="none" stroke="#14362f" stroke-width="2.2"/></g>
+</defs>
+<rect width="520" height="178" fill="url(#grid)"/>
+<g id="connectorScene">
+<g fill="none" stroke="#83a999" stroke-width=".85"><rect x="60" y="15" width="400" height="148" rx="5"/><rect x="64" y="19" width="392" height="140" rx="3" stroke-width=".45"/>
+ <use href="#tool-hole" x="71" y="26"/><use href="#tool-hole" x="449" y="26"/><use href="#tool-hole" x="71" y="152"/><use href="#tool-hole" x="449" y="152"/>
+</g>
+<g fill="#9fbfae" font-family="Consolas,monospace" font-size="4"><text x="92" y="31">A1</text><text x="278" y="31">A2</text><text x="92" y="93">B1</text><text x="278" y="93">B2</text></g>
+<use href="#unit" x="90" y="28"/><use href="#unit-four" x="276" y="28"/><use href="#unit-four" x="90" y="90"/><use href="#unit" x="276" y="90"/>
+<g id="annotations">
+ <g id="unit-frames" fill="none" stroke="#ffae80" stroke-width=".9" stroke-dasharray="4 2">
+  <rect data-unit="A1" x="85" y="29" width="151" height="55" rx="3"/>
+  <rect data-unit="B2" x="271" y="91" width="151" height="55" rx="3"/>
+ </g>
+ <g fill="none" stroke="#7afac9" stroke-width="1"><circle cx="90" cy="45.7" r="3.4"/><circle cx="230" cy="66" r="3.4"/><circle cx="276" cy="107.7" r="3.4"/><circle cx="416" cy="128" r="3.4"/></g>
+</g>
+</g>
+<g id="mirrorScene" class="hidden">
+ <defs>
+  <g id="ctOutline" fill="none" stroke-linejoin="round">
+   <path d="M42 80q0-9 9-9h36l13-16h39q5 0 9 5l12 16h30q6 0 6 6v15q0 6-6 6h-41l-16-20h-23l-15 15H51q-9 0-9-9z"/>
+   <circle cx="55" cy="84" r="4"/><circle cx="185" cy="89" r="3"/>
+  </g>
+ </defs>
+ <g stroke="#95b9a8" stroke-width=".9"><path d="M20 133H501m-6-3 6 3-6 3M260 157V21m-3 6 3-6 3 6" fill="none"/></g>
+ <circle cx="260" cy="133" r="2.5" fill="#dceee2"/>
+ <g font-size="8" fill="#bed7ca"><text x="266" y="149">原点 (0, 0)</text><text x="266" y="28">Y · X=0 基准线</text><text x="487" y="145">+X</text></g>
+ <use href="#ctOutline" stroke="#ffab87" stroke-width="1.7"/>
+ <path d="M62 80h22l15-16h39l15 19h26M62 85h25l16-16h33l15 19h28" fill="none" stroke="#df9f80" stroke-width=".9"/>
+ <use href="#ctOutline" transform="translate(520 0) scale(-1 1)" stroke="#8eb7a6" stroke-dasharray="3 2" stroke-width="1"/>
+ <g text-anchor="middle" font-size="9"><text x="119" y="42" fill="#ffc3a7">实际轮廓 · X 负区</text><text x="401" y="42" fill="#b1d3c3">翻转参考 · X 正区</text></g>
+</g>
+<g id="bottomScene" class="hidden">
+ <defs><g id="cbDots" fill="none" stroke="#e2eedd" stroke-width=".21"/></defs>
+ <g fill="none" stroke="#a9c7b6"><rect x="30" y="24" width="179" height="133" rx="5"/>
+  <use href="#tool-hole" x="40" y="34"/><use href="#tool-hole" x="199" y="147"/>
+  <path d="M75 55h42l14 17h48v20h-54l-14-16H75zM75 102h42l14 17h48v20h-54l-14-16H75z"/>
+ </g>
+ <use href="#cbDots" transform="translate(54 43) rotate(90) scale(1.65)"/>
+ <rect x="41" y="39" width="19" height="94" fill="none" stroke="#f8b77c" stroke-dasharray="3 2"/>
+ <text x="33" y="17" fill="#cddecf" font-size="9">整板 · 左侧字带</text>
+ <svg x="248" y="21" width="102" height="139" viewBox="41 39 19 94">
+  <use href="#cbDots" transform="translate(54 43) rotate(90) scale(1.65)"/>
+ </svg>
+ <path d="M244 21h110v139H244z" fill="none" stroke="#689783"/>
+ <g fill="#d5e8d9" font-size="10"><text x="367" y="74">字带局部</text><text x="367" y="94">DXF 导出方向</text></g>
+</g>
+</svg><div class="caption" id="drawingLegend"></div></div>
+<div id="bottomReview" class="hidden"><p class="comparison" id="mirrorVerdict"></p><div class="file-actions"><button id="acceptBottom" class="next">方向正确</button><button id="rejectBottom" class="next">需修改</button></div></div></div>
+<div class="foot"><span class="time" id="position"></span><button id="next" class="next">下一个异常文件　→</button></div></section></div></main>
+<section id="viewer" class="viewer hidden" role="dialog" aria-modal="true" aria-label="全屏查看标注图">
+<header><strong id="drawingTitle"></strong><button id="closeDrawing">退出全屏（Esc）</button></header>
+<div id="stage" class="stage"></div>
+<footer><button id="zoomOut" aria-label="缩小">−</button><output id="scale"></output><button id="zoomIn" aria-label="放大">＋</button><button id="fit">整图</button><button id="locate">定位单元</button></footer>
+</section>
+<dialog class="folder" id="folder" aria-labelledby="folderTitle"><header><h3 id="folderTitle">文件夹定位演示</h3><form method="dialog"><button class="next">关闭</button></form></header><div class="folder-path" id="folderPath"></div><ul id="folderFiles"></ul></dialog>
+<script>
+const files=[
+ {name:'GKO2.dxf',summary:'连接位数量不足',reason:'示例单元 A1、B2 各识别到 2 个连接位，每单元要求至少 4 个。',fixed:'本轮重新执行连接位检查，4 个单元各识别到 4 个连接位，满足要求。',image:true},
+ {name:'CT.dxf',summary:'顶层镜像异常',reason:'位置判定异常：实际轮廓全部位于 X=0 左侧，顶层应位于右侧。',image:true},
+ {name:'DRL.drl',summary:'文件读取失败',reason:'本轮未能读取导出文件，钻带比例尚未检查。',fixed:'文件已读取，钻带比例检查通过。',unread:true},
+ ...[['GKO.gbr','整板检查通过'],['CB.dxf','重线检查不通过'],['YM-2.dxf','底层镜像检查通过'],
+ ['XY-240618_1.0001.drl','缺少同料号 1:1 基准钻带'],['XY-240618_FR4.drl','局部补强钻带免查比例']].map(([name,summary])=>({name,summary}))
+];
+const el=id=>document.getElementById(id);
+let selected=0, rescanned=false, busy=false;
+let connectorVerdict='fail';
+let bottomReview='pending';
+let boardVerdict='pass';
+let monitoring=false;
+// 以空心小圆组成示例 DXF 的字带，整板和局部引用同一组实体。
+const glyphs={X:['101','101','010','101','101'],Y:['101','101','010','010','010'],'-':['000','000','111','000','000'],2:['111','001','111','100','111'],4:['101','101','111','001','001'],0:['111','101','101','101','111'],6:['111','100','111','101','111'],1:['010','110','010','010','111'],8:['111','101','111','101','111']};
+const sampleDots=[];
+Array.from('XY-240618').forEach((letter,i)=>glyphs[letter].forEach((line,y)=>Array.from(line).forEach((bit,x)=>{
+ if(bit==='1')sampleDots.push('<circle cx="'+(6*i+x)+'" cy="'+y+'" r=".38"/>');
+})));
+el('cbDots').innerHTML=sampleDots.join('');
+const groupOf = f => ({dxf:'JG',gbr:'GERBER',drl:'DRL'})[f.name.split('.').pop()];
+const statsReason='共 4 个单元、12 个断口，平均 3 个/单元，要求至少 4 个。此结果仅提供整图统计。';
+function hasUnitEvidence(){return selected===0 && el('unit-frames').childElementCount>0}
+function connectorReason(){return hasUnitEvidence()?files[0].reason:statsReason}
+const initialOrder = [0,1,4,2,6,3,5,7];
+const secondOrder = [1,4,2,6,0,3,5,7];
+const originalShip = el('ship').value, originalRange = el('range').value;
+const originalWidth = el('width').value;
+let appliedShip=originalShip, appliedRange=originalRange, appliedWidth=originalWidth;
+function showConditions(){
+ el('appliedConditions').textContent='本轮实际条件　'+appliedShip+' · 订单板宽 '+appliedWidth+' mm · '+appliedRange;
+ const changed=el('ship').value!==appliedShip || el('range').value!==appliedRange || el('width').value!==appliedWidth;
+ const hint=el('pendingConditions');
+ hint.classList.toggle('hidden',!changed);
+ hint.textContent='上方条件已更改，下方仍为上轮结果。'+(el('ship').value==='单 PCS 出货'?'单 PCS 复扫将跳过连接位检查。':'')+(el('width').value!==appliedWidth?' 板宽规格变化会重新判定整板。':'');
+}
+el('ship').onchange=el('range').onchange=el('width').onchange=showConditions;
+el('monitorToggle').onclick=()=>{
+ monitoring=!monitoring;
+ if(monitoring){
+  appliedShip=el('ship').value;appliedRange=el('range').value;appliedWidth=el('width').value;
+  el('ship').disabled=el('range').disabled=el('width').disabled=true;
+  el('modeText').textContent='●　常驻监控 · '+appliedWidth+' mm';
+  el('monitorToggle').textContent='停止监控演示';
+  el('message').classList.remove('hidden');el('message').textContent='监控中，订单板宽已锁定为 '+appliedWidth+' mm。每 10 秒检查一次新文件。';
+ }else{
+  el('ship').disabled=el('range').disabled=el('width').disabled=false;
+  el('modeText').textContent='●　手动扫描';el('monitorToggle').textContent='监控状态演示';
+  el('message').classList.add('hidden');
+ }
+ showConditions();
+};
+function order(){return rescanned ? secondOrder : initialOrder}
+function state(i){
+ if(i===4)return [rescanned?'仍不合格':'不合格','bad'];
+ if(i===0 && rescanned && boardVerdict==='fail')return ['仍不合格','bad'];
+ if(i===6)return ['缺少基准','warn'];
+ if(i===7)return ['不适用',''];
+ if(rescanned && i===0 && connectorVerdict==='skip')return ['本轮未验证','warn'];
+ if(rescanned && i<3) return [['已修复','good'],['仍不合格','bad'],['本轮未扫到','warn']][i];
+ if(i>2) return ['合格','good'];
+ return files[i].unread ? ['读取失败','warn'] : ['不合格','bad'];
+}
+function nextIssue(){
+ const pending=order().filter(i=>['bad','warn'].includes(state(i)[1]));
+ return pending.find(i=>order().indexOf(i)>order().indexOf(selected)) ?? pending.find(i=>i!==selected);
+}
+function selectFile(i,focus=false){
+ selected=i;const f=files[i], [label,cls]=state(i);
+ Array.from(el('list').rows).forEach((row,j)=>{const active=i===order()[j];row.classList.toggle('sel',active);row.tabIndex=active?0:-1;if(active&&focus)row.focus()});
+ el('name').previousElementSibling.textContent='XY-240618 / B0 / '+groupOf(f);
+ el('name').textContent=f.name;el('badge').textContent=label;el('badge').className='badge '+cls;
+ el('heading').textContent=cls==='bad'?'失败检查项':cls==='warn'?'未执行原因':'检查明细';
+ const missing=rescanned && i===2;
+ const skipped=rescanned && i===0 && connectorVerdict==='skip';
+ const title=skipped?'连接位检查未执行':missing?'本轮没有该文件的检查结果':cls==='good'?(i<3?'连接位数量复核通过':f.summary):f.summary;
+ let reason=skipped?'单 PCS 出货不检查连片连接位。上轮问题保留，需在连片出货条件下复核。':missing?'上轮读取失败，本轮扫描清单中没有 DRL.drl。请核对导出目录和时间范围。':cls==='good'?(f.fixed||'本轮该文件的适用检查项均已完成。'):i===0?connectorReason():f.reason;
+ if(i===0 && rescanned && boardVerdict==='fail')reason+='；整板检查：要求 260.00mm，实测 250.00mm，偏差 -10.00mm。';
+ el('findings').innerHTML='<div class="finding"><div><b>'+title+'</b><p>'+reason+'</p></div></div>';
+ if(i===6){
+  el('heading').textContent='钻带逐孔比对';
+  el('findings').innerHTML='<p class="finding">已读取比例文件，尚缺同料号的 1:1 钻带。</p><p>比例　1.0001　｜　允许偏差　0.02 mm</p><p class="comparison">补齐 1:1 基准后复扫，才能计算最大偏差和首个超差孔。</p>';
+ }
+ if(i===0){
+  const board=document.createElement('p');board.className='comparison';
+  board.textContent='整板检查　·　'+(rescanned&&boardVerdict==='fail'?'不通过：要求 260.00mm，实测 250.00mm，偏差 -10.00mm':'通过：四角定位孔距 245.00mm，还原板宽 250.00mm');
+  el('findings').append(board);
+ }
+ if(i===7)el('findings').textContent='局部补强钻带按规则免查比例，本轮未执行逐孔比对。';
+ if(rescanned && i===0){
+  const compare=document.createElement('p');compare.className='comparison';
+  compare.textContent='上轮 · 连片出货 / 连接位不足　→　本轮 · '+(skipped?'单 PCS 出货 / 跳过此项':'连片出货 / 同项复检通过');
+  el('findings').append(compare);
+ }
+ const bottom=i===4;
+ const previewVisible=bottom||(f.image&&cls==='bad');
+ const mirror=f.name==='CT.dxf';
+ el('connectorScene').classList.toggle('hidden',mirror||bottom);
+ el('bottomScene').classList.toggle('hidden',!bottom);
+ el('bottomReview').classList.toggle('hidden',!bottom);
+ el('mirrorScene').classList.toggle('hidden',!mirror);
+ el('preview').querySelector('svg').setAttribute('aria-label',mirror?'CT 顶层镜像位置判定，左侧为实际轮廓，右侧为翻转参考':'四拼 JG 连接位检查示意图');
+ el('annotations').style.display=hasUnitEvidence()?'':'none';
+ el('drawingLegend').textContent=hasUnitEvidence()?'橙色虚框 · 待复核单元　　绿色圆圈 · 已识别连接位':'整图统计 · 本次结果未提供单元或断口坐标';
+ el('showIssue').textContent=hasUnitEvidence()?'查看待复核单元　↗':'查看整图　↗';
+ if(mirror){
+  el('drawingLegend').textContent='实线 · 文件轮廓　　虚线 · 绕 X=0 翻转的示意参考';
+  el('showIssue').textContent='查看镜像判定图　↗';
+ }
+ if(bottom){
+  el('heading').textContent='文件检查明细';
+  el('findings').innerHTML='<div class="finding"><span class="badge bad">不通过</span><div><b>重线检查</b><p>示例轮廓中有 1 对重合线段。</p></div></div><div class="finding"><span class="badge good">通过</span><div><b>文字打散</b><p>料号 XY-240618 由 '+sampleDots.length+' 个空心小圆组成。</p></div></div>';
+  el('mirrorVerdict').textContent='底层镜像 · '+{pending:'待人工复核',pass:'人工确认方向正确',fail:'人工确认需修改'}[bottomReview];
+  el('preview').querySelector('svg').setAttribute('aria-label','CB 整板与左侧点阵字带的原方向局部放大');
+  el('drawingLegend').textContent='左侧框选板边字带　·　右侧按相同方向放大';
+  el('showIssue').textContent='全屏核对字带　↗';
+  el('acceptBottom').disabled=bottomReview==='pass';
+  el('rejectBottom').disabled=bottomReview==='fail';
+ }
+ el('showFolder').disabled=missing||busy;
+ el('showIssue').classList.toggle('hidden',!previewVisible);
+ el('preview').classList.toggle('hidden',!previewVisible);el('position').textContent='文件 '+(order().indexOf(i)+1)+' / '+files.length;
+ el('next').disabled=busy||nextIssue()===undefined;
+}
+function render(){
+ showConditions();
+ const counts=[rescanned?['本轮扫到 7 个','']:['首轮扫到 8 个','']];
+ const labels={合格:'个合格',已修复:'个已修复',不合格:'个不合格',仍不合格:'个仍不合格',本轮未扫到:'个未扫到',读取失败:'个读取失败',本轮未验证:'个未验证',待人工复核:'个待人工复核',人工已确认:'个人工已确认',人工判需修改:'个人工判需修改'};
+ const totals=new Map();
+ for(const i of order()){const [label,cls]=state(i);totals.set(label,[(totals.get(label)?.[0]||0)+1,cls]);}
+ for(const [label,[n,cls]] of totals)counts.push([n+' '+(labels[label]||'个'+label),cls]);
+ el('counts').innerHTML=counts.map(([label,cls])=>'<span class="count '+cls+'">'+label+'</span>').join('');
+ el('list').replaceChildren();
+ order().forEach((i,index)=>{
+  const f=files[i], row=el('list').insertRow(), [s,c]=state(i);
+  const history=rescanned&&i<3?'<small class="history">上轮 · '+(f.unread?'读取失败':'不合格')+'</small>':'';
+  let summary=f.summary;
+  if(i===4)summary='重线不通过；镜像'+{pending:'待复核',pass:'方向已确认',fail:'需修改'}[bottomReview];
+  if(rescanned && i===0)summary=connectorVerdict==='skip'?'单 PCS 跳过连接位检查':'连接位数量已达标';
+  if(rescanned && i===2)summary='待核对导出文件';
+  row.innerHTML='<td class="file">'+f.name+'</td><td><span class="badge '+c+'">'+s+'</span>'+history+'</td><td class="muted">'+summary+'</td>';
+  row.onclick=()=>selectFile(i,true);
+  row.onkeydown=e=>{if(['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();selectFile(order()[Math.max(0,Math.min(files.length-1,index+(e.key==='ArrowDown'?1:-1)))],true)}};
+ });
+ selectFile(selected);
+}
+el('next').onclick=()=>selectFile(nextIssue());
+el('acceptBottom').onclick=()=>{bottomReview='pass';render()};
+el('rejectBottom').onclick=()=>{bottomReview='fail';render()};
+el('showFolder').onclick=()=>{
+ el('folderPath').textContent=document.querySelector('.path .field').textContent+'\\'+groupOf(files[selected]);
+ el('folderFiles').replaceChildren();
+ files.forEach((f,i)=>{
+  if(groupOf(f)!==groupOf(files[selected]) || (rescanned && i===2))return;
+  const item=document.createElement('li');
+  item.textContent=f.name;
+  if(i===selected)item.setAttribute('aria-current','true');
+  el('folderFiles').append(item);
+ });
+ el('folder').showModal();
+};
+el('scan').onclick=()=>{
+ if(busy)return;
+ if(rescanned){
+  rescanned=false;selected=0;connectorVerdict='fail';bottomReview='pending';boardVerdict='pass';
+  appliedShip=originalShip;appliedRange=originalRange;appliedWidth=originalWidth;
+  el('ship').value=originalShip;el('range').value=originalRange;el('width').value=originalWidth;
+  el('ship').disabled=el('range').disabled=el('width').disabled=false;
+  el('time').textContent='上次扫描 14:32:06';
+  el('message').classList.add('hidden');el('scan').textContent='⟳　重新扫描当前目录';
+  render();return;
+ }
+ busy=true;
+ const changes=[];
+ if(el('ship').value!==originalShip)changes.push(originalShip+' → '+el('ship').value);
+ if(el('range').value!==originalRange)changes.push(originalRange+' → '+el('range').value);
+ if(el('width').value!==originalWidth)changes.push(originalWidth+' mm → '+el('width').value+' mm');
+ const recheckVerdict=el('ship').value===originalShip?'pass':'skip';
+ const runShip=el('ship').value, runRange=el('range').value, runWidth=el('width').value;
+ const locked=[el('scan'),el('ship'),el('width'),el('range')];
+ locked.forEach(control=>control.disabled=true);
+ document.querySelector('.board').inert=true;
+ el('scan').textContent='正在复扫…';el('message').classList.remove('hidden');el('message').textContent='正在模拟重新扫描当前目录…';
+ setTimeout(()=>{
+  busy=false;rescanned=true;connectorVerdict=recheckVerdict;selected=0;
+  appliedShip=runShip;appliedRange=runRange;appliedWidth=runWidth;
+  boardVerdict=runWidth==='250'?'pass':'fail';
+  const bottomReexported=bottomReview==='fail';
+  if(bottomReexported)bottomReview='pending';
+  el('time').textContent='本轮扫描 '+new Date().toLocaleTimeString('zh-CN',{hour12:false});
+  el('message').textContent='与上轮相比，'+(connectorVerdict==='pass'?'1 个已修复':'1 个上轮问题未验证')+'，'+(boardVerdict==='fail'?'板宽规格导致 1 个仍不合格，':'2 个仍不合格，')+'1 个本轮未扫到。'+(changes.length?'扫描条件已变更（'+changes.join('，')+'）。':'');
+  if(bottomReexported)el('message').textContent+=' 示例 CB.dxf 已重新导出，请重新确认字带方向。';
+  el('scan').disabled=false;
+  document.querySelector('.board').inert=false;
+  el('scan').textContent='重看首轮示例';render();
+ },550);
+};
+render();
+
+const preview = el('preview');
+const drawing = preview.querySelector('svg');
+const stage = el('stage');
+const viewer = el('viewer');
+const openDrawing = document.createElement('button');
+openDrawing.className = 'open-drawing';
+openDrawing.innerHTML = '<span>⛶　全屏查看</span>';
+preview.append(openDrawing);
+const overview = {x:0,y:0,width:520,height:178};
+const markers = [...drawing.querySelectorAll('#unit-frames rect')];
+let region, markerIndex, drag;
+function frame(x,y,zoom){
+ const width = overview.width / zoom, height = overview.height / zoom;
+ region = {x:Math.max(0, Math.min(overview.width-width,x)), y:Math.max(0,Math.min(overview.height-height,y)), width,height};
+ drawing.setAttribute('viewBox',[region.x,region.y,width,height].join(' '));
+ el('scale').value = Math.round(zoom*100)+'%';
+ el('zoomOut').disabled = zoom<=1;
+ el('zoomIn').disabled = zoom>=12;
+}
+function point(event){
+ return new DOMPoint(event.clientX,event.clientY).matrixTransform(drawing.getScreenCTM().inverse());
+}
+function magnify(factor,anchor){
+ const old = overview.width / region.width;
+ const zoom = Math.min(12,Math.max(1,old*factor));
+ const x = anchor?.x ?? region.x + region.width/2;
+ const y = anchor?.y ?? region.y + region.height/2;
+ frame(x-(x-region.x)*old/zoom,y-(y-region.y)*old/zoom,zoom);
+}
+function resetDrawing(){
+ frame(0,0,1);
+ markerIndex = -1;
+ el('locate').textContent = '定位待复核单元';
+ el('locate').hidden=selected!==0||!hasUnitEvidence();
+}
+let drawingOpener;
+function showDrawing(opener,focusMarker){
+ drawingOpener=opener;
+ stage.append(drawing);
+ viewer.classList.remove('hidden');
+ document.querySelector('main').inert = true;
+ document.querySelector('.bar').inert = true;
+ const file=files[selected];
+ el('drawingTitle').textContent=file.name+'　·　'+(selected===4?'底层字带复核　｜　整板与局部均按 DXF 导出方向显示':selected===0?connectorReason()+(hasUnitEvidence()?'　橙框：待复核单元　绿圈：已识别连接位':''):file.reason+'　虚线为翻转参考');
+ resetDrawing();
+ if(focusMarker&&selected===0&&hasUnitEvidence())locateNextMarker();
+ el('closeDrawing').focus();
+ if(viewer.requestFullscreen) viewer.requestFullscreen().catch(()=>{});
+}
+openDrawing.onclick=()=>showDrawing(openDrawing,false);
+el('showIssue').onclick=()=>showDrawing(el('showIssue'),true);
+function closeDrawing(){
+ if(viewer.classList.contains('hidden')) return;
+ if(document.fullscreenElement===viewer){
+  document.exitFullscreen().catch(finishClosing);
+  return;
+ }
+ finishClosing();
+}
+function finishClosing(){
+ viewer.classList.add('hidden');
+ document.querySelector('main').inert = false;
+ document.querySelector('.bar').inert = false;
+ drag = null;
+ resetDrawing();
+ preview.prepend(drawing);
+ drawingOpener.focus();
+}
+el('closeDrawing').onclick = closeDrawing;
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement)closeDrawing()});
+viewer.onkeydown = event=>{if(event.key==='Escape'){event.preventDefault();closeDrawing()}};
+el('fit').onclick = resetDrawing;
+el('zoomIn').onclick = ()=>magnify(1.5);
+el('zoomOut').onclick = ()=>magnify(1/1.5);
+function locateNextMarker(){
+ markerIndex = (markerIndex+1)%markers.length;
+ const mark = markers[markerIndex];
+ const box=mark.getBBox(), zoom=2.5;
+ frame(box.x+box.width/2-overview.width/(2*zoom),box.y+box.height/2-overview.height/(2*zoom),zoom);
+ el('locate').textContent='单元 '+mark.dataset.unit+'（'+(markerIndex+1)+'/'+markers.length+'） · 下一单元';
+}
+el('locate').onclick=locateNextMarker;
+stage.addEventListener('wheel',event=>{
+ event.preventDefault();
+ magnify(event.deltaY<0?1.25:0.8,point(event));
+},{passive:false});
+stage.onpointerdown = event=>{
+ if(event.button!==0 || drag) return;
+ stage.setPointerCapture(event.pointerId);
+ drag = {id:event.pointerId,anchor:point(event)};
+};
+stage.onpointermove = event=>{
+ if(drag?.id!==event.pointerId) return;
+ const here = point(event);
+ frame(region.x+drag.anchor.x-here.x,region.y+drag.anchor.y-here.y,overview.width/region.width);
+};
+stage.onlostpointercapture = ()=>{drag=null};
+</script>
+</html>
