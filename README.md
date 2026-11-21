@@ -166,23 +166,6 @@ DRL 执行钻带比例检查。当前配置中的 1:1 钻带范围为 244～250�
 
 点击“开始使用”后，当前版本写入 `seen_intro_versions`。直接关闭窗口不会写入，下次启动仍会显示。新版本会重新显示完整卡片集合。当前版本号不可用时，程序会显示状态提示并保留下次继续显示的行为。
 
-## 交接资料
-
-专项任务完成报告位于 [`handoff/done/`](handoff/done/)。与当前检查规则关系最密切的报告包括：
-
-- [T014 识别底层料号点阵字](handoff/done/T014-识别底层已镜像的料号点阵字-report.md)
-- [T015 修复顶层竖排料号字镜像误判](handoff/done/T015-修复顶层竖排料号字在左侧的镜像误判-report.md)
-- [T016 整板相对 GKO 镜像](handoff/done/T016-用不对称孔位验证整板相对镜像-report.md)
-- [T018 隔离单 PCS GKO 影响](handoff/done/T018-隔离单PCS外形文件对其他层镜像结果的影响-report.md)
-- [T019 阵列内部漏图](handoff/done/T019-检测整板DXF阵列内部漏图-report.md)
-- [T020 无板框 DXF 板宽](handoff/done/T020-按定位孔中心距还原无板框DXF板宽-report.md)
-- [T021 操作员选择订单板宽](handoff/done/T021-按操作员选择的订单板宽验收-report.md)
-- [T022 严谨识别定位孔](handoff/done/T022-严谨识别定位孔并禁止包围盒替代订单板宽-report.md)
-- [T024 GKO2 多图层连接位](handoff/done/T024-修复GKO2多图层连接位误选-report.md)
-- [T025 扫描所有 GKO 图层](handoff/done/T025-扫描所有GKO图层识别连接位-report.md)
-
-T017 的单 PCS GKO 对拼板逐单元匹配按需求暂停，不能按已完成任务使用。
-
 ## 当前已知限制
 
 - 同时反射顶层和底层文字时，配对字形仍只能确认相对关系，缺少绝对朝向参考时不能自动区分。
