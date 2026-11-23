@@ -6,7 +6,7 @@
 
 - 当前代码支持单 PCS 和连片两种出货方式。
 - 订单板宽默认为 250 mm，特殊订单可以在界面选择 260 mm。
-- 当前全量测试结果为 324 通过、0 失败、13 跳过。跳过项主要依赖缺失的外部真实样本。
+- 全量测试以命令实际输出为准，本文档不写死通过/跳过数量。跳过项主要依赖缺失的外部真实样本。
 - 真实样本、合成夹具和未验证场景必须分别看待。测试通过不代表未覆盖的生产排布已经验证。
 
 ## 运行环境
@@ -26,8 +26,11 @@
 
 ```powershell
 .\.venv38\Scripts\python.exe app.py
+.\.venv38\Scripts\python.exe app_qml.py
 .\.venv38\Scripts\python.exe -m unittest discover tests -v
 ```
+
+`app.py` 启动 QWidget 界面，`app_qml.py` 启动 QML 界面，两者共用同一套检查逻辑，可随时切换回退。QML 视图层的接口约定见 [docs/QML视图层对接说明.md](docs/QML视图层对接说明.md)。
 
 正式检查入口位于 [`core/service.py`](core/service.py)。
 
@@ -51,10 +54,13 @@ build\build.py --iscc "ISCC路径"
 
 | 路径 | 职责 |
 |---|---|
-| `app.py` | 创建 Qt 应用、读取版本并启动主窗口 |
+| `app.py` | 创建 Qt 应用、读取版本并启动主窗口（QWidget 界面） |
+| `app_qml.py` | QML 界面入口，与 `app.py` 并存，可随时回退 |
 | `ui/main_window.py` | 主窗口、扫描控制、结果汇总、订单板宽选择和首次介绍触发 |
 | `ui/main_window_ui.py` | 主窗口控件和布局 |
 | `ui/scan_controller.py` | 后台扫描任务和结果回传 |
+| `ui/qml/` | QML 视图层：主题令牌、主界面、通用组件（设计改这里） |
+| `ui/qml_bridge/` | QML 桥接层：列表模型与应用命令，隔离 core 与视图 |
 | `ui/monitor.py`、`ui/monitor_service.py` | 常驻监控、文件快照和增量重检 |
 | `ui/settings_repo.py`、`config.py` | 用户配置读写和设置应用 |
 | `ui/welcome_dialog.py` | 按版本显示的首次功能介绍弹窗 |
