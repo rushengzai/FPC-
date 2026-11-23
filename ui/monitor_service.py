@@ -84,6 +84,11 @@ class MonitorService:
 
     # ------------------------------------------------------------ 启停
     def start(self) -> None:
+        """进入常驻监控：锁定板宽、置 active，首轮目录枚举交给后台线程。
+
+        枚举完成（on_prime）后才启动定时 tick；启动失败会退回 stop()，
+        不留下「active 为真但定时器没跑」的半启动状态。
+        """
         host = self._host
         if host._shutting_down or self.active:
             return
@@ -120,6 +125,11 @@ class MonitorService:
             self.stop()
 
     def stop(self) -> None:
+        """退出常驻监控，并让当前 session 失效。
+
+        先 invalidate_active_scan 再停定时器：已在途的结果回到 GUI 时会被 scan_id
+        检查丢弃，避免「停止监控后界面又被旧结果刷新」。
+        """
         host = self._host
         was_active = self.active or self._timer.isActive()
         if not was_active:

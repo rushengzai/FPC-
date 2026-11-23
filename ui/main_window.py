@@ -274,6 +274,11 @@ class MainWindow(QMainWindow):
         self._scans.shutting_down = bool(value)
 
     def _start_scan(self) -> None:
+        """手动扫描入口：校验前置条件、记录本轮条件快照，再交给后台线程。
+
+        _applied 必须在启动前写入：结果回来时要靠它判断「界面条件已改、
+        下方仍是上轮结果」，在回调里补会漏掉扫描期间的改动。
+        """
         if self._shutting_down:
             return
         if self._thread is not None:
@@ -328,6 +333,12 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("扫描失败")
 
     def _on_done(self, scan_id: int, results) -> None:
+        """扫描成功的唯一收敛点。
+
+        顺序不能调换：先按 scan_id 丢弃迟到结果（用户可能已发起新扫描或程序在退出），
+        再释放线程与控件，然后结果入库并刷新按钮、计数、条件条、待复核提示，
+        最后自动选中首个待复核文件，没有则退回第一行。
+        """
         self._finish_worker()
         if scan_id != self._active_scan or self._shutting_down:
             return
@@ -494,6 +505,7 @@ class MainWindow(QMainWindow):
         self.next_bad_btn.setEnabled(False)
 
     # ------------------------------------------------------------- 监控
+    # 状态机在 MonitorService；这里只做转发，让托盘菜单、按钮、定时器共用同一入口。
     def _on_watch_toggled(self, checked: bool) -> None:
         if self._syncing:
             return
