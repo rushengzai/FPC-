@@ -6,7 +6,6 @@ MainWindow 处理（只从 store 取结果对象）。
 
 from __future__ import annotations
 
-from PySide2.QtCore import Qt
 from PySide2.QtGui import QColor, QFontMetrics
 from PySide2.QtWidgets import QTableWidgetItem
 
@@ -180,17 +179,3 @@ class ResultStore:
     def first_actionable_row(self) -> int:
         return status.first_actionable_row(self.results)
 
-    # ------------------------------------------------------------ 兼容旧脚本
-    def __iter__(self):
-        return iter(self.results)
-
-    def __len__(self) -> int:
-        return len(self.results)
-
-    def __getitem__(self, index):
-        return self.results[index]
-
-    def __eq__(self, other) -> bool:
-        if isinstance(other, ResultStore):
-            return self.results == other.results
-        return self.results == other
