@@ -2,16 +2,13 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import QtQuick.Window 2.15
-import QtGraphicalEffects 1.15
 import "components"
 
-/* 主界面。视觉规则全部取自 Theme.qml；
-   数据与命令来自 context property: bridge / fileModel / checkModel。
-   改版时只动这个文件与 components，不要碰 ui/qml_bridge。 */
+/* 第一版交互样板。只使用 bridge、fileModel 和 checkModel 三个后端入口。 */
 ApplicationWindow {
     id: win
-    width: 1342
-    height: 900
+    width: 1360
+    height: 860
     minimumWidth: 1120
     minimumHeight: 720
     visible: true
@@ -20,13 +17,10 @@ ApplicationWindow {
 
     Theme { id: th }
     property QtObject theme: th
-
-    /* PySide2 的 context property 在绑定首次求值时尚未完成包装，
-     * 因此在这里延迟挂载：Component.onCompleted 赋值后，所有 api.* 绑定重新求值。
-     * 视图层只依赖 api / fileData / checkData 三个入口。 */
     property var api: null
     property var fileData: null
     property var checkData: null
+    property int activePage: 0
 
     Component.onCompleted: {
         api = bridge
@@ -34,414 +28,612 @@ ApplicationWindow {
         checkData = checkModel
     }
 
-    // ------------------------------------------------------------ 顶栏
-    Rectangle {
-        id: topbar
-        anchors { left: parent.left; right: parent.right; top: parent.top }
-        height: 56
-        color: th.brandStrong
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
 
         Rectangle {
-            id: logoBox
-            x: th.gapXl; anchors.verticalCenter: parent.verticalCenter
-            width: 34; height: 34; radius: 8; color: "#FFFFFF"
-            Text {
-                anchors.centerIn: parent; text: "XY"
-                color: th.brand; font.family: th.fontFamily
-                font.pixelSize: 12; font.bold: true
-            }
-        }
-        Text {
-            x: logoBox.x + logoBox.width + 14
-            anchors.verticalCenter: parent.verticalCenter
-            text: "FPC 工程自检"
-            color: "#FFFFFF"; font.family: th.fontFamily
-            font.pixelSize: 16; font.bold: true
-        }
-        Rectangle {
-            x: logoBox.x + logoBox.width + 132
-            anchors.verticalCenter: parent.verticalCenter
-            width: 1; height: 18; color: "#4A7488"
-        }
-        Text {
-            x: logoBox.x + logoBox.width + 148
-            anchors.verticalCenter: parent.verticalCenter
-            text: "鑫盈通达"
-            color: "#A9C4D2"; font.family: th.fontFamily; font.pixelSize: 13
-        }
-        Row {
-            anchors { right: parent.right; rightMargin: th.gapXl; verticalCenter: parent.verticalCenter }
-            spacing: th.gapS
-            Rectangle {
-                width: 7; height: 7; radius: 4; color: "#7FD8BC"
-                anchors.verticalCenter: parent.verticalCenter
-            }
-            Text {
-                text: api.scanning ? "扫描中" : "手动扫描"
-                color: "#E8F1F6"; font.family: th.fontFamily; font.pixelSize: 13
-            }
-        }
-    }
+            id: sidebar
+            Layout.preferredWidth: 192
+            Layout.fillHeight: true
+            color: th.bg
 
-    // ------------------------------------------------------------ 页面标题
-    Text {
-        id: pageTitle
-        anchors { left: parent.left; leftMargin: th.gapXl; top: topbar.bottom; topMargin: 22 }
-        text: "文件复核"
-        color: th.textPrimary; font.family: th.fontFamily
-        font.pixelSize: th.fsPageTitle; font.bold: true
-    }
-    Text {
-        anchors { right: parent.right; rightMargin: th.gapXl; baseline: pageTitle.baseline }
-        text: "逐料号复核"
-        color: th.textTertiary; font.family: th.fontFamily; font.pixelSize: th.fsCaption
-    }
+            ColumnLayout {
+                anchors { left: parent.left; right: parent.right; top: parent.top; bottom: parent.bottom }
+                anchors.margins: th.gapL
+                spacing: th.gapXl
 
-    // ------------------------------------------------------------ 控制区
-    Card {
-        id: controlCard
-        th: win.theme
-        anchors { left: parent.left; right: parent.right; top: pageTitle.bottom; topMargin: th.gapL }
-        anchors.leftMargin: th.gapXl; anchors.rightMargin: th.gapXl
-        height: 86
-
-        Row {
-            anchors { left: parent.left; leftMargin: th.gapL; verticalCenter: parent.verticalCenter }
-            spacing: th.gapL
-
-            Column {
-                spacing: 6
-                Text { text: "扫描目录"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
-                Row {
+                RowLayout {
+                    Layout.fillWidth: true
                     spacing: th.gapS
                     Rectangle {
-                        width: 470; height: 34; radius: th.radiusControl
-                        color: "#FFFFFF"; border.width: 1; border.color: th.borderStrong
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+                        radius: th.radiusControl
+                        color: th.brand
                         Text {
-                            x: 11; anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - 22; elide: Text.ElideLeft
-                            text: api.scanDir || "（未选择扫描目录）"
-                            color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsBody
+                            anchors.centerIn: parent
+                            text: "XY"
+                            color: th.surface
+                            font.family: th.fontFamily
+                            font.pixelSize: th.fsLogo
+                            font.bold: true
                         }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: api.browseScanDir() }
                     }
-                    AppButton { th: win.theme; text: "浏览…"; onClicked: api.browseScanDir() }
+                    Column {
+                        Layout.fillWidth: true
+                        spacing: 1
+                        Text {
+                            text: "FPC 工程自检"
+                            color: th.textPrimary
+                            font.family: th.fontFamily
+                            font.pixelSize: th.fsBody
+                            font.bold: true
+                        }
+                        Text {
+                            text: "鑫盈通达"
+                            color: th.textTertiary
+                            font.family: th.fontFamily
+                            font.pixelSize: th.fsCaption
+                        }
+                    }
                 }
-            }
 
-            Column {
-                spacing: 6
-                Text { text: "出货方式"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
-                Select {
-                    th: win.theme
-                    model: ["连片出货", "单 PCS 出货"]
-                    currentIndex: api.shippingMode === "single" ? 1 : 0
-                    onActivated: api.shippingMode = currentIndex === 1 ? "single" : "panel"
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: th.gapS
+                    NavButton {
+                        th: win.theme
+                        text: "文件复核"
+                        iconText: "▦"
+                        active: win.activePage === 0
+                        onClicked: win.activePage = 0
+                    }
+                    NavButton {
+                        th: win.theme
+                        text: "查验概览"
+                        iconText: "◒"
+                        active: win.activePage === 1
+                        onClicked: win.activePage = 1
+                    }
                 }
-            }
-            Column {
-                spacing: 6
-                Text { text: "订单板宽"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
-                Select {
-                    th: win.theme
-                    model: ["250 mm", "260 mm"]
-                    currentIndex: api.boardWidth > 255 ? 1 : 0
-                    onActivated: api.boardWidth = currentIndex === 1 ? 260 : 250
+
+                Item { Layout.fillHeight: true }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    color: th.border
                 }
-            }
-            Column {
-                spacing: 6
-                Text { text: "时间范围"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
-                Select {
-                    th: win.theme
-                    model: ["全部文件", "近 7 天", "近 30 天"]
-                    currentIndex: api.timeRange === 7 ? 1 : (api.timeRange === 30 ? 2 : 0)
-                    onActivated: api.timeRange = currentIndex === 1 ? 7 : (currentIndex === 2 ? 30 : 0)
-                }
-            }
-        }
-    }
-
-    AppButton {
-        th: win.theme; primary: true; enabled: !api.scanning
-        text: api.scanButtonText
-        anchors { right: parent.right; rightMargin: th.gapXl; verticalCenter: controlCard.verticalCenter }
-        implicitWidth: 104
-        onClicked: api.startScan()
-    }
-
-    // ------------------------------------------------------------ 分栏
-    Item {
-        id: split
-        anchors {
-            left: parent.left; right: parent.right; top: controlCard.bottom
-            leftMargin: th.gapXl; rightMargin: th.gapXl; topMargin: th.gapL
-            bottom: footer.top; bottomMargin: th.gapM
-        }
-
-        // ---- 左：文件清单
-        Card {
-            id: leftCard
-            th: win.theme
-            anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
-            width: (parent.width - th.gapL) * 0.545
-
-            Text {
-                x: th.gapL; y: 15; text: "文件清单"
-                color: th.textPrimary; font.family: th.fontFamily
-                font.pixelSize: th.fsSection; font.bold: true
-            }
-            Text {
-                anchors { right: parent.right; rightMargin: th.gapL; top: parent.top; topMargin: 19 }
-                text: api.scannedAt ? "本轮扫描 " + api.scannedAt : "尚未扫描"
-                color: th.textTertiary; font.family: th.fontFamily; font.pixelSize: th.fsCaption
-            }
-            Text {
-                x: th.gapL; y: 44
-                text: "当前料号"
-                color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall
-            }
-            Text {
-                x: th.gapL + 66; y: 44
-                text: api.currentBreadcrumb || "—"
-                color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; font.bold: true
-            }
-
-            Row {
-                x: th.gapL; y: 68; spacing: 7
-                Pill { th: win.theme; kind: "ok"; label: api.countOk + " 合格" }
-                Pill { th: win.theme; kind: "bad"; label: api.countBad + " 不合格" }
-                Pill { th: win.theme; kind: "warn"; label: api.countWarn + " 待复核"; visible: api.countWarn > 0 }
-                Pill { th: win.theme; kind: "na"; label: api.countNa + " 不适用"; visible: api.countNa > 0 }
-            }
-
-            Rectangle {
-                id: condBar
-                x: th.gapL; y: 100; width: parent.width - th.gapL * 2; height: 30
-                radius: th.radiusControl; color: th.surfaceAlt
-                border.width: 1; border.color: th.border
                 Text {
-                    x: 10; anchors.verticalCenter: parent.verticalCenter
-                    text: "本轮条件 · " + (api.shippingMode === "single" ? "单 PCS 出货" : "连片出货")
-                          + " · 订单板宽 " + api.boardWidth + " mm · "
-                          + (api.timeRange === 0 ? "全部时间" : "近 " + api.timeRange + " 天")
-                    color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsMicro + 1
+                    Layout.fillWidth: true
+                    text: api.scanning ? "扫描中" : "手动扫描"
+                    color: th.textTertiary
+                    font.family: th.fontFamily
+                    font.pixelSize: th.fsCaption
                 }
             }
+        }
 
-            // 表头
-            Rectangle {
-                id: thead
-                y: 144; width: parent.width; height: 36; color: th.surfaceAlt
-                Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: th.border }
-                Text { x: th.gapL; anchors.verticalCenter: parent.verticalCenter; text: "料号"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; font.bold: true }
-                Text { x: th.gapL + 92; anchors.verticalCenter: parent.verticalCenter; text: "版本"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; font.bold: true }
-                Text { x: th.gapL + 144; anchors.verticalCenter: parent.verticalCenter; text: "文件名"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; font.bold: true }
-                Text { x: th.gapL + 352; anchors.verticalCenter: parent.verticalCenter; text: "状态"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; font.bold: true }
-                Text { x: th.gapL + 430; anchors.verticalCenter: parent.verticalCenter; text: "问题摘要"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; font.bold: true }
-            }
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            color: th.surface
 
-            ListView {
-                id: fileList
-                anchors { left: parent.left; right: parent.right; top: thead.bottom; bottom: parent.bottom }
-                clip: true
-                model: fileData
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            StackLayout {
+                anchors.fill: parent
+                currentIndex: win.activePage
 
-                delegate: Rectangle {
-                    width: fileList.width
-                    height: 62
-                    color: index === api.currentIndex ? th.brandSoft : "transparent"
-                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: th.border }
+                // 文件复核
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 0
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 76
+                        Layout.leftMargin: th.gap2Xl
+                        Layout.rightMargin: th.gap2Xl
+                        spacing: th.gapL
+
+                        Column {
+                            Layout.fillWidth: true
+                            spacing: th.gapXs
+                            Text {
+                                text: "文件复核"
+                                color: th.textPrimary
+                                font.family: th.fontFamily
+                                font.pixelSize: th.fsPageTitle
+                                font.bold: true
+                            }
+                            Text {
+                                text: "逐料号查看扫描结果和判定依据"
+                                color: th.textSecondary
+                                font.family: th.fontFamily
+                                font.pixelSize: th.fsBodySmall
+                            }
+                        }
+                        AppButton {
+                            th: win.theme
+                            text: "打开目录"
+                            enabled: api.scanDir !== ""
+                            onClicked: api.openScanDir()
+                        }
+                        AppButton {
+                            th: win.theme
+                            primary: true
+                            text: api.scanButtonText
+                            enabled: !api.scanning
+                            onClicked: api.startScan()
+                        }
+                    }
+
                     Rectangle {
-                        visible: index === api.currentIndex
-                        width: 3; height: parent.height; color: th.brand
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: th.border
                     }
-                    Text { x: th.gapL; y: 11; text: partNo; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall }
-                    Text { x: th.gapL + 92; y: 11; text: version; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall }
-                    Text {
-                        x: th.gapL + 144; y: 11; width: 196
-                        text: fileName; elide: Text.ElideMiddle
-                        color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall
+
+                    Card {
+                        id: filterCard
+                        th: win.theme
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 92
+                        Layout.leftMargin: th.gap2Xl
+                        Layout.rightMargin: th.gap2Xl
+                        Layout.topMargin: th.gapL
+                        Layout.bottomMargin: th.gapL
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: th.gapL
+                            spacing: th.gapM
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: th.gapXs
+                                Text { text: "扫描目录"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: th.gapS
+                                    InputField {
+                                        id: scanPathField
+                                        Layout.fillWidth: true
+                                        th: win.theme
+                                        placeholderText: "输入或选择扫描目录"
+                                        text: api.scanDir
+                                        onTextChanged: if (activeFocus && text !== api.scanDir) api.scanDir = text
+                                        Connections {
+                                            target: api
+                                            function onScanDirChanged() {
+                                                if (!scanPathField.activeFocus) scanPathField.text = api.scanDir
+                                            }
+                                        }
+                                    }
+                                    AppButton {
+                                        th: win.theme
+                                        text: "浏览"
+                                        onClicked: api.browseScanDir()
+                                    }
+                                }
+                            }
+                            ColumnLayout {
+                                Layout.preferredWidth: 122
+                                spacing: th.gapXs
+                                Text { text: "出货方式"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
+                                Select {
+                                    Layout.fillWidth: true
+                                    th: win.theme
+                                    fieldWidth: 122
+                                    model: ["连片出货", "单 PCS 出货"]
+                                    currentIndex: api.shippingMode === "single" ? 1 : 0
+                                    onActivated: api.shippingMode = currentIndex === 1 ? "single" : "panel"
+                                }
+                            }
+                            ColumnLayout {
+                                Layout.preferredWidth: 98
+                                spacing: th.gapXs
+                                Text { text: "订单板宽"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
+                                Select {
+                                    Layout.fillWidth: true
+                                    th: win.theme
+                                    fieldWidth: 98
+                                    model: ["250 mm", "260 mm"]
+                                    currentIndex: api.boardWidth > 255 ? 1 : 0
+                                    onActivated: api.boardWidth = currentIndex === 1 ? 260 : 250
+                                }
+                            }
+                            ColumnLayout {
+                                Layout.preferredWidth: 106
+                                spacing: th.gapXs
+                                Text { text: "时间范围"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
+                                Select {
+                                    Layout.fillWidth: true
+                                    th: win.theme
+                                    fieldWidth: 106
+                                    model: ["全部文件", "近 7 天", "近 30 天"]
+                                    currentIndex: api.timeRange === 7 ? 1 : (api.timeRange === 30 ? 2 : 0)
+                                    onActivated: api.timeRange = currentIndex === 1 ? 7 : (currentIndex === 2 ? 30 : 0)
+                                }
+                            }
+                        }
                     }
-                    Pill {
-                        x: th.gapL + 352; y: 10
-                        th: win.theme; kind: statusKind; label: statusText
-                    }
-                    Text {
-                        x: th.gapL + 430; y: 9
-                        width: parent.width - th.gapL - 440
-                        text: summary
-                        wrapMode: Text.WordWrap
-                        maximumLineCount: 2
-                        elide: Text.ElideRight
-                        color: index === api.currentIndex ? th.textPrimary : th.textSecondary
-                        font.family: th.fontFamily; font.pixelSize: th.fsBodySmall
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: api.selectRow(index)
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.leftMargin: th.gap2Xl
+                        Layout.rightMargin: th.gap2Xl
+                        Layout.bottomMargin: th.gapL
+                        spacing: th.gapL
+
+                        Card {
+                            id: fileCard
+                            th: win.theme
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.preferredWidth: 620
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                spacing: 0
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 74
+                                    Layout.leftMargin: th.gapL
+                                    Layout.rightMargin: th.gapL
+                                    Column {
+                                        Layout.fillWidth: true
+                                        spacing: th.gapXs
+                                        Text { text: "文件清单"; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsSection; font.bold: true }
+                                        Text { text: api.currentBreadcrumb || "尚未选择文件"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption }
+                                    }
+                                    Column {
+                                        spacing: th.gapXs
+                                        Text { text: api.scannedAt ? "本轮扫描 " + api.scannedAt : "尚未扫描"; color: th.textTertiary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; horizontalAlignment: Text.AlignRight }
+                                        LoadingIndicator { th: win.theme; running: api.scanning; label: "扫描中…" }
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 1
+                                    color: th.border
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 42
+                                    Layout.leftMargin: th.gapL
+                                    Layout.rightMargin: th.gapL
+                                    spacing: th.gapS
+                                    Pill { th: win.theme; kind: "ok"; label: api.countOk + " 合格" }
+                                    Pill { th: win.theme; kind: "bad"; label: api.countBad + " 不合格" }
+                                    Pill { th: win.theme; kind: "warn"; label: api.countWarn + " 待复核"; visible: api.countWarn > 0 }
+                                    Pill { th: win.theme; kind: "na"; label: api.countNa + " 不适用"; visible: api.countNa > 0 }
+                                    Item { Layout.fillWidth: true }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 34
+                                    color: th.surfaceSubtle
+                                    Text {
+                                        anchors { left: parent.left; leftMargin: th.gapL; verticalCenter: parent.verticalCenter }
+                                        text: "料号 · 版本 · 文件名 · 状态 · 问题摘要"
+                                        color: th.textSecondary
+                                        font.family: th.fontFamily
+                                        font.pixelSize: th.fsCaption
+                                        font.bold: true
+                                    }
+                                }
+
+                                ListView {
+                                    id: fileList
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    clip: true
+                                    model: fileData
+                                    currentIndex: api.currentIndex
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                                    delegate: Rectangle {
+                                        width: fileList.width
+                                        height: 64
+                                        color: index === api.currentIndex ? th.brandSoft : (rowMouse.containsMouse ? th.surfaceSubtle : "transparent")
+                                        focus: index === api.currentIndex
+                                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: th.border }
+                                        Rectangle { visible: index === api.currentIndex; width: 3; height: parent.height; color: statusKind === "bad" ? th.badFg : th.brand }
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: th.gapL
+                                            anchors.rightMargin: th.gapL
+                                            spacing: th.gapM
+                                            Text { Layout.preferredWidth: 106; text: partNo; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; elide: Text.ElideRight }
+                                            Text { Layout.preferredWidth: 42; text: version; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall }
+                                            Text { Layout.preferredWidth: 170; text: fileName; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; elide: Text.ElideMiddle }
+                                            Pill { Layout.preferredWidth: 74; th: win.theme; kind: statusKind; label: statusText }
+                                            Text { Layout.fillWidth: true; text: summary || "—"; color: index === api.currentIndex ? th.textPrimary : th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; elide: Text.ElideRight; maximumLineCount: 2; wrapMode: Text.WordWrap }
+                                        }
+                                        MouseArea {
+                                            id: rowMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: api.selectRow(index)
+                                        }
+                                        Keys.onReturnPressed: api.selectRow(index)
+                                        Keys.onSpacePressed: api.selectRow(index)
+                                    }
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: fileList.count === 0
+                                        text: api.scanning ? "正在扫描…" : "尚未扫描"
+                                        color: th.textTertiary
+                                        font.family: th.fontFamily
+                                        font.pixelSize: th.fsBody
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 48
+                                    Layout.leftMargin: th.gapL
+                                    Layout.rightMargin: th.gapL
+                                    Text { Layout.fillWidth: true; text: api.summary; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; elide: Text.ElideRight }
+                                    AppButton { th: win.theme; text: "下一个异常"; enabled: api.totalFiles > 0; onClicked: api.nextAbnormal() }
+                                }
+                            }
+                        }
+
+                        Card {
+                            id: detailCard
+                            th: win.theme
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.preferredWidth: 480
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                spacing: 0
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 74
+                                    Layout.leftMargin: th.gapL
+                                    Layout.rightMargin: th.gapL
+                                    Column {
+                                        Layout.fillWidth: true
+                                        spacing: 3
+                                        Text { text: "当前文件"; color: th.textTertiary; font.family: th.fontFamily; font.pixelSize: th.fsCaption }
+                                        Text { text: api.currentTitle; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsCardTitle; font.bold: true; elide: Text.ElideMiddle; width: parent.width }
+                                    }
+                                    AppButton { th: win.theme; text: "定位"; enabled: api.hasSelection; onClicked: api.openInFolder() }
+                                    AppButton { th: win.theme; text: "全屏"; enabled: api.hasSelection; onClicked: previewPopup.open() }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 252
+                                    Layout.leftMargin: th.gapL
+                                    Layout.rightMargin: th.gapL
+                                    radius: th.radiusControl
+                                    color: th.brandStrong
+                                    clip: true
+                                    Image {
+                                        anchors.fill: parent
+                                        anchors.margins: th.gapS
+                                        source: api.previewSource
+                                        fillMode: Image.PreserveAspectFit
+                                        visible: api.previewSource !== ""
+                                        asynchronous: true
+                                    }
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: api.previewSource === ""
+                                        text: api.hasSelection ? "该文件没有预览图" : "选择文件查看预览"
+                                        color: th.surfaceSubtle
+                                        font.family: th.fontFamily
+                                        font.pixelSize: th.fsBodySmall
+                                    }
+                                    Pill {
+                                        anchors { left: parent.left; bottom: parent.bottom; margins: th.gapS }
+                                        th: win.theme
+                                        kind: api.currentStatusKind
+                                        label: api.currentStatusText
+                                        visible: api.hasSelection
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 52
+                                    Layout.leftMargin: th.gapL
+                                    Layout.rightMargin: th.gapL
+                                    Text { Layout.fillWidth: true; text: "检查项明细"; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsSection; font.bold: true }
+                                    Text { text: api.hasSelection ? "判定依据" : ""; color: th.textTertiary; font.family: th.fontFamily; font.pixelSize: th.fsCaption }
+                                }
+
+                                ListView {
+                                    id: checkList
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    Layout.leftMargin: th.gapL
+                                    Layout.rightMargin: th.gapL
+                                    clip: true
+                                    model: checkData
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    delegate: Rectangle {
+                                        width: checkList.width
+                                        height: 54
+                                        color: "transparent"
+                                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: th.border }
+                                        Column {
+                                            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter }
+                                            spacing: 3
+                                            RowLayout {
+                                                width: parent.width
+                                                Text { Layout.fillWidth: true; text: name; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; font.bold: true }
+                                                Pill { th: win.theme; kind: verdictKind; label: verdict }
+                                            }
+                                            Text { width: parent.width; text: evidence; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; elide: Text.ElideRight }
+                                        }
+                                    }
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: checkList.count === 0
+                                        text: api.hasSelection ? "无检查明细" : "选择文件查看检查项"
+                                        color: th.textTertiary
+                                        font.family: th.fontFamily
+                                        font.pixelSize: th.fsBodySmall
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
-                Text {
-                    anchors.centerIn: parent
-                    visible: fileList.count === 0
-                    text: api.scanning ? "正在扫描…" : "尚未扫描"
-                    color: th.textTertiary; font.family: th.fontFamily; font.pixelSize: th.fsBody
+                // 查验概览
+                Flickable {
+                    contentWidth: width
+                    contentHeight: overviewColumn.implicitHeight + th.gap2Xl * 2
+                    clip: true
+                    ColumnLayout {
+                        id: overviewColumn
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: th.gap2Xl }
+                        spacing: th.gapXl
+
+                        Column {
+                            spacing: 4
+                            Text { text: "查验概览"; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsPageTitle; font.bold: true }
+                            Text { text: "先看整体状态，再进入文件复核"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: th.gapL
+                            Repeater {
+                                model: [
+                                    { label: "合格", value: api.countOk, kind: "ok" },
+                                    { label: "不合格", value: api.countBad, kind: "bad" },
+                                    { label: "待复核", value: api.countWarn, kind: "warn" },
+                                    { label: "不适用", value: api.countNa, kind: "na" }
+                                ]
+                                delegate: Card {
+                                    th: win.theme
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 120
+                                    Column {
+                                        anchors { left: parent.left; top: parent.top; margins: th.gapL }
+                                        spacing: 5
+                                        Pill { th: win.theme; kind: modelData.kind; label: modelData.label }
+                                        Text { text: modelData.value; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsKpi; font.bold: true }
+                                    }
+                                }
+                            }
+                        }
+
+                        Card {
+                            th: win.theme
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 188
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: th.gapXl
+                                spacing: th.gapM
+                                Text { text: "复核工作流"; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsSection; font.bold: true }
+                                Text { Layout.fillWidth: true; text: "选择扫描目录后，工具会读取 JG、Gerber 和钻孔资料。异常文件会在列表中优先显示，详情面板提供预览图和判定依据。"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBody; wrapMode: Text.WordWrap }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: th.gapL
+                                    Text { Layout.fillWidth: true; text: api.summary; color: th.textTertiary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; elide: Text.ElideRight }
+                                    AppButton { th: win.theme; primary: true; text: "进入文件复核"; onClicked: win.activePage = 0 }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
 
-        // ---- 右：详情
-        Card {
-            id: rightCard
-            th: win.theme
-            anchors {
-                left: leftCard.right; leftMargin: th.gapL
-                right: parent.right; top: parent.top; bottom: parent.bottom
+    Popup {
+        id: previewPopup
+        modal: true
+        focus: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(win.width - th.gap2Xl * 2, 1000)
+        height: Math.min(win.height - th.gap2Xl * 2, 700)
+        padding: th.gapL
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        background: Rectangle {
+            radius: th.radiusCard
+            color: th.surface
+            border.width: 1
+            border.color: th.borderStrong
+        }
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: th.gapM
+            RowLayout {
+                Layout.fillWidth: true
+                Text { Layout.fillWidth: true; text: api.currentTitle; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsSection; font.bold: true; elide: Text.ElideMiddle }
+                AppButton { th: win.theme; text: "关闭"; onClicked: previewPopup.close() }
             }
-
-            Text {
-                x: th.gapL; y: 19; text: "当前文件"
-                color: th.textTertiary; font.family: th.fontFamily; font.pixelSize: th.fsCaption
-            }
-            Row {
-                anchors { right: parent.right; rightMargin: th.gapL; top: parent.top; topMargin: 12 }
-                spacing: th.gapS
-                AppButton { th: win.theme; text: "在文件夹中定位"; enabled: api.hasSelection; onClicked: api.openInFolder() }
-                AppButton { th: win.theme; text: "全屏查看"; enabled: api.hasSelection }
-            }
-            Text {
-                id: detailTitle
-                x: th.gapL; y: 42
-                width: parent.width - th.gapL * 2
-                text: api.currentTitle
-                elide: Text.ElideMiddle
-                color: th.textPrimary; font.family: th.fontFamily
-                font.pixelSize: th.fsCardTitle; font.bold: true
-            }
-
-            // 预览区
             Rectangle {
-                id: previewBox
-                x: th.gapL; y: 76
-                width: parent.width - th.gapL * 2
-                height: 236
-                radius: 10
-                color: "#102A3A"
-                clip: true
-
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                radius: th.radiusControl
+                color: th.brandStrong
                 Image {
-                    id: previewImage
                     anchors.fill: parent
-                    anchors.margins: 8
+                    anchors.margins: th.gapM
                     source: api.previewSource
                     fillMode: Image.PreserveAspectFit
                     visible: api.previewSource !== ""
-                    asynchronous: true
                 }
                 Text {
                     anchors.centerIn: parent
                     visible: api.previewSource === ""
-                    text: api.hasSelection ? "该文件没有预览图" : "点击异常文件，这里显示浏览图"
-                    color: "#7FA6B8"; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall
-                }
-                Text {
-                    anchors { left: parent.left; bottom: parent.bottom; margins: 10 }
-                    visible: api.hasSelection
-                    text: api.currentStatusText
-                    color: th.fg(api.currentStatusKind)
-                    font.family: th.fontFamily; font.pixelSize: th.fsMicro + 1; font.bold: true
-                }
-            }
-
-            // 检查项
-            Rectangle {
-                id: checkHead
-                y: 326; width: parent.width; height: 34; color: th.surfaceAlt
-                Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: th.border }
-                Text { x: th.gapL; anchors.verticalCenter: parent.verticalCenter; text: "检查项"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; font.bold: true }
-                Text { x: th.gapL + 108; anchors.verticalCenter: parent.verticalCenter; text: "结论"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; font.bold: true }
-                Text { x: th.gapL + 190; anchors.verticalCenter: parent.verticalCenter; text: "判定依据 / 未执行原因"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; font.bold: true }
-            }
-
-            ListView {
-                id: checkList
-                anchors { left: parent.left; right: parent.right; top: checkHead.bottom; bottom: parent.bottom }
-                clip: true
-                model: checkData
-                boundsBehavior: Flickable.StopAtBounds
-                delegate: Rectangle {
-                    width: checkList.width; height: 46
-                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: th.border }
-                    Text { x: th.gapL; y: 13; text: name; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall }
-                    Pill { x: th.gapL + 108; y: 12; th: win.theme; kind: verdictKind; label: verdict }
-                    Text {
-                        x: th.gapL + 190; y: 13
-                        width: parent.width - th.gapL - 200
-                        text: evidence; elide: Text.ElideRight
-                        color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall
-                    }
-                }
-                Text {
-                    anchors.centerIn: parent
-                    visible: checkList.count === 0
-                    text: api.hasSelection ? "无检查明细" : ""
-                    color: th.textTertiary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall
+                    text: "该文件没有预览图"
+                    color: th.surfaceSubtle
+                    font.family: th.fontFamily
+                    font.pixelSize: th.fsBody
                 }
             }
         }
     }
 
-    // ------------------------------------------------------------ 底栏
-    Item {
-        id: footer
-        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-        height: 60
-
-        Text {
-            anchors { left: parent.left; leftMargin: th.gapXl; verticalCenter: parent.verticalCenter }
-            text: api.summary
-            color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBody
-        }
-        AppButton {
-            th: win.theme
-            text: "下一个异常文件 →"
-            anchors { right: parent.right; rightMargin: th.gapXl; verticalCenter: parent.verticalCenter }
-            enabled: api.totalFiles > 0
-            onClicked: api.nextAbnormal()
-        }
-    }
-
-    // ------------------------------------------------------------ 提示条
     Rectangle {
         id: toast
         property string message: ""
-        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 76 }
-        width: toastText.implicitWidth + 32
-        height: 36
-        radius: 8
-        color: "#1B2F3A"
-        opacity: message ? 0.94 : 0
+        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: th.gap2Xl }
+        width: Math.min(parent.width - th.gap2Xl * 2, toastText.implicitWidth + th.gap2Xl * 2)
+        height: 40
+        radius: th.radiusControl
+        color: th.brandStrong
+        opacity: message ? 0.96 : 0
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: 180 } }
-
+        Behavior on opacity { NumberAnimation { duration: 160 } }
         Text {
             id: toastText
             anchors.centerIn: parent
             text: toast.message
-            color: "#FFFFFF"; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall
+            color: th.surface
+            font.family: th.fontFamily
+            font.pixelSize: th.fsBodySmall
         }
         Timer {
             id: toastTimer
             interval: 2600
             onTriggered: toast.message = ""
         }
-        function show(text) {
-            toast.message = text
+        function show(message) {
+            toast.message = message
             toastTimer.restart()
         }
     }

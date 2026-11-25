@@ -14,7 +14,7 @@ ComboBox {
 
     background: Rectangle {
         radius: root.th ? root.th.radiusControl : 8
-        color: "#FFFFFF"
+        color: root.th ? root.th.surface : "#FFFFFF"
         border.width: 1
         border.color: root.hovered ? root.th.brand : root.th.borderStrong
     }
@@ -31,15 +31,15 @@ ComboBox {
         y: (root.height - height) / 2 - 1
         text: "▾"
         color: root.th ? root.th.textSecondary : "#54697A"
-        font.pixelSize: 10
+        font.pixelSize: root.th ? root.th.fsIndicator : 10
     }
     popup: Popup {
         y: root.height + 4
         width: root.width
         padding: 4
         background: Rectangle {
-            radius: 8
-            color: "#FFFFFF"
+            radius: root.th ? root.th.radiusControl : 10
+            color: root.th ? root.th.surface : "#FFFFFF"
             border.width: 1
             border.color: root.th ? root.th.border : "#DCE6ED"
         }
@@ -60,7 +60,7 @@ ComboBox {
             verticalAlignment: Text.AlignVCenter
         }
         background: Rectangle {
-            radius: 6
+            radius: root.th ? root.th.radiusMenu : 6
             color: hovered ? (root.th ? root.th.brandSoft : "#E4EEF4") : "transparent"
         }
     }

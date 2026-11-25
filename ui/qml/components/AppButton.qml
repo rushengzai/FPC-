@@ -1,39 +1,39 @@
 import QtQuick 2.15
+import QtQuick.Controls 2.15
 
-/* 按钮：primary 主操作，ghost 次操作。 */
-Rectangle {
+/* 按钮：主操作、次操作和文字操作共用键盘/悬停/按下反馈。 */
+Button {
     id: root
     property var th
-    property string text: ""
     property bool primary: false
-    property bool enabled: true
-    signal clicked()
 
-    implicitWidth: label.implicitWidth + (primary ? 40 : 30)
-    implicitHeight: 34
-    radius: th ? th.radiusControl : 8
-    color: !enabled ? "#E8EEF2"
-         : primary ? (mouse.containsMouse ? th.brandStrong : th.brand) : "#FFFFFF"
-    border.width: primary ? 0 : 1
-    border.color: primary ? "transparent" : (mouse.containsMouse ? th.brand : th.borderStrong)
-    opacity: enabled ? 1.0 : 0.7
+    implicitWidth: Math.max(88, contentItem.implicitWidth + 28)
+    implicitHeight: 36
+    font.family: th ? th.fontFamily : "Microsoft YaHei UI"
+    font.pixelSize: th ? th.fsBody : 14
+    font.bold: primary
+    hoverEnabled: true
+    focusPolicy: Qt.StrongFocus
 
-    Text {
-        id: label
-        anchors.centerIn: parent
+    contentItem: Text {
         text: root.text
-        color: root.primary ? "#FFFFFF" : root.th.textSecondary
-        font.family: root.th ? root.th.fontFamily : "Microsoft YaHei UI"
-        font.pixelSize: 14
-        font.bold: root.primary
+        color: root.primary ? root.th.surface : root.th.textSecondary
+        font: root.font
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
     }
 
-    MouseArea {
-        id: mouse
-        anchors.fill: parent
-        hoverEnabled: true
-        enabled: root.enabled
-        cursorShape: Qt.PointingHandCursor
-        onClicked: root.clicked()
+    background: Rectangle {
+        radius: root.th ? root.th.radiusControl : 10
+        color: !root.enabled ? root.th.naBg
+             : root.primary ? (root.pressed ? root.th.brand : root.th.brandStrong)
+             : (root.pressed ? root.th.brandSoft : "transparent")
+        border.width: root.primary ? 0 : 1
+        border.color: !root.enabled ? root.th.border
+                      : (root.hovered || root.activeFocus ? root.th.brand : root.th.borderStrong)
+        opacity: root.enabled ? 1.0 : 0.72
     }
+
+    Keys.onReturnPressed: clicked()
+    Keys.onSpacePressed: clicked()
 }
