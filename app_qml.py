@@ -35,7 +35,6 @@ def main() -> int:
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     qapp = QApplication(sys.argv)
     qapp.setApplicationName("FPCInspect")
-    qapp.setQuitOnLastWindowClosed(False)
 
     icon = ROOT / "assets" / "app.ico"
     if icon.exists():

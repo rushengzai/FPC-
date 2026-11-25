@@ -429,6 +429,30 @@ class TestCollectSnapshot(unittest.TestCase):
             with self.assertRaises(monitor.MonitorCancelled):
                 monitor.collect_snapshot(model_dir, should_cancel=lambda: True)
 
+    def test_jg_stamp_includes_board_and_pair_dependencies(self):
+        with tempfile.TemporaryDirectory() as td:
+            ver = Path(td) / "M1" / "A0"
+            ct = _touch(ver / "JG" / "M1-ct.dxf", "ct")
+            cb = _touch(ver / "JG" / "M1-cb.dxf", "cb")
+            gko = _touch(ver / "JG" / "M1-gko.dxf", "gko")
+
+            before, diagnostics = monitor.collect_snapshot(ver.parent)
+            self.assertEqual(diagnostics, [])
+            ct_deps = before[str(ct)].stamp.deps
+            self.assertTrue(any(dep[0] == "board" and dep[1] == str(gko) for dep in ct_deps))
+            self.assertTrue(any(dep[0] == "pair" and dep[1] == str(cb) for dep in ct_deps))
+
+            known = {key: entry.stamp for key, entry in before.items()}
+            gko.write_text("changed", encoding="ascii")
+            after, diagnostics = monitor.collect_snapshot(ver.parent)
+            self.assertEqual(diagnostics, [])
+
+            first = monitor.plan_snapshot(known, {}, after)
+            second = monitor.plan_snapshot(known, first.pending, after)
+            checked_paths = {item[2] for item in second.items}
+            self.assertIn(ct, checked_paths)
+            self.assertIn(cb, checked_paths)
+
 
 @MONITOR_REQUIRED
 class TestMonitorScanWorkerDiagnostics(unittest.TestCase):

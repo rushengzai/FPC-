@@ -97,12 +97,14 @@ class AppBridge(QObject):
     @Property(int, notify=timeRangeChanged)
     def timeRange(self):
         """0 = 全部时间，其余为天数。"""
-        return 0 if self._time_range is None else int(self._time_range)
+        return 0 if self._time_range is None else int(self._time_range // (24 * 60))
 
     @timeRange.setter
     def timeRange(self, value):
-        value = int(value)
-        minutes = None if value <= 0 else value
+        days = int(value)
+        if days not in TIME_RANGE_VALUES:
+            days = 0
+        minutes = None if days == 0 else days * 24 * 60
         if minutes != self._time_range:
             self._time_range = minutes
             self.timeRangeChanged.emit()

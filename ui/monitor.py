@@ -15,6 +15,7 @@ GUI 线程只负责定时调度和把结果应用到界面上；目录枚举、s
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import threading
 import time
@@ -49,7 +50,8 @@ class FileStamp:
 
     mtime_ns: int
     size: int
-    # 依赖指纹：比例 DRL 的 1:1 基准、连片 gko1 依赖的 gko2 是否存在。
+    # 依赖指纹：比例 DRL 的 1:1 基准、连片 gko1 依赖的 gko2 是否存在，
+    # 以及顶层/底层 JG 的 GKO 和配对层参考文件。
     # 依赖变化时即使文件自身没改，也要在依赖稳定后重新检查。
     deps: tuple = ()
 
@@ -154,6 +156,70 @@ def _connector_deps(path: Path, sibling_cache: dict) -> tuple:
     return ("gko2", any("gko2" in n.lower() for n in names))
 
 
+def _reference_deps(path: Path, sibling_cache: dict, stamps: dict) -> tuple:
+    """返回板向和字向判定所依赖的同目录文件指纹。
+
+    这里只枚举依赖文件并读取已有 stat 结果，不解析 DXF。GKO 或配对层新增、删除、
+    修改时，依赖元组变化，监控会重新检查当前 JG 文件。
+    """
+    name = path.name.lower()
+    if not (("cb" in name) or ("ct" in name) or ("ym-1" in name) or
+            ("ym1" in name) or ("ym-2" in name) or ("ym2" in name)):
+        return ()
+
+    cache_key = ("reference", str(path.parent), path.suffix.lower())
+    siblings = sibling_cache.get(cache_key)
+    if siblings is None:
+        try:
+            siblings = tuple(
+                p for p in path.parent.iterdir()
+                if p.is_file() and p.suffix.lower() == path.suffix.lower())
+        except OSError:
+            return ()
+        sibling_cache[cache_key] = siblings
+    low_stem = path.stem.lower()
+    model = re.split(r"[-_ ](?:cb|ct|ym|gko)", low_stem, maxsplit=1)[0].strip("-_ ")
+    candidates = []
+
+    for sibling in siblings:
+        if sibling == path:
+            continue
+        sibling_name = sibling.name.lower()
+        if "gko" in sibling.stem.lower() and (not model or model in sibling_name):
+            candidates.append(("board", sibling))
+
+    pair_stems = []
+    if "ym-2" in low_stem:
+        idx = low_stem.index("ym-2")
+        pair_stems.append(low_stem[:idx] + "ym-1" + low_stem[idx + 4:])
+    elif "ym-1" in low_stem:
+        idx = low_stem.index("ym-1")
+        pair_stems.append(low_stem[:idx] + "ym-2" + low_stem[idx + 4:])
+    elif "ym2" in low_stem:
+        idx = low_stem.index("ym2")
+        pair_stems.append(low_stem[:idx] + "ym1" + low_stem[idx + 3:])
+    elif "ym1" in low_stem:
+        idx = low_stem.index("ym1")
+        pair_stems.append(low_stem[:idx] + "ym2" + low_stem[idx + 3:])
+    elif "cb" in low_stem:
+        idx = low_stem.index("cb")
+        pair_stems.append(low_stem[:idx] + "ct" + low_stem[idx + 2:])
+    elif "ct" in low_stem:
+        idx = low_stem.index("ct")
+        pair_stems.append(low_stem[:idx] + "cb" + low_stem[idx + 2:])
+
+    for sibling in siblings:
+        if sibling.stem.lower() in pair_stems:
+            candidates.append(("pair", sibling))
+
+    deps = []
+    for kind, dependency in sorted(candidates, key=lambda item: (item[0], str(item[1]).lower())):
+        stamp = stamps.get(str(dependency))
+        if stamp is not None:
+            deps.append((kind, str(dependency), stamp.mtime_ns, stamp.size))
+    return tuple(deps)
+
+
 def collect_snapshot(root, should_cancel: Optional[Callable[[], bool]] = None,
                      connector_mode: bool = False) -> Tuple[dict, list]:
     """枚举目录并生成 ({str(path): SnapshotEntry}, [(path, 原因)])。
@@ -162,7 +228,8 @@ def collect_snapshot(root, should_cancel: Optional[Callable[[], bool]] = None,
     entries 只包含能读到状态的稳定候选文件。
 
     依赖指纹（第二遍计算）：比例 DRL 依赖实际选中的 1:1 基准，连片模式下 gko1
-    依赖同目录有没有 gko2。依赖变化会让指纹变化，从而触发重检。
+    依赖同目录有没有 gko2，顶层/底层 JG 依赖同目录的 GKO 和配对层文件。依赖变化
+    会让指纹变化，从而触发重检。
 
     这是阻塞操作，只能在后台线程调用。
     """
@@ -210,6 +277,8 @@ def collect_snapshot(root, should_cancel: Optional[Callable[[], bool]] = None,
                     deps = _drill_deps(path, all_drl, stamps)
                 elif kind == "jg" and connector_mode:
                     deps = _connector_deps(path, sibling_cache)
+                if kind == "jg":
+                    deps = deps + _reference_deps(path, sibling_cache, stamps)
                 if deps:
                     # 第一遍 stat 失败的文件没有条目：保留诊断，本轮不为它附加依赖
                     entry = entries.get(str(path))
