@@ -244,19 +244,6 @@ ApplicationWindow {
                                     onActivated: api.boardWidth = currentIndex === 1 ? 260 : 250
                                 }
                             }
-                            ColumnLayout {
-                                Layout.preferredWidth: 106
-                                spacing: th.gapXs
-                                Text { text: "时间范围"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
-                                Select {
-                                    Layout.fillWidth: true
-                                    th: win.theme
-                                    fieldWidth: 106
-                                    model: ["全部文件", "近 7 天", "近 30 天"]
-                                    currentIndex: api.timeRange === 7 ? 1 : (api.timeRange === 30 ? 2 : 0)
-                                    onActivated: api.timeRange = currentIndex === 1 ? 7 : (currentIndex === 2 ? 30 : 0)
-                                }
-                            }
                         }
                     }
 
@@ -385,7 +372,6 @@ ApplicationWindow {
                                     Layout.leftMargin: th.gapL
                                     Layout.rightMargin: th.gapL
                                     Text { Layout.fillWidth: true; text: api.summary; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; elide: Text.ElideRight }
-                                    AppButton { th: win.theme; text: "下一个异常"; enabled: api.totalFiles > 0; onClicked: api.nextAbnormal() }
                                 }
                             }
                         }
@@ -412,8 +398,6 @@ ApplicationWindow {
                                         Text { text: "当前文件"; color: th.textTertiary; font.family: th.fontFamily; font.pixelSize: th.fsCaption }
                                         Text { text: api.currentTitle; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsCardTitle; font.bold: true; elide: Text.ElideMiddle; width: parent.width }
                                     }
-                                    AppButton { th: win.theme; text: "定位"; enabled: api.hasSelection; onClicked: api.openInFolder() }
-                                    AppButton { th: win.theme; text: "全屏"; enabled: api.hasSelection; onClicked: previewPopup.open() }
                                 }
 
                                 Rectangle {
@@ -556,53 +540,6 @@ ApplicationWindow {
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-
-    Popup {
-        id: previewPopup
-        modal: true
-        focus: true
-        anchors.centerIn: Overlay.overlay
-        width: Math.min(win.width - th.gap2Xl * 2, 1000)
-        height: Math.min(win.height - th.gap2Xl * 2, 700)
-        padding: th.gapL
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        background: Rectangle {
-            radius: th.radiusCard
-            color: th.surface
-            border.width: 1
-            border.color: th.borderStrong
-        }
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: th.gapM
-            RowLayout {
-                Layout.fillWidth: true
-                Text { Layout.fillWidth: true; text: api.currentTitle; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsSection; font.bold: true; elide: Text.ElideMiddle }
-                AppButton { th: win.theme; text: "关闭"; onClicked: previewPopup.close() }
-            }
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                radius: th.radiusControl
-                color: th.brandStrong
-                Image {
-                    anchors.fill: parent
-                    anchors.margins: th.gapM
-                    source: api.previewSource
-                    fillMode: Image.PreserveAspectFit
-                    visible: api.previewSource !== ""
-                }
-                Text {
-                    anchors.centerIn: parent
-                    visible: api.previewSource === ""
-                    text: "该文件没有预览图"
-                    color: th.surfaceSubtle
-                    font.family: th.fontFamily
-                    font.pixelSize: th.fsBody
                 }
             }
         }
