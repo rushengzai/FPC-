@@ -21,6 +21,7 @@ ApplicationWindow {
     property var fileData: null
     property var checkData: null
     property int activePage: 0
+    property bool conditionDirty: false
 
     Component.onCompleted: {
         api = bridge
@@ -156,16 +157,13 @@ ApplicationWindow {
                         }
                         AppButton {
                             th: win.theme
-                            text: "打开目录"
-                            enabled: api.scanDir !== ""
-                            onClicked: api.openScanDir()
-                        }
-                        AppButton {
-                            th: win.theme
                             primary: true
                             text: api.scanButtonText
                             enabled: !api.scanning
-                            onClicked: api.startScan()
+                            onClicked: {
+                                win.conditionDirty = false
+                                api.startScan()
+                            }
                         }
                     }
 
@@ -219,31 +217,64 @@ ApplicationWindow {
                                 }
                             }
                             ColumnLayout {
-                                Layout.preferredWidth: 122
+                                Layout.preferredWidth: 142
                                 spacing: th.gapXs
                                 Text { text: "出货方式"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
-                                Select {
+                                ToggleField {
                                     Layout.fillWidth: true
                                     th: win.theme
-                                    fieldWidth: 122
-                                    model: ["连片出货", "单 PCS 出货"]
-                                    currentIndex: api.shippingMode === "single" ? 1 : 0
-                                    onActivated: api.shippingMode = currentIndex === 1 ? "single" : "panel"
+                                    checked: api.shippingMode === "panel"
+                                    valueText: checked ? "连片出货" : "单 PCS 出货"
+                                    onToggled: {
+                                        api.shippingMode = checked ? "panel" : "single"
+                                        if (api.totalFiles > 0) {
+                                            win.conditionDirty = true
+                                            toast.show("条件已更改，请重新扫描")
+                                        }
+                                    }
                                 }
                             }
                             ColumnLayout {
-                                Layout.preferredWidth: 98
+                                Layout.preferredWidth: 116
                                 spacing: th.gapXs
                                 Text { text: "订单板宽"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
-                                Select {
+                                ToggleField {
                                     Layout.fillWidth: true
                                     th: win.theme
-                                    fieldWidth: 98
-                                    model: ["250 mm", "260 mm"]
-                                    currentIndex: api.boardWidth > 255 ? 1 : 0
-                                    onActivated: api.boardWidth = currentIndex === 1 ? 260 : 250
+                                    checked: api.boardWidth <= 255
+                                    valueText: checked ? "250 mm" : "260 mm"
+                                    onToggled: {
+                                        api.boardWidth = checked ? 250 : 260
+                                        if (api.totalFiles > 0) {
+                                            win.conditionDirty = true
+                                            toast.show("条件已更改，请重新扫描")
+                                        }
+                                    }
                                 }
                             }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 32
+                        Layout.leftMargin: th.gap2Xl
+                        Layout.rightMargin: th.gap2Xl
+                        Layout.bottomMargin: th.gapL
+                        radius: th.radiusControl
+                        color: win.conditionDirty ? th.warnBg : th.surfaceSubtle
+                        border.width: 1
+                        border.color: win.conditionDirty ? th.warnFg : th.border
+                        Text {
+                            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: th.gapM; rightMargin: th.gapM }
+                            text: (win.conditionDirty ? "条件已更改，请重新扫描 · " : "本轮条件 · ")
+                                  + (api.shippingMode === "single" ? "单 PCS 出货" : "连片出货")
+                                  + " · 订单板宽 " + api.boardWidth + " mm"
+                            color: win.conditionDirty ? th.warnFg : th.textSecondary
+                            font.family: th.fontFamily
+                            font.pixelSize: th.fsCaption
+                            font.bold: win.conditionDirty
+                            elide: Text.ElideRight
                         }
                     }
 
