@@ -381,7 +381,15 @@ ApplicationWindow {
                                             anchors.fill: parent
                                             hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: api.selectRow(index)
+                                            onClicked: {
+                                                var sameRow = api.currentIndex === index
+                                                api.selectRow(index)
+                                                if (statusKind !== "bad") {
+                                                    previewDrawer.close()
+                                                } else if (sameRow) {
+                                                    previewDrawer.syncToCurrent()
+                                                }
+                                            }
                                         }
                                         Keys.onReturnPressed: api.selectRow(index)
                                         Keys.onSpacePressed: api.selectRow(index)
@@ -428,39 +436,6 @@ ApplicationWindow {
                                         spacing: 3
                                         Text { text: "当前文件"; color: th.textTertiary; font.family: th.fontFamily; font.pixelSize: th.fsCaption }
                                         Text { text: api.currentTitle; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsCardTitle; font.bold: true; elide: Text.ElideMiddle; width: parent.width }
-                                    }
-                                }
-
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 252
-                                    Layout.leftMargin: th.gapL
-                                    Layout.rightMargin: th.gapL
-                                    radius: th.radiusControl
-                                    color: th.brandStrong
-                                    clip: true
-                                    Image {
-                                        anchors.fill: parent
-                                        anchors.margins: th.gapS
-                                        source: api.previewSource
-                                        fillMode: Image.PreserveAspectFit
-                                        visible: api.previewSource !== ""
-                                        asynchronous: true
-                                    }
-                                    Text {
-                                        anchors.centerIn: parent
-                                        visible: api.previewSource === ""
-                                        text: api.hasSelection ? "该文件没有预览图" : "选择文件查看预览"
-                                        color: th.surfaceSubtle
-                                        font.family: th.fontFamily
-                                        font.pixelSize: th.fsBodySmall
-                                    }
-                                    Pill {
-                                        anchors { left: parent.left; bottom: parent.bottom; margins: th.gapS }
-                                        th: win.theme
-                                        kind: api.currentStatusKind
-                                        label: api.currentStatusText
-                                        visible: api.hasSelection
                                     }
                                 }
 
@@ -573,6 +548,335 @@ ApplicationWindow {
                     }
                 }
             }
+        }
+    }
+
+    Drawer {
+        id: previewDrawer
+        edge: Qt.RightEdge
+        width: Math.min(420, win.width * 0.40)
+        height: win.height
+        modal: false
+        dim: false
+        closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
+        enter: Transition {
+            NumberAnimation { property: "position"; from: 0; to: 1; duration: 220; easing.type: Easing.OutCubic }
+        }
+        exit: Transition {
+            NumberAnimation { property: "position"; from: 1; to: 0; duration: 180; easing.type: Easing.InCubic }
+        }
+        property string drawerSource: ""
+        property string incomingSource: ""
+        property bool requested: false
+        property bool switching: false
+        property bool incomingReady: false
+        property int transitionToken: 0
+
+        function syncToCurrent() {
+            if (api.currentStatusKind !== "bad") {
+                requested = false
+                close()
+                return
+            }
+            if (!requested) {
+                drawerSource = api.previewSource
+                requested = true
+                open()
+                return
+            }
+            switchPreview(api.previewSource)
+        }
+
+        function switchPreview(source) {
+            if (!switching && source === drawerSource)
+                return
+            switching = false
+            previewEnter.stop()
+            previewRebound.stop()
+            transitionToken += 1
+            incomingSource = source
+            incomingReady = source === ""
+            switching = true
+            incomingCard.x = drawerPreview.width
+            if (incomingReady)
+                startPreviewTransition(transitionToken)
+        }
+
+        function startPreviewTransition(token) {
+            if (token !== transitionToken || !switching)
+                return
+            incomingCard.x = drawerPreview.width
+            previewEnter.start()
+        }
+
+        function finishPreviewTransition(token) {
+            if (token !== transitionToken || !switching)
+                return
+            drawerSource = incomingSource
+            incomingSource = ""
+            incomingReady = false
+            incomingCard.x = drawerPreview.width
+            switching = false
+        }
+
+        onOpened: requested = true
+        onClosed: {
+            requested = false
+            switching = false
+            previewEnter.stop()
+            previewRebound.stop()
+            incomingSource = ""
+            incomingReady = false
+        }
+        background: Rectangle {
+            color: th.surface
+            border.width: 1
+            border.color: th.borderStrong
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: th.gapL
+            spacing: th.gapM
+
+            RowLayout {
+                Layout.fillWidth: true
+                Text {
+                    Layout.fillWidth: true
+                    text: "预览图"
+                    color: th.textPrimary
+                    font.family: th.fontFamily
+                    font.pixelSize: th.fsSection
+                    font.bold: true
+                }
+                AppButton { th: win.theme; text: "关闭"; onClicked: previewDrawer.close() }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: api.currentTitle
+                color: th.textSecondary
+                font.family: th.fontFamily
+                font.pixelSize: th.fsBodySmall
+                elide: Text.ElideMiddle
+            }
+            Rectangle {
+                id: drawerPreview
+                Layout.fillWidth: true
+                Layout.preferredHeight: 320
+                radius: th.radiusControl
+                color: th.brandStrong
+                clip: true
+
+                Image {
+                    id: drawerImage
+                    anchors.fill: parent
+                    anchors.margins: th.gapS
+                    source: previewDrawer.drawerSource
+                    fillMode: Image.PreserveAspectFit
+                    visible: previewDrawer.drawerSource !== ""
+                    asynchronous: true
+                }
+                Text {
+                    anchors.centerIn: parent
+                    visible: previewDrawer.drawerSource === ""
+                    text: "该文件没有预览图"
+                    color: th.surfaceSubtle
+                    font.family: th.fontFamily
+                    font.pixelSize: th.fsBodySmall
+                }
+                Item {
+                    id: incomingCard
+                    width: drawerPreview.width
+                    height: drawerPreview.height
+                    x: drawerPreview.width
+                    z: 2
+                    visible: previewDrawer.switching
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: th.radiusControl
+                        color: th.brandStrong
+                    }
+                    Image {
+                        id: incomingDrawerImage
+                        anchors.fill: parent
+                        anchors.margins: th.gapS
+                        source: previewDrawer.incomingSource
+                        fillMode: Image.PreserveAspectFit
+                        visible: previewDrawer.incomingSource !== ""
+                        asynchronous: true
+                        onStatusChanged: {
+                            if (status === Image.Ready || status === Image.Error) {
+                                previewDrawer.incomingReady = true
+                                previewDrawer.startPreviewTransition(previewDrawer.transitionToken)
+                            }
+                        }
+                    }
+                    Text {
+                        anchors.centerIn: parent
+                        visible: previewDrawer.incomingSource === ""
+                        text: "该文件没有预览图"
+                        color: th.surfaceSubtle
+                        font.family: th.fontFamily
+                        font.pixelSize: th.fsBodySmall
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: api.previewSource !== ""
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: previewFullScreen.open()
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Text { Layout.fillWidth: true; text: api.currentStatusText; color: th.fg(api.currentStatusKind); font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; font.bold: true }
+                Text { text: "点击图像进入全屏"; color: th.textTertiary; font.family: th.fontFamily; font.pixelSize: th.fsCaption }
+            }
+            Item { Layout.fillHeight: true }
+        }
+        SpringAnimation {
+            id: previewEnter
+            target: incomingCard
+            property: "x"
+            to: -10
+            spring: 6
+            damping: 1
+            velocity: -980
+            epsilon: 0.2
+            onStopped: {
+                if (previewDrawer.switching) {
+                    previewRebound.velocity = 180
+                    previewRebound.start()
+                }
+            }
+        }
+        SpringAnimation {
+            id: previewRebound
+            target: incomingCard
+            property: "x"
+            to: 0
+            spring: 9
+            damping: 1
+            velocity: 180
+            epsilon: 0.2
+            onStopped: previewDrawer.finishPreviewTransition(previewDrawer.transitionToken)
+        }
+    }
+
+    Popup {
+        id: previewFullScreen
+        modal: true
+        focus: true
+        x: 0
+        y: 0
+        width: win.width
+        height: win.height
+        padding: 0
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        opacity: 1
+        scale: 1
+        enter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 180; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "scale"; from: 0.96; to: 1; duration: 220; easing.type: Easing.OutCubic }
+            }
+        }
+        exit: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 140; easing.type: Easing.InCubic }
+                NumberAnimation { property: "scale"; from: 1; to: 0.98; duration: 160; easing.type: Easing.InCubic }
+            }
+        }
+        onOpened: {
+            fullImageViewport.zoom = 1.0
+            fullImageViewport.contentX = 0
+            fullImageViewport.contentY = 0
+        }
+        background: Rectangle {
+            color: th.overlay
+            MouseArea {
+                anchors.fill: parent
+                onClicked: previewFullScreen.close()
+            }
+        }
+
+        Flickable {
+            id: fullImageViewport
+            anchors { left: parent.left; right: parent.right; top: parent.top; bottom: fullCloseButton.top; margins: th.gapXl }
+            clip: true
+            contentWidth: fullPreviewImage.width
+            contentHeight: fullPreviewImage.height
+            boundsBehavior: Flickable.StopAtBounds
+            property real zoom: 1.0
+
+            Image {
+                id: fullPreviewImage
+                width: fullImageViewport.width * fullImageViewport.zoom
+                height: fullImageViewport.height * fullImageViewport.zoom
+                source: api.previewSource
+                fillMode: Image.PreserveAspectFit
+                asynchronous: true
+            }
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                acceptedButtons: Qt.NoButton
+                onWheel: {
+                    var oldZoom = fullImageViewport.zoom
+                    var direction = wheel.angleDelta.y > 0 ? 1.15 : (1 / 1.15)
+                    var newZoom = Math.max(1.0, Math.min(4.0, oldZoom * direction))
+                    if (newZoom === oldZoom) return
+                    var xRatio = (fullImageViewport.contentX + wheel.x) / Math.max(1, fullPreviewImage.width)
+                    var yRatio = (fullImageViewport.contentY + wheel.y) / Math.max(1, fullPreviewImage.height)
+                    fullImageViewport.zoom = newZoom
+                    fullImageViewport.contentX = Math.max(0, Math.min(fullImageViewport.contentWidth - fullImageViewport.width,
+                        xRatio * fullPreviewImage.width - wheel.x))
+                    fullImageViewport.contentY = Math.max(0, Math.min(fullImageViewport.contentHeight - fullImageViewport.height,
+                        yRatio * fullPreviewImage.height - wheel.y))
+                }
+            }
+        }
+
+        Rectangle {
+            id: fullCloseButton
+            anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: th.gapXl }
+            width: 124
+            height: 40
+            radius: th.radiusControl
+            color: th.glassBg
+            border.width: 1
+            border.color: th.glassBorder
+            focus: true
+            Text {
+                anchors.centerIn: parent
+                text: "关闭预览"
+                color: th.glassText
+                font.family: th.fontFamily
+                font.pixelSize: th.fsBodySmall
+                font.bold: true
+            }
+            Rectangle {
+                anchors { left: parent.left; right: parent.right; top: parent.top }
+                height: 1
+                color: th.glassHighlight
+                opacity: 0.8
+            }
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: previewFullScreen.close()
+            }
+            Keys.onReturnPressed: previewFullScreen.close()
+            Keys.onSpacePressed: previewFullScreen.close()
+        }
+    }
+
+    Connections {
+        target: api
+        function onCurrentChanged() {
+            previewDrawer.syncToCurrent()
         }
     }
 
