@@ -1095,6 +1095,8 @@ BOARD_PIN_RADIUS_MAX = 1.05
 BOARD_PIN_EDGE = 2.5
 BOARD_WIDTH_SUSPECT = 300.0
 ARRAY_MATCH_TOL = 0.15
+POLYLINE_ARRAY_MIN = 12
+POLYLINE_ARRAY_TOL = 0.25
 
 
 def _grid_axis(values, tol=ARRAY_MATCH_TOL):
@@ -1134,6 +1136,46 @@ def _largest_cluster(values, gap):
     return best[1], best[2]
 
 
+def _polyline_array_gap_from_groups(groups):
+    """检测重复闭合轮廓阵列中的缺失单元。"""
+    for _shape, points in groups.items():
+        if len(points) < POLYLINE_ARRAY_MIN:
+            continue
+        columns, _gap_x = _grid_axis([point[0] for point in points], POLYLINE_ARRAY_TOL)
+        rows, _gap_y = _grid_axis([point[1] for point in points], POLYLINE_ARRAY_TOL)
+        if len(columns) < 3 or len(rows) < 3:
+            continue
+        expected = len(columns) * len(rows)
+        if len(points) / expected < 0.90:
+            continue
+
+        present = set()
+        for x, y in points:
+            column = min(range(len(columns)), key=lambda index: abs(columns[index] - x))
+            row = min(range(len(rows)), key=lambda index: abs(rows[index] - y))
+            if (abs(columns[column] - x) <= POLYLINE_ARRAY_TOL and
+                    abs(rows[row] - y) <= POLYLINE_ARRAY_TOL):
+                present.add((column, row))
+        missing = [(column, row)
+                   for column in range(len(columns))
+                   for row in range(len(rows))
+                   if (column, row) not in present]
+        if not missing or len(missing) > max(8, expected * 0.10):
+            continue
+
+        internal = [
+            (column, row) for column, row in missing
+            if 0 < column < len(columns) - 1 and 0 < row < len(rows) - 1
+        ]
+        if not internal:
+            continue
+        column, row = internal[0]
+        label = f"第 {column + 1} 列第 {row + 1} 行（{columns[column]:.2f}, {rows[row]:.2f}）"
+        return Issue("board", f"整板阵列缺一组图形：{label}",
+                     [(columns[column], rows[row])])
+    return None
+
+
 def _array_gap_from_doc(doc):
     """检测规则阵列内部的空位和局部缺图；无法建立阵列时返回 None。
 
@@ -1145,6 +1187,7 @@ def _array_gap_from_doc(doc):
     edge_pin_points = _board_edge_pin_points(doc)
     circles = []
     other_points = []
+    polyline_groups = defaultdict(list)
     for e in _iter_entities(doc):
         kind = e.dxftype()
         try:
@@ -1159,12 +1202,22 @@ def _array_gap_from_doc(doc):
                 other_points.append((e.dxf.start.x, e.dxf.start.y))
                 other_points.append((e.dxf.end.x, e.dxf.end.y))
             elif kind == "LWPOLYLINE":
-                for p in e.get_points():
+                points = list(e.get_points())
+                for p in points:
                     other_points.append((p[0], p[1]))
+                if len(points) >= 4 and bool(getattr(e, "closed", False)):
+                    xs = [float(point[0]) for point in points]
+                    ys = [float(point[1]) for point in points]
+                    key = (len(points), round(max(xs) - min(xs), 2),
+                           round(max(ys) - min(ys), 2))
+                    polyline_groups[key].append((sum(xs) / len(xs), sum(ys) / len(ys)))
             elif kind == "ARC":
                 other_points.append((e.dxf.center.x, e.dxf.center.y))
         except Exception:
             continue
+    polyline_issue = _polyline_array_gap_from_groups(polyline_groups)
+    if polyline_issue is not None:
+        return polyline_issue
     if not circles:
         return None
     by_radius = defaultdict(list)
