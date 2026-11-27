@@ -551,6 +551,21 @@ ApplicationWindow {
         }
     }
 
+    MouseArea {
+        id: previewOutsideDismiss
+        anchors.fill: parent
+        z: 0
+        visible: previewDrawer.requested
+        enabled: visible
+        propagateComposedEvents: true
+        onClicked: {
+            var point = fileList.mapFromItem(previewOutsideDismiss, mouse.x, mouse.y)
+            if (fileList.indexAt(point.x, point.y) < 0)
+                previewDrawer.close()
+            mouse.accepted = false
+        }
+    }
+
     Drawer {
         id: previewDrawer
         edge: Qt.RightEdge
@@ -558,7 +573,7 @@ ApplicationWindow {
         height: win.height
         modal: false
         dim: false
-        closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
+        closePolicy: Popup.CloseOnEscape
         enter: Transition {
             NumberAnimation { property: "position"; from: 0; to: 1; duration: 220; easing.type: Easing.OutCubic }
         }
