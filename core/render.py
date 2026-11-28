@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import matplotlib
@@ -8,7 +9,8 @@ import matplotlib.pyplot as plt
 
 from .models import Issue
 
-PREVIEW_DPI = 180
+PREVIEW_DPI = 300
+logger = logging.getLogger(__name__)
 
 
 def render_dxf(path: Path, issues: list[Issue], out_png: Path, doc=None) -> Path | None:
@@ -32,12 +34,24 @@ def render_dxf(path: Path, issues: list[Issue], out_png: Path, doc=None) -> Path
         width, height = fig.get_size_inches()
         if width > 0:
             fig.set_size_inches(8.0, 8.0 * height / width)
-        ax.set_facecolor("white")
-        fig.patch.set_facecolor("white")
+        # Keep the drawing background transparent so the QML preview canvas can
+        # switch between light and dark surfaces without re-rendering the DXF.
+        ax.set_facecolor("none")
+        fig.patch.set_facecolor("none")
+        ax.patch.set_alpha(0)
+        fig.patch.set_alpha(0)
         for issue in issues:
             for x, y in issue.points[:50]:
                 ax.plot(x, y, "o", ms=14, mfc="none", mec="red", mew=2)
-        fig.savefig(out_png, dpi=PREVIEW_DPI, facecolor="white")
+        # PNG 供 QWidget 预览使用，300 DPI 能减少放大时的像素化。
+        fig.savefig(out_png, dpi=PREVIEW_DPI, transparent=True)
+        # 同时输出 SVG。SVG 使用同一张图和同一组问题标记，放大时保持线条和曲线清晰。
+        # SVG 失败不影响已有的 PNG 预览，兼容旧环境中缺少 SVG 支持的情况。
+        try:
+            fig.savefig(out_png.with_suffix(".svg"), format="svg", transparent=True)
+        except Exception:
+            logger.warning("SVG 预览生成失败，将继续使用 PNG：%s", out_png,
+                           exc_info=True)
         return out_png
     except Exception:
         return None

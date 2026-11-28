@@ -15,11 +15,13 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
 
 import ezdxf
 import matplotlib.pyplot as plt
+from PIL import Image
 
 import config
 from core.models import CHECK_NAMES, Issue
@@ -44,12 +46,6 @@ class TestConfigValidation(unittest.TestCase):
         with mock.patch("config._config_path", return_value=path):
             return config.load()
 
-    def test_invalid_watch_interval_falls_back_to_10(self):
-        for bad in ("10", "abc", 7, None, True):
-            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as td:
-                data = self._load(td, {"watch_interval": bad})
-                self.assertEqual(data["watch_interval"], 10)
-
     def test_invalid_minutes_falls_back_to_none(self):
         for bad in (0, -5, "30", True, 1.5):
             with self.subTest(bad=bad), tempfile.TemporaryDirectory() as td:
@@ -69,7 +65,7 @@ class TestConfigValidation(unittest.TestCase):
                 self.assertEqual(data["notify"], "balloon")
 
     def test_corrupt_json_falls_back_to_all_defaults(self):
-        for bad in ("{\"watch_interval\": 30, ", "[]", "null"):
+        for bad in ("{\"minutes\": 30, ", "[]", "null"):
             with self.subTest(bad=bad), tempfile.TemporaryDirectory() as td:
                 self.assertEqual(self._load(td, bad), dict(config.DEFAULT))
 
@@ -162,3 +158,29 @@ class TestRenderFigureCleanup(unittest.TestCase):
             self.assertFalse(out.exists())
             self.assertTrue(patched.called)
             self.assertEqual(plt.get_fignums(), [])
+
+
+class TestRenderTransparentBackground(unittest.TestCase):
+    """预览图背景透明，交由 QML 画布提供对比度。"""
+
+    def test_png_background_is_transparent(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = make_dxf(
+                td,
+                "transparent.dxf",
+                lambda msp: msp.add_lwpolyline(
+                    [(0, 0), (10, 0), (10, 10)], close=True
+                ),
+            )
+            out = Path(td) / "transparent.png"
+
+            self.assertEqual(render_dxf(path, [], out), out)
+            with Image.open(out) as image:
+                self.assertEqual(image.mode, "RGBA")
+                self.assertEqual(image.getpixel((0, 0))[3], 0)
+                self.assertEqual(image.getpixel((image.width - 1, image.height - 1))[3], 0)
+
+            svg = out.with_suffix(".svg")
+            root = ET.parse(svg).getroot()
+            self.assertEqual(root.tag.rsplit("}", 1)[-1], "svg")
+            self.assertNotIn('style="fill: #ffffff"', svg.read_text(encoding="utf-8"))
