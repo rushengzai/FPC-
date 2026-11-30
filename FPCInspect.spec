@@ -6,13 +6,11 @@ from PyInstaller.building.datastruct import Tree
 block_cipher = None
 
 
-qml_datas = Tree('ui/qml', prefix='ui/qml')
-
 a = Analysis(
     ['app_qml.py'],
     pathex=['.'],
     binaries=[],
-    datas=[('assets', 'assets'), *qml_datas],
+    datas=[('assets', 'assets')],
     hiddenimports=['PySide2.QtQml', 'PySide2.QtQuick', 'PySide2.QtQuickControls2'],
     hookspath=[],
     hooksconfig={},
@@ -23,6 +21,7 @@ a = Analysis(
     cipher=block_cipher,
     noarchive=False,
 )
+a.datas.extend(Tree('ui/qml', prefix='ui/qml'))
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 exe = EXE(
