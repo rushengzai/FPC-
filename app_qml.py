@@ -10,7 +10,7 @@ from PySide2.QtGui import QIcon
 from PySide2.QtQml import QQmlApplicationEngine
 from PySide2.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from app import (
+from app_common import (
     APP_NAME,
     _install_excepthook,
     _notify_startup_failure,

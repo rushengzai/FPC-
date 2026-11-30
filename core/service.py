@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import time
 from collections import Counter, OrderedDict
@@ -10,6 +11,8 @@ from . import checks
 from .models import CHECK_NAMES, CheckDetail, FileResult, Issue
 from .render import PREVIEW_DPI, render_dxf
 from .scanner import collect_models
+
+logger = logging.getLogger(__name__)
 
 _DUPLICATE_ONLY_JG_TOKENS = frozenset({"pi", "fr4", "gwj"})
 
@@ -407,7 +410,8 @@ def _render_preview(model: str, path: Path, issues: list[Issue], preview_dir: Pa
         key = hashlib.md5(f"{model}|{path}".encode("utf-8")).hexdigest()[:8]
         out = preview_dir / f"{model}_{path.stem}_{key}.png"
         return render_dxf(path, issues, out, doc=doc)
-    except Exception:
+    except Exception as exc:
+        logger.warning("文件预览生成失败：%s", path)
         return None
 
 

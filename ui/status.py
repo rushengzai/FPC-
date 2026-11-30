@@ -58,6 +58,35 @@ def first_actionable_row(results) -> int:
     return -1
 
 
+def detail_summary(result, round_label: str = "") -> str:
+    """生成文件列表和 QML 使用的问题摘要，统一文案口径。"""
+    checks = list(getattr(result, "checks", []) or [])
+    if not checks:
+        seen = []
+        for issue in result.issues:
+            if issue.message not in seen:
+                seen.append(issue.message)
+        text = "；".join(seen)
+    else:
+        fails = [item for item in checks if item.verdict in ("fail", "error")]
+        passes = [item for item in checks if item.verdict == "pass"]
+        file_text = file_status_text(result)
+        if file_text in (READ_FAILED, REVIEW):
+            text = (fails[0].evidence or fails[0].name) if fails else file_text
+        elif fails:
+            parts = [f"{item.name} ✗ {item.evidence}" for item in fails[:2]]
+            if passes:
+                parts.append(f"其余 {len(passes)} 项通过")
+            text = "；".join(parts)
+        elif passes:
+            text = f"已检 {len(passes)} 项：" + " ".join(
+                f"{item.name} ✓" for item in passes
+            )
+        else:
+            text = ""
+    return f"[{round_label}] {text}" if round_label else text
+
+
 def _connector_skipped(previous, current) -> bool:
     old = {check.name: check.verdict for check in getattr(previous, "checks", []) or []}
     return any(

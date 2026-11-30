@@ -18,15 +18,14 @@
 | 路径 | 职责 | 改动约束 |
 |---|---|---|
 | `core/` | 检查规则、调度、渲染 | 与 UI 无关，改动需配测试 |
-| `ui/` | QWidget 界面（现行） | 业务逻辑在 `core/service.py`，界面只做展示 |
+| `ui/` | Qt 支持层与 QML 桥接 | 扫描线程、通知、状态投影等适配逻辑与界面解耦 |
 | `ui/qml_bridge/` | QML 数据模型与命令 | 角色名是接口契约，改动需同步 QML |
 | `ui/qml/` | QML 视图层 | 设计可自由改，不碰数据和逻辑 |
 | `tests/` | 单元与回归测试 | 新增规则必须补测试 |
 
 ## 命令
 
-    ..venv38Scriptspython.exe app.py          # QWidget 界面
-    ..venv38Scriptspython.exe app_qml.py      # QML 界面
+    ..venv38Scriptspython.exe app_qml.py      # QML 正式界面
     ..venv38Scriptspython.exe -m unittest discover tests
 
 ## 交付要求

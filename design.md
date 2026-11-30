@@ -136,7 +136,7 @@ Logo 的蓝绿渐变仅用于品牌资产。检查工作区的颜色语义保持
 3. 将目录选择区域改成真正的 `TextField`，保留浏览按钮和键盘操作。
 4. 抽出 `TableHeader`、`DataRow`、`SectionHeader`、`EmptyState`、`LoadingIndicator` 和 `Modal` 组件。
 5. 将状态颜色、悬停、聚焦、按下和触屏点击统一到组件内部。
-6. QWidget 入口暂时保持可用，先完成 QML 视觉重构和功能对齐，再决定是否收敛入口。
+6. QML 入口作为正式界面，界面改动集中在 `ui/qml/` 与 `ui/qml_bridge/`。
 
 ## 变更记录
 

@@ -76,6 +76,7 @@ ApplicationWindow {
     }
 
     function updateStackRows() {
+        // 只维护当前可视行之前的短窗口，避免长列表滚动时复制整个模型。
         if (!fileData || !fileList || fileList.count === 0) {
             stackRows = []
             stackModel.clear()

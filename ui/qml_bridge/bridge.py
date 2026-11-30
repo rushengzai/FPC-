@@ -356,12 +356,7 @@ class AppBridge(QObject):
                 float(margin), bool(mirrored),
                 float(target_height) if height_enabled else None,
                 int(target_quantity) if quantity_enabled else None)
-            try:
-                preview_dir = config.config_dir() / "preview"
-                preview_dir.mkdir(parents=True, exist_ok=True)
-            except OSError:
-                preview_dir = Path(tempfile.gettempdir()) / "fpc_inspect_preview"
-                preview_dir.mkdir(parents=True, exist_ok=True)
+            preview_dir = _preview_directory()
             # 每次生成使用新的文件名。Qt 的 ImageProvider 会按 URL 缓存本地图片，
             # 复用同一路径会导致第二次拼版仍显示第一次的位图。
             self._nesting_preview_revision += 1

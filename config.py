@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 
 APP_NAME = "FPCInspect"
+logger = logging.getLogger(__name__)
 
 # ---- 用户设置（可在设置页修改） ----
 DEFAULT = {
@@ -74,7 +76,8 @@ def _validated(raw: dict) -> dict:
 def load() -> dict:
     try:
         raw = json.loads(_config_path().read_text(encoding="utf-8"))
-    except Exception:
+    except Exception as exc:
+        logger.warning("配置读取失败，使用默认配置：%s", exc)
         return dict(DEFAULT)
     if not isinstance(raw, dict):
         return dict(DEFAULT)
@@ -86,5 +89,6 @@ def save(data: dict) -> bool:
     try:
         _config_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         return True
-    except Exception:
+    except Exception as exc:
+        logger.warning("配置写入失败：%s", exc, exc_info=True)
         return False

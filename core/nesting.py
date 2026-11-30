@@ -115,16 +115,8 @@ def _reject_multiple_shapes(entities):
 def inspect_source(path: Path) -> tuple[float, float, object, list]:
     """返回单件外框尺寸、解析文档和可复制实体。"""
     doc, entities = _read_source(Path(path))
-    from ezdxf import bbox as ezbbox
-    extents = []
-    for entity in entities:
-        try:
-            box = ezbbox.extents([entity], fast=False)
-        except Exception:
-            continue
-        if box.has_data:
-            extents.append((float(box.extmin.x), float(box.extmin.y),
-                            float(box.extmax.x), float(box.extmax.y)))
+    # 多实体图形的总边界只取可解析实体，和多图形拒绝逻辑使用同一口径。
+    extents = _entity_boxes(entities)
     if not extents:
         raise NestingError("没有可识别的图形边界")
     xmin = min(item[0] for item in extents)
@@ -159,6 +151,7 @@ def make_plan(path: Path, spacing_x: float = 2.0, spacing_y: float = 2.0,
             raise NestingError("指定高度放不下任何一行")
         board_height = float(target_height)
     elif target_quantity is not None:
+        # 数量模式按整行容量向上取行数，最终计划数量是完整矩阵数量。
         if int(target_quantity) != target_quantity or target_quantity <= 0:
             raise NestingError("指定数量必须是大于 0 的整数")
         rows = (int(target_quantity) + columns - 1) // columns
@@ -264,6 +257,7 @@ def _add_hollow_solid(msp, entity, dx, dy, mirrored, mirror_sum):
 
 
 def _add_frame(msp, height, mirrored):
+    # FRAME 与定位孔一起生成，导出校验依赖这里固定的 1 个框和 5 个孔。
     points = [(0, 0), (250, 0), (250, height), (0, height)]
     msp.add_lwpolyline(points, close=True, dxfattribs={"layer": "FRAME"})
     holes = [(5, 5), (245, 5), (5, height - 5), (245, height - 5), (237, 5)]

@@ -69,7 +69,7 @@ def render_dxf(path: Path, issues: list[Issue], out_png: Path, doc=None) -> Path
         for issue in issues:
             for x, y in issue.points[:50]:
                 ax.plot(x, y, "o", ms=14, mfc="none", mec="red", mew=2)
-        # PNG 供 QWidget 预览使用，300 DPI 能减少放大时的像素化。
+        # PNG 作为栅格回退预览，300 DPI 能减少放大时的像素化。
         fig.savefig(out_png, dpi=PREVIEW_DPI, transparent=True)
         # 同时输出 SVG。SVG 使用同一张图和同一组问题标记，放大时保持线条和曲线清晰。
         # SVG 失败不影响已有的 PNG 预览，兼容旧环境中缺少 SVG 支持的情况。
@@ -79,7 +79,8 @@ def render_dxf(path: Path, issues: list[Issue], out_png: Path, doc=None) -> Path
             logger.warning("SVG 预览生成失败，将继续使用 PNG：%s", out_png,
                            exc_info=True)
         return out_png
-    except Exception:
+    except Exception as exc:
+        logger.warning("DXF 预览生成失败：%s", exc)
         return None
     finally:
         # 失败路径也要释放图形资源，避免常驻监控长期运行时积累 figure

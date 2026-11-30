@@ -3,7 +3,7 @@ import io, re, tokenize, pathlib, collections
 
 ROOT = pathlib.Path(r"D:\dsh_work\FPCInspect")
 files = sorted(list(ROOT.glob("core/*.py")) + list(ROOT.glob("ui/*.py")) +
-               list(ROOT.glob("ui/qml_bridge/*.py")) + [ROOT / "app.py", ROOT / "app_qml.py", ROOT / "config.py"])
+               list(ROOT.glob("ui/qml_bridge/*.py")) + [ROOT / "app_qml.py", ROOT / "config.py"])
 
 rows = []
 for f in files:

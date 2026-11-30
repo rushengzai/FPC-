@@ -3,7 +3,7 @@ import ast, re, pathlib
 
 ROOT = pathlib.Path(r"D:\dsh_work\FPCInspect")
 files = [p for p in list(ROOT.glob("core/*.py")) + list(ROOT.glob("ui/*.py")) +
-         list(ROOT.glob("ui/qml_bridge/*.py")) + [ROOT/"app.py", ROOT/"app_qml.py", ROOT/"config.py"] if p.exists()]
+         list(ROOT.glob("ui/qml_bridge/*.py")) + [ROOT/"app_qml.py", ROOT/"config.py"] if p.exists()]
 print("--- 疑似未使用导入 ---")
 hits = 0
 for f in files:

@@ -41,35 +41,6 @@ def status_kind(text: str) -> str:
     return "warn"
 
 
-def detail_summary(result: FileResult, round_label: str = "") -> str:
-    """说明列文案，与 ui/result_store.py 的 _detail_summary 同一口径。"""
-    checks = list(getattr(result, "checks", []) or [])
-    if not checks:
-        seen = []
-        for issue in result.issues:
-            if issue.message not in seen:
-                seen.append(issue.message)
-        text = "；".join(seen)
-    else:
-        fails = [c for c in checks if c.verdict in ("fail", "error")]
-        passes = [c for c in checks if c.verdict == "pass"]
-        file_text = status.file_status_text(result)
-        if file_text in (status.READ_FAILED, status.REVIEW):
-            text = (fails[0].evidence or fails[0].name) if fails else file_text
-        elif fails:
-            parts = ["%s ✗ %s" % (c.name, c.evidence) for c in fails[:2]]
-            if passes:
-                parts.append("其余 %d 项通过" % len(passes))
-            text = "；".join(parts)
-        elif passes:
-            text = "已检 %d 项：" % len(passes) + " ".join("%s ✓" % c.name for c in passes)
-        else:
-            text = ""
-    if round_label:
-        text = "[%s] %s" % (round_label, text)
-    return text
-
-
 def check_counts(result: FileResult) -> tuple[int, int]:
     """返回文件行展示的（已执行检查数、异常数）。"""
     checks = list(getattr(result, "checks", []) or [])
@@ -143,7 +114,7 @@ class FileListModel(QAbstractListModel):
         if role == self.StatusKindRole:
             return status_kind(status.file_status_text(result))
         if role == self.SummaryRole:
-            return detail_summary(result, self._labels.get(str(result.path), ""))
+            return status.detail_summary(result, self._labels.get(str(result.path), ""))
         if role == self.PathRole:
             return str(result.path)
         if role == self.PreviewRole:

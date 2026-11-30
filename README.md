@@ -25,12 +25,11 @@
 在项目根目录执行：
 
 ```powershell
-.\.venv38\Scripts\python.exe app.py
 .\.venv38\Scripts\python.exe app_qml.py
 .\.venv38\Scripts\python.exe -m unittest discover tests -v
 ```
 
-`app.py` 启动 QWidget 界面，`app_qml.py` 启动 QML 界面，两者共用同一套检查逻辑，可随时切换回退。QML 视图层的接口约定见 [docs/QML视图层对接说明.md](docs/QML视图层对接说明.md)。
+`app_qml.py` 是正式界面入口，公共启动支持位于 `app_common.py`。QML 视图层的接口约定见 [docs/QML视图层对接说明.md](docs/QML视图层对接说明.md)。
 
 正式检查入口位于 [`core/service.py`](core/service.py)。
 
@@ -54,15 +53,12 @@ build\build.py --iscc "ISCC路径"
 
 | 路径 | 职责 |
 |---|---|
-| `app.py` | 创建 Qt 应用、读取版本并启动主窗口（QWidget 界面） |
-| `app_qml.py` | QML 界面入口，与 `app.py` 并存，可随时回退 |
-| `ui/main_window.py` | 主窗口、扫描控制、结果汇总、订单板宽选择和首次介绍触发 |
-| `ui/main_window_ui.py` | 主窗口控件和布局 |
+| `app_common.py` | 日志、版本、异常提示和安装互斥体等公共启动支持 |
+| `app_qml.py` | QML 正式界面入口 |
 | `ui/scan_controller.py` | 后台扫描任务和结果回传 |
 | `ui/qml/` | QML 视图层：主题令牌、主界面、通用组件（设计改这里） |
 | `ui/qml_bridge/` | QML 桥接层：列表模型与应用命令，隔离 core 与视图 |
-| `ui/settings_repo.py`、`config.py` | 用户配置读写和设置应用 |
-| `ui/welcome_dialog.py` | 按版本显示的首次功能介绍弹窗 |
+| `config.py` | 用户配置读写和设置应用 |
 | `core/scanner.py` | 料号目录和版本目录扫描 |
 | `core/service.py` | JG、Gerber、DRL 检查调度、缓存和结果汇总 |
 | `core/checks.py` | DXF、Gerber、钻孔和连接位的具体判定 |
@@ -162,7 +158,7 @@ DRL 执行钻带比例检查。当前配置中的 1:1 钻带范围为 244～250�
 
 ## 首次功能介绍
 
-每个应用版本对每个 Windows 用户首次启动显示一次功能介绍。主窗口完成加载后弹出 2×2 卡片窗口，当前卡片位于 [`ui/welcome_dialog.py`](ui/welcome_dialog.py)：
+每个应用版本对每个 Windows 用户首次启动显示一次功能介绍。QML 主窗口完成加载后弹出功能介绍对话框：
 
 - 批量扫描与结果复核
 - DXF 工程检查
