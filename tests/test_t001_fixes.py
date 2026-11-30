@@ -1,4 +1,4 @@
-"""T001 回归：监控判定依赖、DXF 错误隔离、Gerber 弧包围盒、临时 I/O 重试、兄弟目录枚举。
+"""T001 回归：DXF 错误隔离、Gerber 弧包围盒、临时 I/O 重试和目录枚举。
 
 对应 T001 修复任务的五项验收标准：
 1. 比例 DRL 的 1:1 基准、连片 gko2 增删改变依赖，稳定后重检；
@@ -26,7 +26,6 @@ from core import checks, service
 from core.models import CHECK_NAMES, Issue
 from core.service import _combine_ct_issues, check_items
 from helpers import make_dxf, make_dxf_doc
-from ui.monitor import collect_snapshot, plan_snapshot
 
 
 def _write_excellon(path: Path, holes) -> Path:
@@ -54,90 +53,6 @@ def _detail(result, name):
         if item.name == name:
             return item
     raise AssertionError("缺少检查项：%s" % name)
-
-
-class TestMonitorDependencies(unittest.TestCase):
-    """比例 DRL 与连片 gko1 的依赖指纹进入监控快照。"""
-
-    def setUp(self):
-        self._td = tempfile.TemporaryDirectory()
-        self.addCleanup(self._td.cleanup)
-        self.root = Path(self._td.name)
-
-    def test_ratio_drill_depends_on_selected_base(self):
-        drl_dir = self.root / "A0" / "DRL"
-        (drl_dir / "一比一").mkdir(parents=True)
-        base = _write_excellon(drl_dir / "一比一" / "LOT F01.DRL",
-                               [(10.0, 20.0), (30.0, 40.0)])
-        ratio = _write_excellon(drl_dir / "LOT F01X+1.0Y+3.0.DRL",
-                                [(10.001, 20.006), (30.003, 40.012)])
-
-        entries, _diagnostics = collect_snapshot(str(self.root))
-        stamp = entries[str(ratio)].stamp
-        self.assertEqual(stamp.deps[0], "drill_base")
-        self.assertEqual(stamp.deps[1], str(base))
-
-        # 依赖未变：已知指纹完全相同，不重复排队
-        again, _ = collect_snapshot(str(self.root))
-        self.assertEqual(plan_snapshot(_stamps(entries), {}, again).items, [])
-
-        # 改写基准（比例文件自身不变）：第一张进 pending，第二张稳定后重检
-        _write_excellon(base, [(11.0, 20.0), (31.0, 40.0)])
-        _advance_mtime(base)
-        changed, _ = collect_snapshot(str(self.root))
-        self.assertNotEqual(changed[str(ratio)].stamp, stamp)
-        first = plan_snapshot(_stamps(entries), {}, changed)
-        self.assertEqual(first.items, [])
-        second = plan_snapshot(_stamps(entries), first.pending, changed)
-        self.assertIn(ratio, [item[2] for item in second.items])
-
-        # 删除基准：依赖变为“无基准”，同样触发重检
-        base.unlink()
-        removed, _ = collect_snapshot(str(self.root))
-        self.assertEqual(removed[str(ratio)].stamp.deps, ("drill_base", None))
-        first = plan_snapshot(_stamps(entries), {}, removed)
-        second = plan_snapshot(_stamps(entries), first.pending, removed)
-        self.assertIn(ratio, [item[2] for item in second.items])
-
-    def test_ratio_drill_switches_to_another_candidate_base(self):
-        drl_dir = self.root / "A0" / "DRL"
-        drl_dir.mkdir(parents=True)
-        primary = _write_excellon(drl_dir / "LOT F02.DRL", [(10.0, 20.0)])
-        alternate = _write_excellon(drl_dir / "LOT F02-2.DRL", [(10.0, 20.0)])
-        ratio = _write_excellon(drl_dir / "LOT F02X+1.0Y+3.0.DRL", [(10.001, 20.006)])
-
-        entries, _ = collect_snapshot(str(self.root))
-        self.assertEqual(entries[str(ratio)].stamp.deps[1], str(primary))
-
-        primary.unlink()
-        after, _ = collect_snapshot(str(self.root))
-        self.assertEqual(after[str(ratio)].stamp.deps[1], str(alternate),
-                         "主基准删除后应换用同 lot 的另一候选")
-        first = plan_snapshot(_stamps(entries), {}, after)
-        second = plan_snapshot(_stamps(entries), first.pending, after)
-        self.assertIn(ratio, [item[2] for item in second.items])
-
-    def test_gko1_depends_on_gko2_presence_only_in_connector_mode(self):
-        jg = self.root / "A0" / "JG"
-        jg.mkdir(parents=True)
-        gko1 = make_dxf(jg, "M-gko1-.dxf",
-                        lambda msp: msp.add_lwpolyline([(0, 0), (245, 0), (245, 100)]))
-        make_dxf(jg, "M-gko2-.dxf",
-                 lambda msp: msp.add_lwpolyline([(0, 0), (245, 0), (245, 100)]))
-
-        single, _ = collect_snapshot(str(self.root), connector_mode=False)
-        self.assertEqual(single[str(gko1)].stamp.deps, ())
-
-        joined, _ = collect_snapshot(str(self.root), connector_mode=True)
-        self.assertEqual(joined[str(gko1)].stamp.deps, ("gko2", True))
-
-        (jg / "M-gko2-.dxf").unlink()
-        after, _ = collect_snapshot(str(self.root), connector_mode=True)
-        self.assertEqual(after[str(gko1)].stamp.deps, ("gko2", False))
-
-        first = plan_snapshot(_stamps(joined), {}, after)
-        second = plan_snapshot(_stamps(joined), first.pending, after)
-        self.assertIn(gko1, [item[2] for item in second.items])
 
 
 class TestDxfErrorIsolation(unittest.TestCase):

@@ -1,21 +1,27 @@
-"""QML 版界面入口。
-
-与 app.py（QWidget 入口）并存，互不影响：
-    python app_qml.py          启动 QML 界面
-两者共用 core/ 检查逻辑与 ui/scan_controller，可随时回退。
-"""
+"""QML 版正式源码入口。"""
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
 
-from PySide2.QtCore import Qt, QUrl
+from PySide2.QtCore import QEvent, QObject, Qt, QUrl
 from PySide2.QtGui import QIcon
 from PySide2.QtQml import QQmlApplicationEngine
-from PySide2.QtWidgets import QApplication
+from PySide2.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from app import (
+    APP_NAME,
+    _install_excepthook,
+    _notify_startup_failure,
+    create_install_mutex,
+    fpc_app_version,
+    fpc_log_path,
+    setup_logging,
+)
 from ui.qml_bridge import AppBridge
+from ui.notifications import NotificationService
+from ui.single_instance import SingleInstanceGuard
 
 ROOT = Path(__file__).resolve().parent
 
@@ -30,25 +36,176 @@ def create_engine(bridge: AppBridge) -> QQmlApplicationEngine:
     return engine
 
 
+class QmlSystemShell(QObject):
+    """把托盘、单实例和 QML 顶层窗口生命周期接到一起。"""
+
+    def __init__(self, app: QApplication, window, logger, guard, background=False,
+                 bridge=None):
+        super().__init__(app)
+        self.app = app
+        self.window = window
+        self.logger = logger
+        self.guard = guard
+        self.bridge = bridge
+        self.background = bool(background)
+        self.quitting = False
+        self.tray_available = bool(QSystemTrayIcon.isSystemTrayAvailable())
+        self.tray = None
+        self.notifications = None
+        self._setup_tray()
+        self._setup_notifications()
+        self.window.installEventFilter(self)
+        self.guard.activated.connect(self.show_window)
+        self.app.setQuitOnLastWindowClosed(not self.tray_available)
+        if self.background and self.tray_available:
+            self.window.hide()
+        else:
+            self.window.show()
+            if self.background:
+                self.logger.warning("系统托盘不可用，--background 改为显示主窗口")
+
+    def _setup_tray(self):
+        self.tray = QSystemTrayIcon(self.app.windowIcon(), self)
+        self.tray.setToolTip("鑫盈通达 FPC 工程自检工具")
+        self.menu = QMenu()
+        self.menu.addAction("显示主窗口", self.show_window)
+        self.menu.addAction("设置", self.open_settings)
+        self.menu.addSeparator()
+        self.menu.addAction("退出", self.quit_app)
+        self.tray.setContextMenu(self.menu)
+        self.tray.activated.connect(self._on_tray_activated)
+        if self.tray_available:
+            self.tray.show()
+
+    def _setup_notifications(self):
+        self.notifications = NotificationService(self)
+        self.notifications.set_tray(self.tray, self.tray_available)
+        if self.bridge is None:
+            return
+        self._sync_notification_config()
+        self.bridge.scanCompleted.connect(self._notify_results)
+        self.bridge.settingsNotifyIndexChanged.connect(self._sync_notification_config)
+
+    def _sync_notification_config(self):
+        modes = ("balloon", "dialog", "off")
+        index = int(getattr(self.bridge, "settingsNotifyIndex", 0))
+        index = max(0, min(index, len(modes) - 1))
+        self.notifications.set_config({"notify": modes[index]})
+
+    def _notify_results(self, results):
+        if self.notifications is not None:
+            self.notifications.notify_bad_results(results)
+
+    def eventFilter(self, watched, event):
+        if watched is self.window and event.type() == QEvent.Close:
+            if self.quitting:
+                return False
+            if self.tray_available and QSystemTrayIcon.isSystemTrayAvailable():
+                event.ignore()
+                self.window.hide()
+                self.tray.showMessage(
+                    "鑫盈通达 FPC 工程自检工具",
+                    "已最小化到托盘，双击图标可恢复。",
+                    QSystemTrayIcon.Information,
+                    3000,
+                )
+                return True
+        return super().eventFilter(watched, event)
+
+    def _on_tray_activated(self, reason):
+        if reason == QSystemTrayIcon.DoubleClick:
+            self.show_window()
+
+    def show_window(self):
+        self.window.show()
+        self.window.raise_()
+        self.window.requestActivate()
+
+    def open_settings(self):
+        if hasattr(self.window, "openSettings"):
+            self.window.openSettings()
+        else:
+            self.logger.info("托盘请求打开设置，QML 设置页尚未注册入口")
+            self.show_window()
+
+    def quit_app(self):
+        if self.quitting:
+            return
+        self.quitting = True
+        self.tray.hide()
+        self.guard.close()
+        self.app.quit()
+
+    def close(self):
+        self.tray.hide()
+        self.guard.close()
+        self.window.removeEventFilter(self)
+
+
 def main() -> int:
+    logger = setup_logging()
+    logger.info(
+        "启动 %s %s（Python %s，frozen=%s，入口=QML）",
+        APP_NAME,
+        fpc_app_version(),
+        sys.version.split()[0],
+        getattr(sys, "frozen", False),
+    )
+    logger.info("日志文件：%s", fpc_log_path())
+    _install_excepthook(logger)
+    create_install_mutex()
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("XYTD.FPCInspect")
+    except Exception:
+        logger.debug("设置 AppUserModelID 失败", exc_info=True)
+
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     qapp = QApplication(sys.argv)
-    qapp.setApplicationName("FPCInspect")
-
+    qapp.setApplicationName(APP_NAME)
+    qapp.setApplicationVersion(fpc_app_version())
     icon = ROOT / "assets" / "app.ico"
     if icon.exists():
         qapp.setWindowIcon(QIcon(str(icon)))
 
-    bridge = AppBridge()
-    engine = create_engine(bridge)
-    if not engine.rootObjects():
-        print("QML 加载失败：ui/qml/Main.qml 未产生根对象", file=sys.stderr)
-        return 2
+    guard = SingleInstanceGuard()
+    if not guard.try_acquire():
+        logger.info("已有实例，已发送激活请求")
+        return 0
 
-    qapp.aboutToQuit.connect(bridge.shutdown)
-    return qapp.exec_()
+    bridge = None
+    shell = None
+    try:
+        bridge = AppBridge()
+        engine = create_engine(bridge)
+        roots = engine.rootObjects()
+        if not roots:
+            raise RuntimeError("QML 加载失败：Main.qml 未产生根对象")
+        background_mode = any(arg == "--background" for arg in sys.argv[1:])
+        roots[0].setProperty("backgroundMode", background_mode)
+        shell = QmlSystemShell(
+            qapp,
+            roots[0],
+            logger,
+            guard,
+            background=background_mode,
+            bridge=bridge,
+        )
+        qapp.aboutToQuit.connect(bridge.shutdown)
+        qapp.aboutToQuit.connect(shell.close)
+        return qapp.exec_()
+    finally:
+        if shell is None:
+            guard.close()
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except BaseException as exc:
+        _notify_startup_failure(exc)
+        raise

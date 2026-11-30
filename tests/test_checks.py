@@ -179,6 +179,7 @@ class TestDocReuse(unittest.TestCase):
             out = Path(td) / "r.png"
             self.assertEqual(render_dxf(p, [], out, doc=doc), out)
             self.assertTrue(out.exists())
+            self.assertTrue(out.with_suffix(".svg").exists())
 
 
 class TestCtCombined(unittest.TestCase):

@@ -13,9 +13,6 @@ from PySide2.QtCore import QObject, QThread, Signal
 
 from core.service import check_items, scan_and_check
 
-MONITOR_TASK_KINDS = ("monitor-prime", "monitor-tick", "incremental")
-
-
 def _log_exception(exc: BaseException) -> None:
     import traceback
     try:

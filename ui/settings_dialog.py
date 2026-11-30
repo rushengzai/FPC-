@@ -46,16 +46,6 @@ class SettingsDialog(QDialog):
         root.addLayout(row)
 
         row = QHBoxLayout()
-        row.addWidget(QLabel("监控间隔："))
-        self.interval_combo = QComboBox()
-        for sec in (5, 10, 30, 60):
-            self.interval_combo.addItem(f"{sec} 秒", sec)
-        idx = self.interval_combo.findData(self._cfg.get("watch_interval", 10))
-        self.interval_combo.setCurrentIndex(idx if idx >= 0 else 1)
-        row.addWidget(self.interval_combo)
-        root.addLayout(row)
-
-        row = QHBoxLayout()
         row.addWidget(QLabel("默认时间范围："))
         self.time_combo = QComboBox()
         for label, minutes in TIME_OPTIONS:
@@ -104,7 +94,6 @@ class SettingsDialog(QDialog):
     def result_config(self) -> dict:
         cfg = dict(self._cfg)
         cfg["last_root"] = self.path_edit.text().strip()
-        cfg["watch_interval"] = self.interval_combo.currentData()
         cfg["minutes"] = self.time_combo.currentData()
         cfg["notify"] = self.notify_combo.currentData()
         cfg["auto_start"] = self.autostart_check.isChecked()

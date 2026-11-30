@@ -61,7 +61,6 @@ build\build.py --iscc "ISCC路径"
 | `ui/scan_controller.py` | 后台扫描任务和结果回传 |
 | `ui/qml/` | QML 视图层：主题令牌、主界面、通用组件（设计改这里） |
 | `ui/qml_bridge/` | QML 桥接层：列表模型与应用命令，隔离 core 与视图 |
-| `ui/monitor.py`、`ui/monitor_service.py` | 常驻监控、文件快照和增量重检 |
 | `ui/settings_repo.py`、`config.py` | 用户配置读写和设置应用 |
 | `ui/welcome_dialog.py` | 按版本显示的首次功能介绍弹窗 |
 | `core/scanner.py` | 料号目录和版本目录扫描 |
@@ -80,7 +79,7 @@ build\build.py --iscc "ISCC路径"
 %APPDATA%\FPCInspect\config.json
 ```
 
-配置包括最近扫描目录、时间范围、监控间隔、开机自启、通知方式和已查看的功能介绍版本 `seen_intro_versions`。程序日志保存在：
+配置包括最近扫描目录、时间范围、开机自启、通知方式和已查看的功能介绍版本 `seen_intro_versions`。程序日志保存在：
 
 ```text
 %LOCALAPPDATA%\FPCInspect\logs\app.log
@@ -165,7 +164,7 @@ DRL 执行钻带比例检查。当前配置中的 1:1 钻带范围为 244～250�
 
 每个应用版本对每个 Windows 用户首次启动显示一次功能介绍。主窗口完成加载后弹出 2×2 卡片窗口，当前卡片位于 [`ui/welcome_dialog.py`](ui/welcome_dialog.py)：
 
-- 批量扫描与常驻监控
+- 批量扫描与结果复核
 - DXF 工程检查
 - GKO 与连接位检查
 - 订单板宽检查

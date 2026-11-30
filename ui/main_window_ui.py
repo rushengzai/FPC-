@@ -14,7 +14,6 @@ from PySide2.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
-    QRadioButton,
     QSizePolicy,
     QSplitter,
     QTableWidget,
@@ -23,7 +22,6 @@ from PySide2.QtWidgets import (
 )
 
 from ui.delegate import WrapDelegate
-from ui.options import TIME_OPTIONS
 from ui.style import STYLE, card_shadow
 from ui.widgets import Spinner
 
@@ -74,10 +72,6 @@ def build_ui(win) -> None:
     win.mode_label = QLabel("●  手动扫描")
     win.mode_label.setObjectName("mode_label")
     top_layout.addWidget(win.mode_label)
-    win.monitor_btn = QPushButton("开始监控")
-    win.monitor_btn.setObjectName("mode_button")
-    win.monitor_btn.clicked.connect(win._toggle_monitor)
-    top_layout.addWidget(win.monitor_btn)
     win.settings_btn = QPushButton("设置")
     win.settings_btn.setObjectName("mode_button")
     win.settings_btn.clicked.connect(win._open_settings)
@@ -125,28 +119,6 @@ def build_ui(win) -> None:
     win.width_combo.addItem("250 mm", 250.0)
     win.width_combo.addItem("260 mm", 260.0)
     control_layout.addWidget(_field("订单板宽", win.width_combo))
-
-    win.time_combo = QComboBox()
-    for label, minutes in TIME_OPTIONS:
-        win.time_combo.addItem(label, minutes)
-    control_layout.addWidget(_field("时间范围", win.time_combo))
-
-    mode_holder = QWidget()
-    mode_layout = QVBoxLayout(mode_holder)
-    mode_layout.setContentsMargins(0, 0, 0, 0)
-    mode_layout.setSpacing(4)
-    mode_layout.addWidget(QLabel("执行方式"))
-    mode_row = QHBoxLayout()
-    mode_row.setContentsMargins(0, 0, 0, 0)
-    win.rb_manual = QRadioButton("手动")
-    win.rb_watch = QRadioButton("监控")
-    win.rb_manual.setChecked(True)
-    win.rb_watch.toggled.connect(win._on_watch_toggled)
-    mode_row.addWidget(win.rb_manual)
-    mode_row.addWidget(win.rb_watch)
-    mode_holder.setMinimumWidth(105)
-    mode_layout.addLayout(mode_row)
-    control_layout.addWidget(mode_holder)
 
     win.start_btn = QPushButton("扫描")
     win.start_btn.setObjectName("primary")
@@ -242,22 +214,19 @@ def build_ui(win) -> None:
     win.detail_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
     detail_title_box.addWidget(win.detail_title)
     detail_head.addLayout(detail_title_box, 1)
-    win.locate_btn = QPushButton("在文件夹中定位")
-    win.locate_btn.setEnabled(False)
-    win.locate_btn.clicked.connect(win._open_result_folder)
-    detail_head.addWidget(win.locate_btn, 0, Qt.AlignTop)
-    win.preview_fullscreen_btn = QPushButton("⛶  全屏查看")
-    win.preview_fullscreen_btn.setEnabled(False)
-    win.preview_fullscreen_btn.clicked.connect(win._open_preview_fullscreen)
-    detail_head.addWidget(win.preview_fullscreen_btn, 0, Qt.AlignTop)
     right.addLayout(detail_head)
 
+    win.preview_host = QFrame()
+    win.preview_host.setObjectName("preview_host")
+    preview_layout = QVBoxLayout(win.preview_host)
+    preview_layout.setContentsMargins(0, 0, 0, 0)
     win.preview = QLabel("点击异常文件，这里显示浏览图")
     win.preview.setObjectName("preview")
     win.preview.setAlignment(Qt.AlignCenter)
     win.preview.setMinimumSize(360, 260)
     win.preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
-    right.addWidget(win.preview, 2)
+    preview_layout.addWidget(win.preview)
+    right.addWidget(win.preview_host, 2)
 
     win.detail_table = QTableWidget(0, 3)
     win.detail_table.setHorizontalHeaderLabels(["检查项", "结论", "判定依据 / 未执行原因"])
@@ -281,9 +250,6 @@ def build_ui(win) -> None:
     win.summary = QLabel("尚未扫描")
     win.summary.setObjectName("summary")
     footer.addWidget(win.summary, 1)
-    win.next_bad_btn = QPushButton("下一个异常文件  →")
-    win.next_bad_btn.setEnabled(False)
-    footer.addWidget(win.next_bad_btn)
     root.addLayout(footer)
 
     win.setStyleSheet(STYLE)

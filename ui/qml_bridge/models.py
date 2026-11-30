@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from PySide2.QtCore import QAbstractListModel, QModelIndex, Qt
+from PySide2.QtCore import QAbstractListModel, QModelIndex, Qt, Slot
 
 from core.models import FileResult
 from ui import status
@@ -70,6 +70,24 @@ def detail_summary(result: FileResult, round_label: str = "") -> str:
     return text
 
 
+def check_counts(result: FileResult) -> tuple[int, int]:
+    """返回文件行展示的（已执行检查数、异常数）。"""
+    checks = list(getattr(result, "checks", []) or [])
+    executed = [item for item in checks if item.verdict != "skip"]
+    abnormal = [item for item in executed if item.verdict in ("fail", "error")]
+    return len(executed), len(abnormal)
+
+
+def check_details(result: FileResult) -> list[dict[str, str]]:
+    """把文件已有检查结果投影成 QML 行内展开所需的字段。"""
+    return [{
+        "name": item.name,
+        "verdict": VERDICT_TEXT.get(item.verdict, item.verdict),
+        "verdictKind": VERDICT_KIND.get(item.verdict, "warn"),
+        "evidence": item.evidence or item.reason or "",
+    } for item in list(getattr(result, "checks", []) or [])]
+
+
 class FileListModel(QAbstractListModel):
     """文件清单：一行一个 FileResult，字段预先投影。"""
 
@@ -82,6 +100,9 @@ class FileListModel(QAbstractListModel):
     PathRole = Qt.UserRole + 7
     PreviewRole = Qt.UserRole + 8
     KindRole = Qt.UserRole + 9
+    CheckTotalRole = Qt.UserRole + 10
+    IssueTotalRole = Qt.UserRole + 11
+    DetailsRole = Qt.UserRole + 12
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -102,6 +123,9 @@ class FileListModel(QAbstractListModel):
             self.PathRole: b"path",
             self.PreviewRole: b"preview",
             self.KindRole: b"kind",
+            self.CheckTotalRole: b"checkTotal",
+            self.IssueTotalRole: b"issueTotal",
+            self.DetailsRole: b"details",
         }
 
     def data(self, index, role=Qt.DisplayRole):
@@ -126,6 +150,12 @@ class FileListModel(QAbstractListModel):
             return str(result.preview) if result.preview else ""
         if role == self.KindRole:
             return getattr(result, "kind", "")
+        if role == self.CheckTotalRole:
+            return check_counts(result)[0]
+        if role == self.IssueTotalRole:
+            return check_counts(result)[1]
+        if role == self.DetailsRole:
+            return check_details(result)
         return None
 
     def set_results(self, results, labels=None):
@@ -141,6 +171,24 @@ class FileListModel(QAbstractListModel):
 
     def results(self):
         return list(self._rows)
+
+    @Slot(int, result="QVariantMap")
+    def row_data(self, row):
+        """返回卡片堆叠所需的单行展示数据。"""
+        result = self.result_at(int(row))
+        if result is None:
+            return {}
+        check_total, issue_total = check_counts(result)
+        text = status.file_status_text(result)
+        return {
+            "partNo": result.model,
+            "version": result.version,
+            "fileName": result.path.name,
+            "statusText": text,
+            "statusKind": status_kind(text),
+            "checkTotal": check_total,
+            "issueTotal": issue_total,
+        }
 
 
 class CheckListModel(QAbstractListModel):

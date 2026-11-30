@@ -11,23 +11,59 @@ from .models import CHECK_NAMES, CheckDetail, FileResult, Issue
 from .render import PREVIEW_DPI, render_dxf
 from .scanner import collect_models
 
+_DUPLICATE_ONLY_JG_TOKENS = frozenset({"pi", "fr4", "gwj"})
+
 
 def _is_bottom(name: str) -> bool:
-    """底层文件：文件名含 cb / ym-2 / ym2（料号以 S 结尾时形如 Scb，也属于底层）。"""
-    n = name.lower()
-    return ("cb" in n) or ("ym-2" in n) or ("ym2" in n)
+    """底层文件：CB、YM-2 或反面 EMI 文件。"""
+    return _has_layer_token(name, {"cb", "ym2", "emi-bottom", "emi2"})
 
 
 def _is_top(name: str) -> bool:
-    """顶层文件：文件名含 ct / ym-1 / ym1（料号以 S 结尾时形如 Sct，也属于顶层）。"""
-    n = name.lower()
-    return ("ct" in n) or ("ym-1" in n) or ("ym1" in n)
+    """顶层文件：CT、YM-1 或正面 EMI 文件。"""
+    return _has_layer_token(name, {"ct", "ym1", "emi-top", "emi1"})
+
+
+def _layer_tokens(name: str) -> set[str]:
+    """提取 JG 文件名中的层别 token，避免把 contact 等普通单词误判成 CT。"""
+    stem = Path(name).stem.lower()
+    parts = [part for part in re.split(r"[^a-z0-9]+", stem) if part]
+    tokens = set(parts)
+    for part in parts:
+        if part in {"sct", "scb", "sym1", "sym2"}:
+            tokens.add(part[1:])
+    for index, part in enumerate(parts[:-1]):
+        if part in {"ym", "sym"} and parts[index + 1] in {"1", "2"}:
+            tokens.add("ym" + parts[index + 1])
+        if part == "emi" and parts[index + 1] in {"top", "bottom", "t", "b"}:
+            side = parts[index + 1]
+            tokens.add("emi" + ("top" if side in {"top", "t"} else "bottom"))
+            tokens.add("emi-" + side)
+    return tokens
+
+
+def _has_layer_token(name: str, expected: set[str]) -> bool:
+    return bool(_layer_tokens(name) & expected)
+
+
+def _is_gko(name: str) -> bool:
+    """GKO 文件 token，可接受 gko、gko1、gko2 等编号变体。"""
+    return any(token == "gko" or re.fullmatch(r"gko\d+", token)
+               for token in _layer_tokens(name))
+
+
+def _jg_full_scope(path: Path) -> bool:
+    """电磁膜、覆盖膜和 GKO 保留完整 JG 检查，其余 JG 只检查重线。"""
+    if _is_gko(path.stem) or _is_bottom(path.name) or _is_top(path.stem):
+        return True
+    # 旧调用方可能直接传入没有层别 token 的合成文件名，保留其完整检查口径。
+    # 生产扫描中的已知补强/背胶 JG 类型明确列入 duplicate-only 集合。
+    return not bool(_layer_tokens(path.stem) & _DUPLICATE_ONLY_JG_TOKENS)
 
 
 def _is_text_target(name: str) -> bool:
     """文字打散只检查 CT/CB/YM 四类 JG 文件（ym 覆盖 ym-1/ym1/ym-2/ym2）。"""
-    n = name.lower()
-    return ("ct" in n) or ("cb" in n) or ("ym" in n)
+    return _is_bottom(name) or _is_top(name)
 
 
 def _is_connector_target(path: Path, siblings: tuple | None = None) -> bool:
@@ -37,11 +73,11 @@ def _is_connector_target(path: Path, siblings: tuple | None = None) -> bool:
     checks.sibling_dxf_names 的缓存保证每个目录只枚举一次。
     """
     stem = path.stem.lower()
-    if "gko" not in stem:
+    if not _is_gko(stem):
         return False
-    if "gko2" in stem:
+    if "gko2" in _layer_tokens(stem):
         return True
-    if "gko1" in stem:
+    if "gko1" in _layer_tokens(stem):
         names = checks.sibling_dxf_names(path.parent) if siblings is None else siblings
         return not any("gko2" in n.lower() for n in names)
     return True
@@ -112,12 +148,15 @@ def _detail(name: str, issues: list[Issue], evidence: str = "", skip_reason: str
     return CheckDetail(name, "fail", evidence=issues[0].message)
 
 
-def _parse_failure_checks(dxf_error, kind: str) -> list[CheckDetail]:
+def _parse_failure_checks(dxf_error, kind: str, path: Path | None = None) -> list[CheckDetail]:
     """解析失败：一条 error + 其余项 skip，不显示任何通过。"""
     if kind == "jg":
-        names = [CHECK_NAMES["solid"], CHECK_NAMES["board"], CHECK_NAMES["dup"],
-                 CHECK_NAMES["mirror"], CHECK_NAMES["ct_mirror"], CHECK_NAMES["text_break"],
-                 CHECK_NAMES["connector"]]
+        if path is not None and not _jg_full_scope(path):
+            names = [CHECK_NAMES["dup"]]
+        else:
+            names = [CHECK_NAMES["solid"], CHECK_NAMES["board"], CHECK_NAMES["dup"],
+                     CHECK_NAMES["mirror"], CHECK_NAMES["ct_mirror"], CHECK_NAMES["text_break"],
+                     CHECK_NAMES["connector"]]
     elif kind == "gerber":
         names = [CHECK_NAMES["gerber"]]
     else:
@@ -236,23 +275,28 @@ def _jg_checks(doc, path, connector_mode: bool,
     """DXF 的检查项明细：按触发条件执行，不执行的项写明原因。"""
     issues: list[Issue] = []
     details: list[CheckDetail] = []
+    full_scope = _jg_full_scope(path)
 
-    solid_issues, solid_ev = checks._solid_from_doc(doc)
-    issues += solid_issues
-    details.append(_detail(CHECK_NAMES["solid"], solid_issues, solid_ev))
+    if full_scope:
+        solid_issues, solid_ev = checks._solid_from_doc(doc)
+        issues += solid_issues
+        details.append(_detail(CHECK_NAMES["solid"], solid_issues, solid_ev))
 
-    board_issues, board_ev = checks._board_from_doc(doc, None, board_width)
-    issues += board_issues
-    details.append(_detail(CHECK_NAMES["board"], board_issues, board_ev))
+        board_issues, board_ev = checks._board_from_doc(doc, None, board_width)
+        issues += board_issues
+        details.append(_detail(CHECK_NAMES["board"], board_issues, board_ev))
+    else:
+        details.append(_detail(CHECK_NAMES["solid"], [], skip_reason="该 JG 类型只检查重线"))
+        details.append(_detail(CHECK_NAMES["board"], [], skip_reason="该 JG 类型只检查重线"))
 
-    if "gko" in path.stem.lower():
+    if _is_gko(path.stem):
         details.append(_detail(CHECK_NAMES["dup"], [], skip_reason="GKO 文件不做重线检查"))
     else:
         dup_issues, dup_ev = checks._duplicate_from_doc(doc)
         issues += dup_issues
         details.append(_detail(CHECK_NAMES["dup"], dup_issues, dup_ev))
 
-    if _is_bottom(path.name):
+    if full_scope and _is_bottom(path.name):
         pos, pos_ev = checks._mirror_from_doc(doc)
         text, text_ev = checks._bottom_text_mirror_from_doc(doc)
         glyph = checks._bottom_glyph_mirror_from_doc(doc, glyph_reference)
@@ -285,10 +329,12 @@ def _jg_checks(doc, path, connector_mode: bool,
             combined.insert(0, extra)
             issues.append(extra)
         details.append(_detail(CHECK_NAMES["mirror"], combined, evidence))
+    elif not full_scope:
+        details.append(_detail(CHECK_NAMES["mirror"], [], skip_reason="该 JG 类型只检查重线"))
     else:
         details.append(_detail(CHECK_NAMES["mirror"], [], skip_reason="非底层文件，不检查底层镜像"))
 
-    if _is_top(path.stem):
+    if full_scope and _is_top(path.stem):
         pos, pos_ev = checks._ct_mirror_from_doc(doc)
         text, text_ev = checks._ct_text_mirror_from_doc(doc)
         glyph = checks._bottom_glyph_mirror_from_doc(doc, glyph_reference, "顶层")
@@ -312,19 +358,26 @@ def _jg_checks(doc, path, connector_mode: bool,
             combined.insert(0, extra)
             issues.append(extra)
         details.append(_detail(CHECK_NAMES["ct_mirror"], combined, evidence))
+    elif not full_scope:
+        details.append(_detail(CHECK_NAMES["ct_mirror"], [], skip_reason="该 JG 类型只检查重线"))
     else:
         details.append(_detail(CHECK_NAMES["ct_mirror"], [],
                                skip_reason="非顶层文件（CT/YM-1），不检查顶层镜像"))
 
-    if _is_text_target(path.stem):
+    if full_scope and _is_text_target(path.stem):
         text_break, text_break_ev = checks._text_break_from_doc(doc)
         issues += text_break
         details.append(_detail(CHECK_NAMES["text_break"], text_break, text_break_ev))
+    elif not full_scope:
+        details.append(_detail(CHECK_NAMES["text_break"], [],
+                               skip_reason="非 CT/CB/YM 文件，不检查文字打散"))
     else:
         details.append(_detail(CHECK_NAMES["text_break"], [],
                                skip_reason="非 CT/CB/YM 文件，不检查文字打散"))
 
-    if not connector_mode:
+    if not full_scope:
+        details.append(_detail(CHECK_NAMES["connector"], [], skip_reason="该 JG 类型只检查重线"))
+    elif not connector_mode:
         details.append(_detail(CHECK_NAMES["connector"], [], skip_reason="单 PCS 出货模式，不检查连接位"))
     else:
         target = _is_connector_target(path) if connector_target is None else connector_target
@@ -456,6 +509,9 @@ def _cached_result(key):
     if hit.preview is not None and not hit.preview.exists():
         del _result_cache[key]
         return None
+    if hit.kind == "jg" and hit.status == "bad" and hit.preview is None:
+        del _result_cache[key]
+        return None
     _result_cache.move_to_end(key)
     return hit
 
@@ -524,7 +580,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                     # 解析失败只报一次：跳过全部规则和预览，避免重复 error 和二次解析
                     res.issues = checks._parse_error(dxf_error)
                     res.status = "error"
-                    res.checks = _parse_failure_checks(dxf_error, "jg")
+                    res.checks = _parse_failure_checks(dxf_error, "jg", path)
                 else:
                     issues, details = _jg_checks(doc, path, connector_mode, connector_target,
                                                  reference, board_ref, board_reason, board_width)
@@ -550,7 +606,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
             # 单个文件的检查异常隔离在本文件：其余文件照常检查，不中断整批
             res.issues = checks._parse_error(exc, "检查失败")
             res.status = "error"
-            res.checks = _parse_failure_checks(exc, kind)
+            res.checks = _parse_failure_checks(exc, kind, path if kind == "jg" else None)
         finally:
             if kind == "jg":
                 pending[path] -= 1
