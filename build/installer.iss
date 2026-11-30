@@ -54,7 +54,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "立即运行 {#MyAppName}"; Fla
 
 [Code]
 { 开机自启项由程序写入 HKCU\Software\Microsoft\Windows\CurrentVersion\Run
-  （见 ui/main_window.py 的 set_autostart）。卸载时在这里删除，
+  （见 QML 入口共用的 ui/autostart.py）。卸载时在这里删除，
   否则会残留一个指向已删除 exe 的启动项。
   Inno 的 [UninstallDelete] 只能删文件和目录，删注册表值必须用 [Code]。 }
 const

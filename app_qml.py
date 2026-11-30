@@ -23,7 +23,7 @@ from ui.qml_bridge import AppBridge
 from ui.notifications import NotificationService
 from ui.single_instance import SingleInstanceGuard
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 
 
 def create_engine(bridge: AppBridge) -> QQmlApplicationEngine:

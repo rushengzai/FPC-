@@ -1,12 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from PyInstaller.building.datastruct import Tree
+
+qml_datas = Tree('ui/qml', prefix='ui/qml')
+
 
 a = Analysis(
-    ['app.py'],
+    ['app_qml.py'],
     pathex=['.'],
     binaries=[],
-    datas=[('assets', 'assets')],
-    hiddenimports=[],
+    datas=[('assets', 'assets'), *qml_datas],
+    hiddenimports=['PySide2.QtQml', 'PySide2.QtQuick', 'PySide2.QtQuickControls2'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
