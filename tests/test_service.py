@@ -22,8 +22,9 @@ from unittest import mock
 import ezdxf
 
 from core import checks
+from core.render import render_dxf
 from core.scanner import ModelFiles
-from core.service import check_items, scan_and_check
+from core.service import _result_cache, check_items, scan_and_check
 from helpers import make_dxf
 
 
@@ -303,6 +304,28 @@ class TestCheckItemsFailurePaths(unittest.TestCase):
             self.assertTrue(result.preview.exists())
             self.assertTrue(result.preview.name.startswith("M_single_"))
             self.assertTrue(result.preview.name.endswith(".png"))
+
+    def test_cached_bad_result_without_preview_is_retried(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = make_dxf(td, "retry-preview.dxf",
+                            lambda msp: msp.add_lwpolyline([(0, 0), (100, 0)]))
+            preview_dir = Path(td) / "previews"
+            _result_cache.clear()
+            try:
+                with mock.patch("core.service.render_dxf",
+                                side_effect=RuntimeError("首次渲染失败")):
+                    first = check_items([("M", "A0", path, "jg", [])], False,
+                                        preview_dir)[0]
+                self.assertIsNone(first.preview)
+                with mock.patch("core.service.render_dxf",
+                                wraps=render_dxf) as patched:
+                    second = check_items([("M", "A0", path, "jg", [])], False,
+                                         preview_dir)[0]
+                self.assertTrue(patched.called)
+                self.assertIsNotNone(second.preview)
+                self.assertTrue(second.preview.exists())
+            finally:
+                _result_cache.clear()
 
     def test_ok_dxf_has_no_preview(self):
         with tempfile.TemporaryDirectory() as td:

@@ -27,6 +27,7 @@ ApplicationWindow {
     property var api: null
     property var fileData: null
     property var checkData: null
+    property bool backgroundMode: false
     property int activePage: 0
     property bool conditionDirty: false
     property var expandedRows: ({})
@@ -41,6 +42,17 @@ ApplicationWindow {
         themeTransition.opacity = 0.26
         userSettings.darkMode = value
         themeTransitionFade.restart()
+    }
+
+    function openSettings() {
+        settingsDialog.open()
+    }
+
+    function openPreviewFullscreen(source) {
+        if (!source)
+            return
+        previewDrawer.drawerSource = source
+        previewFullScreen.open()
     }
 
     function isRowExpanded(rowPath) {
@@ -197,20 +209,27 @@ ApplicationWindow {
                     NavButton {
                         th: win.theme
                         text: "文件复核"
-                        iconText: "▦"
+                        iconKind: "review"
                         active: win.activePage === 0
                         onClicked: win.activePage = 0
                     }
                     NavButton {
                         th: win.theme
                         text: "自动拼版"
-                        iconText: "▤"
+                        iconKind: "nesting"
                         active: win.activePage === 1
                         onClicked: win.activePage = 1
                     }
                 }
 
                 Item { Layout.fillHeight: true }
+
+                AppButton {
+                    th: win.theme
+                    Layout.fillWidth: true
+                    text: "设置"
+                    onClicked: settingsDialog.open()
+                }
 
                 Rectangle {
                     Layout.fillWidth: true
@@ -773,7 +792,7 @@ ApplicationWindow {
                                     InputField { id: nestingQuantityValue; Layout.preferredWidth: 120; th: win.theme; text: "10"; visible: nestingQuantity.checked; enabled: nestingQuantity.checked }
                                     Item { Layout.fillWidth: true }
                                 }
-                                Text { text: api.nestingSource ? "单件尺寸 %.2f × %.2f mm".arg(api.nestingUnitWidth).arg(api.nestingUnitHeight) : "请选择未拼版的单件 DXF"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall }
+                                Text { text: api.nestingSource ? "单件尺寸 %1 × %2 mm".arg(Number(api.nestingUnitWidth).toFixed(2)).arg(Number(api.nestingUnitHeight).toFixed(2)) : "请选择未拼版的单件 DXF"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall }
                                 Text {
                                     Layout.fillWidth: true
                                     text: !win.nestingInputsValid() ? "请填写有效参数：间距和余量不能为负，数量必须为正整数，高度必须大于 0。" : ""
@@ -799,14 +818,47 @@ ApplicationWindow {
                                     AppButton { th: win.theme; text: "导出覆盖原文件"; enabled: api.nestingReady; onClicked: nestingConfirm.open() }
                                 }
                                 Rectangle {
+                                    id: nestingPreviewCanvas
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
                                     color: th.brandStrong
                                     radius: th.radiusControl
                                     clip: true
-                                    Image { anchors.fill: parent; anchors.margins: th.gapS; source: api.nestingPreview; fillMode: Image.PreserveAspectFit; visible: api.nestingPreview !== ""; asynchronous: true }
-                                    Text { anchors.centerIn: parent; text: api.nestingReady ? "预览生成失败" : "尚无拼版结果"; color: th.surfaceSubtle; visible: api.nestingPreview === ""; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall }
-                                    MouseArea { anchors.fill: parent; enabled: api.nestingPreview !== ""; onClicked: { previewDrawer.drawerSource = api.nestingPreview; previewDrawer.requested = true; previewDrawer.open() } }
+                                    Image {
+                                        id: nestingPreviewImage
+                                        anchors.fill: parent
+                                        anchors.margins: th.gapS
+                                        property bool fallbackActive: false
+                                        source: fallbackActive ? api.nestingPreviewPng : api.nestingPreview
+                                        sourceSize.width: Math.max(1, Math.ceil(width * 6))
+                                        fillMode: Image.PreserveAspectFit
+                                        smooth: false
+                                        mipmap: false
+                                        visible: api.nestingPreview !== ""
+                                        asynchronous: true
+                                        onStatusChanged: {
+                                            if (status === Image.Error && !fallbackActive && api.nestingPreviewPng !== "")
+                                                fallbackActive = true
+                                        }
+                                    }
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: api.nestingReady ? "预览生成失败" : "尚无拼版结果"
+                                        color: th.surfaceSubtle
+                                        visible: api.nestingPreview === "" ||
+                                                 (nestingPreviewImage.fallbackActive && nestingPreviewImage.status === Image.Error)
+                                        font.family: th.fontFamily
+                                        font.pixelSize: th.fsBodySmall
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        enabled: nestingPreviewImage.status === Image.Ready
+                                        onClicked: win.openPreviewFullscreen(nestingPreviewImage.source)
+                                    }
+                                    Connections {
+                                        target: api
+                                        function onNestingChanged() { nestingPreviewImage.fallbackActive = false }
+                                    }
                                 }
                             }
                         }
@@ -977,7 +1029,9 @@ ApplicationWindow {
                     anchors.margins: th.gapS
                     source: previewDrawer.drawerSource
                     fillMode: Image.PreserveAspectFit
-                    sourceSize.width: Math.max(1, Math.ceil(width * 3))
+                    sourceSize.width: Math.max(1, Math.ceil(width * 6))
+                    smooth: false
+                    mipmap: false
                     visible: previewDrawer.drawerSource !== ""
                     asynchronous: true
                 }
@@ -1009,7 +1063,9 @@ ApplicationWindow {
                         anchors.margins: th.gapS
                         source: previewDrawer.incomingSource
                         fillMode: Image.PreserveAspectFit
-                        sourceSize.width: Math.max(1, Math.ceil(width * 3))
+                        sourceSize.width: Math.max(1, Math.ceil(width * 6))
+                        smooth: false
+                        mipmap: false
                         visible: previewDrawer.incomingSource !== ""
                         asynchronous: true
                         onStatusChanged: {
@@ -1081,7 +1137,7 @@ ApplicationWindow {
             fullImageViewport.contentY = 0
         }
         background: Rectangle {
-            color: th.overlay
+            color: previewDrawer.darkBackground ? th.previewCanvasDark : th.previewCanvasLight
             MouseArea {
                 anchors.fill: parent
                 onClicked: previewFullScreen.close()
@@ -1290,6 +1346,209 @@ ApplicationWindow {
         onAccepted: api.exportNesting()
     }
 
+    Dialog {
+        id: settingsDialog
+        modal: true
+        focus: true
+        width: Math.min(560, win.width - th.gap2Xl * 2)
+        height: 360
+        anchors.centerIn: parent
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onOpened: {
+            settingsPath.text = api.settingsDefaultPath
+            notifySelect.currentIndex = api.settingsNotifyIndex
+            autostartCheck.checked = api.settingsAutoStart
+        }
+        background: Rectangle {
+            color: th.surface
+            border.width: 1
+            border.color: th.borderStrong
+            radius: th.radiusCard
+        }
+        contentItem: ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: th.gapXl
+            spacing: th.gapM
+
+            Text {
+                text: "设置"
+                color: th.textPrimary
+                font.family: th.fontFamily
+                font.pixelSize: th.fsSection
+                font.bold: true
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: th.gapXs
+                Text { text: "默认扫描路径"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: th.gapS
+                    InputField {
+                        id: settingsPath
+                        Layout.fillWidth: true
+                        th: win.theme
+                        placeholderText: "输入或选择默认扫描路径"
+                    }
+                    AppButton { th: win.theme; text: "浏览"; onClicked: api.browseDefaultScanDir() }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: th.gapM
+                Text { text: "通知方式"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall }
+                ComboBox {
+                    id: notifySelect
+                    Layout.preferredWidth: 180
+                    model: ["托盘气泡提醒", "弹窗提醒", "不提醒"]
+                    font.family: th.fontFamily
+                    font.pixelSize: th.fsBodySmall
+                }
+                Item { Layout.fillWidth: true }
+            }
+            CheckBox {
+                id: autostartCheck
+                text: "开机自动启动（托盘常驻）"
+                font.family: th.fontFamily
+                font.pixelSize: th.fsBodySmall
+                contentItem: Text {
+                    leftPadding: autostartCheck.indicator.width + th.gapS
+                    text: autostartCheck.text
+                    color: th.textPrimary
+                    font: autostartCheck.font
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "出货方式和订单板宽在文件复核页按本轮扫描条件设置。"
+                color: th.textTertiary
+                font.family: th.fontFamily
+                font.pixelSize: th.fsCaption
+                wrapMode: Text.WordWrap
+            }
+            Item { Layout.fillHeight: true }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: th.gapS
+                Item { Layout.fillWidth: true }
+                AppButton { th: win.theme; text: "取消"; onClicked: settingsDialog.close() }
+                AppButton {
+                    th: win.theme
+                    primary: true
+                    text: "保存"
+                    onClicked: {
+                        if (api.saveSettings(settingsPath.text, notifySelect.currentIndex, autostartCheck.checked))
+                            settingsDialog.close()
+                    }
+                }
+            }
+        }
+        Connections {
+            target: api
+            function onSettingsDefaultPathChanged() {
+                if (!settingsPath.activeFocus)
+                    settingsPath.text = api.settingsDefaultPath
+            }
+        }
+    }
+
+    Dialog {
+        id: introDialog
+        modal: true
+        focus: true
+        width: Math.min(720, win.width - th.gap2Xl * 2)
+        height: 520
+        anchors.centerIn: parent
+        closePolicy: Popup.NoAutoClose
+        property var features: [
+            { icon: "01", title: "批量扫描与结果复核", text: "扫描目录中的 DXF、Gerber、钻孔文件，并集中复核异常结果。" },
+            { icon: "02", title: "DXF 工程检查", text: "实心、整板、重线、镜像、文字打散、阵列缺图。" },
+            { icon: "03", title: "GKO 与连接位检查", text: "按单 PCS 或连片模式检查连接位，GKO 必须整板导出。" },
+            { icon: "04", title: "订单板宽检查", text: "默认 250 mm，特殊订单可选择 260 mm，按定位孔中心距计算。" }
+        ]
+        background: Rectangle {
+            color: th.surface
+            border.width: 1
+            border.color: th.borderStrong
+            radius: th.radiusCard
+        }
+        contentItem: ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: th.gapXl
+            spacing: th.gapM
+            Text {
+                text: "欢迎使用 鑫盈通达 FPC 工程自检工具"
+                color: th.textPrimary
+                font.family: th.fontFamily
+                font.pixelSize: th.fsPageTitle
+                font.bold: true
+            }
+            Text {
+                text: "本版本功能介绍 · v" + (api ? api.appVersion : "")
+                color: th.textSecondary
+                font.family: th.fontFamily
+                font.pixelSize: th.fsBodySmall
+            }
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                columns: 2
+                columnSpacing: th.gapM
+                rowSpacing: th.gapM
+                Repeater {
+                    model: introDialog.features
+                    delegate: Card {
+                        th: win.theme
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.minimumHeight: 120
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: th.gapL
+                            spacing: th.gapM
+                            Rectangle {
+                                Layout.preferredWidth: 36
+                                Layout.preferredHeight: 36
+                                radius: 18
+                                color: th.brandSoft
+                                Text { anchors.centerIn: parent; text: modelData.icon; color: th.brand; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
+                                spacing: th.gapXs
+                                Text { Layout.fillWidth: true; text: modelData.title; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; font.bold: true; wrapMode: Text.WordWrap }
+                                Text { Layout.fillWidth: true; text: modelData.text; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; wrapMode: Text.WordWrap }
+                            }
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                AppButton {
+                    th: win.theme
+                    primary: true
+                    text: "开始使用"
+                    onClicked: {
+                        if (api.markIntroSeen())
+                            introDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
+    Timer {
+        id: introOpenTimer
+        interval: 0
+        repeat: false
+        running: !!api && api.introAvailable && !win.backgroundMode
+        onTriggered: if (api.introAvailable && !win.backgroundMode) introDialog.open()
+    }
+
     Rectangle {
         id: themeTransition
         anchors.fill: parent
@@ -1340,11 +1599,10 @@ ApplicationWindow {
     Connections {
         target: api
         function onNestingChanged() {
-            if (api.nestingPreview !== "") {
-                previewDrawer.drawerSource = api.nestingPreview
-                previewDrawer.requested = true
-                previewDrawer.open()
-            }
+            // 拼版结果只更新下方预览，右侧抽屉由文件复核页独立控制。
+            // 全屏预览从下方拼版预览点击进入，避免执行拼版时自动弹出抽屉。
+            if (previewDrawer.requested)
+                previewDrawer.close()
         }
         function onErrorOccurred(message) { toast.show(message) }
         function onNoticeOccurred(message) { toast.show(message) }

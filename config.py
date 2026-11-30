@@ -10,7 +10,6 @@ APP_NAME = "FPCInspect"
 DEFAULT = {
     "last_root": "",
     "minutes": None,        # 默认时间范围：None = 全部
-    "watch_interval": 10,   # 监控间隔（秒）
     "auto_start": False,    # 开机自启
     "notify": "balloon",    # 通知方式：balloon / dialog / off
     "seen_intro_versions": [],
@@ -46,7 +45,6 @@ def _config_path() -> Path:
     return config_dir() / "config.json"
 
 
-_ALLOWED_INTERVALS = (5, 10, 30, 60)
 _ALLOWED_NOTIFY = ("balloon", "dialog", "off")
 
 
@@ -59,9 +57,6 @@ def _validated(raw: dict) -> dict:
     minutes = raw.get("minutes")
     if minutes is None or (isinstance(minutes, int) and not isinstance(minutes, bool) and minutes > 0):
         data["minutes"] = minutes
-    interval = raw.get("watch_interval")
-    if isinstance(interval, int) and not isinstance(interval, bool) and interval in _ALLOWED_INTERVALS:
-        data["watch_interval"] = interval
     auto = raw.get("auto_start")
     if isinstance(auto, bool):
         data["auto_start"] = auto

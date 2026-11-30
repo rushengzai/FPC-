@@ -60,8 +60,9 @@ class SettingsRepository:
         host._cfg = cfg
         root = cfg.get("last_root") or str(Path.home() / "Desktop")
         host.path_edit.setText(root)
-        idx = host.time_combo.findData(cfg.get("minutes"))
-        if idx >= 0:
-            host.time_combo.setCurrentIndex(idx)
-        host._timer.setInterval(int(cfg.get("watch_interval", 10)) * 1000)
+        time_combo = getattr(host, "time_combo", None)
+        if time_combo is not None:
+            idx = time_combo.findData(cfg.get("minutes"))
+            if idx >= 0:
+                time_combo.setCurrentIndex(idx)
         host._notifications.set_config(cfg)

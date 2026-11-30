@@ -10,7 +10,36 @@ import matplotlib.pyplot as plt
 from .models import Issue
 
 PREVIEW_DPI = 300
+PREVIEW_FIGURE_BASE = 8.0
+PREVIEW_FIGURE_MIN = 4.0
+PREVIEW_FIGURE_MAX = 16.0
 logger = logging.getLogger(__name__)
+
+
+def _figure_size(doc) -> tuple[float, float]:
+    """按图形外接框设置画布比例，避免细长图形被压缩成低清缩略图。"""
+    try:
+        from ezdxf import bbox as ezbbox
+
+        extents = ezbbox.extents(doc.modelspace(), fast=False)
+        if not extents.has_data:
+            raise ValueError("图形没有边界")
+        width = float(extents.extmax.x - extents.extmin.x)
+        height = float(extents.extmax.y - extents.extmin.y)
+        if width <= 0 or height <= 0:
+            raise ValueError("图形边界无效")
+        aspect = width / height
+        if aspect >= 1.0:
+            return PREVIEW_FIGURE_BASE, max(
+                PREVIEW_FIGURE_MIN,
+                min(PREVIEW_FIGURE_MAX, PREVIEW_FIGURE_BASE / aspect),
+            )
+        return max(
+            PREVIEW_FIGURE_MIN,
+            min(PREVIEW_FIGURE_MAX, PREVIEW_FIGURE_BASE * aspect),
+        ), PREVIEW_FIGURE_BASE
+    except Exception:
+        return PREVIEW_FIGURE_BASE, PREVIEW_FIGURE_BASE
 
 
 def render_dxf(path: Path, issues: list[Issue], out_png: Path, doc=None) -> Path | None:
@@ -26,14 +55,11 @@ def render_dxf(path: Path, issues: list[Issue], out_png: Path, doc=None) -> Path
 
         if doc is None:
             doc = ezdxf.readfile(str(path))
-        fig = plt.figure(figsize=(8, 8))
+        fig = plt.figure(figsize=_figure_size(doc))
         ax = fig.add_axes([0, 0, 1, 1])
         ctx = RenderContext(doc)
         backend = MatplotlibBackend(ax)
         Frontend(ctx, backend).draw_layout(doc.modelspace(), finalize=True)
-        width, height = fig.get_size_inches()
-        if width > 0:
-            fig.set_size_inches(8.0, 8.0 * height / width)
         # Keep the drawing background transparent so the QML preview canvas can
         # switch between light and dark surfaces without re-rendering the DXF.
         ax.set_facecolor("none")

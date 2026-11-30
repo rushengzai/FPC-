@@ -9,19 +9,43 @@
 from __future__ import annotations
 
 import time
+import tempfile
 from pathlib import Path
 
 from PySide2.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide2.QtGui import QDesktopServices
-from PySide2.QtWidgets import QFileDialog
+from PySide2.QtWidgets import QApplication, QFileDialog
 
 import config
+from core import nesting
+from core.render import render_dxf
 from ui import status
+from ui.autostart import set_autostart
 from ui.qml_bridge.models import CheckListModel, FileListModel, status_kind
 from ui.scan_controller import ScanController, Worker
 
 SHIPPING_MODES = ("panel", "single")
 TIME_RANGE_VALUES = (0, 7, 30)
+NOTIFY_MODES = ("balloon", "dialog", "off")
+
+
+def _preview_directory() -> Path:
+    candidates = []
+    try:
+        candidates.append(config.config_dir() / "preview")
+    except OSError:
+        pass
+    candidates.append(Path(tempfile.gettempdir()) / "fpc_inspect_preview")
+    for candidate in candidates:
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            probe = candidate / ".write-test"
+            probe.write_bytes(b"")
+            probe.unlink()
+            return candidate
+        except OSError:
+            continue
+    raise OSError("没有可写的预览图目录")
 
 
 class AppBridge(QObject):
@@ -34,6 +58,13 @@ class AppBridge(QObject):
     currentChanged = Signal()
     errorOccurred = Signal(str)
     noticeOccurred = Signal(str)
+    nestingChanged = Signal()
+    scanCompleted = Signal(object)
+    settingsDefaultPathChanged = Signal()
+    settingsNotifyIndexChanged = Signal()
+    settingsAutoStartChanged = Signal()
+    appVersionChanged = Signal()
+    introAvailableChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -48,17 +79,49 @@ class AppBridge(QObject):
         self._current = -1
         self._summary = "尚未扫描"
         self._scanned_at = ""
+        self._nesting_source = ""
+        self._nesting_preview = ""
+        self._nesting_preview_png = ""
+        self._nesting_preview_revision = 0
+        self._nesting_unit_width = 0.0
+        self._nesting_unit_height = 0.0
+        self._nesting_result = {}
+        self._nesting_plan = None
+        self._settings_default_path = str(Path.home() / "Desktop")
+        self._settings_notify = "balloon"
+        self._settings_auto_start = False
+        self._app_version = self._resolve_app_version()
+        self._intro_available = False
         self.files = FileListModel(self)
         self.checks = CheckListModel(self)
         self._load_last_root()
 
     def _load_last_root(self):
         try:
-            last = config.load().get("last_root") or ""
+            cfg = config.load()
         except Exception:
-            last = ""
+            cfg = dict(config.DEFAULT)
+        last = cfg.get("last_root") or ""
         if last:
             self._scan_dir = str(last)
+            self._settings_default_path = str(last)
+        self._settings_notify = cfg.get("notify", "balloon")
+        self._settings_auto_start = bool(cfg.get("auto_start"))
+        seen = set(cfg.get("seen_intro_versions") or [])
+        self._intro_available = not self._app_version or self._app_version not in seen
+
+    @staticmethod
+    def _resolve_app_version():
+        app = QApplication.instance()
+        if app is not None:
+            version = str(app.applicationVersion() or "").strip().lstrip("v")
+            if version and version != "0.0.0+unknown":
+                return version
+        try:
+            from build.version import VERSION
+            return str(VERSION).strip().lstrip("v")
+        except (ImportError, AttributeError):
+            return ""
 
     # ------------------------------------------------------------ 可写属性
     @Property(str, notify=scanDirChanged)
@@ -108,6 +171,36 @@ class AppBridge(QObject):
         if minutes != self._time_range:
             self._time_range = minutes
             self.timeRangeChanged.emit()
+
+    @Property(str, notify=settingsDefaultPathChanged)
+    def settingsDefaultPath(self):
+        return self._settings_default_path
+
+    @settingsDefaultPath.setter
+    def settingsDefaultPath(self, value):
+        value = str(value or "")
+        if value != self._settings_default_path:
+            self._settings_default_path = value
+            self.settingsDefaultPathChanged.emit()
+
+    @Property(int, notify=settingsNotifyIndexChanged)
+    def settingsNotifyIndex(self):
+        try:
+            return NOTIFY_MODES.index(self._settings_notify)
+        except ValueError:
+            return 0
+
+    @Property(bool, notify=settingsAutoStartChanged)
+    def settingsAutoStart(self):
+        return self._settings_auto_start
+
+    @Property(str, notify=appVersionChanged)
+    def appVersion(self):
+        return self._app_version
+
+    @Property(bool, notify=introAvailableChanged)
+    def introAvailable(self):
+        return self._intro_available
 
     # ------------------------------------------------------------ 只读状态
     @Property(bool, notify=scanningChanged)
@@ -160,7 +253,11 @@ class AppBridge(QObject):
         if result is None or result.preview is None:
             return ""
         try:
-            return QUrl.fromLocalFile(str(result.preview)).toString()
+            preview = result.preview
+            vector_preview = preview.with_suffix(".svg")
+            if vector_preview.exists():
+                preview = vector_preview
+            return QUrl.fromLocalFile(str(preview)).toString()
         except Exception:
             return ""
 
@@ -184,11 +281,132 @@ class AppBridge(QObject):
     def countNa(self):
         return self._count("na")
 
+    @Property(str, notify=nestingChanged)
+    def nestingSource(self):
+        return self._nesting_source
+
+    @Property(str, notify=nestingChanged)
+    def nestingPreview(self):
+        return self._nesting_preview
+
+    @Property(str, notify=nestingChanged)
+    def nestingPreviewPng(self):
+        return self._nesting_preview_png
+
+    @Property(float, notify=nestingChanged)
+    def nestingUnitWidth(self):
+        return self._nesting_unit_width
+
+    @Property(float, notify=nestingChanged)
+    def nestingUnitHeight(self):
+        return self._nesting_unit_height
+
+    @Property(str, notify=nestingChanged)
+    def nestingResultText(self):
+        result = self._nesting_result
+        if not result:
+            return ""
+        return ("框宽 %.2f mm · 框高 %.2f mm · 图形 %d 个 · 间距 %.2f / %.2f mm · 余量 %.2f mm" %
+                (result["board_width"], result["board_height"], result["quantity"],
+                 result["spacing_x"], result["spacing_y"], result["margin"]))
+
+    @Property(bool, notify=nestingChanged)
+    def nestingReady(self):
+        return self._nesting_plan is not None
+
     @Property(str, notify=scanningChanged)
     def scanButtonText(self):
         if self._scanning:
             return "扫描中…"
         return "重新扫描" if self._results else "扫描"
+
+    @Slot()
+    def chooseNestingFile(self):
+        path, _filter = QFileDialog.getOpenFileName(
+            None, "选择单件 DXF", self._scan_dir or str(Path.home()),
+            "DXF 文件 (*.dxf)")
+        if path:
+            self.setNestingSource(path)
+
+    @Slot(str)
+    def setNestingSource(self, path):
+        try:
+            width, height, _source, _extents = nesting.inspect_source(Path(str(path)))
+        except Exception as exc:
+            self.errorOccurred.emit(str(exc))
+            return
+        self._nesting_source = str(path)
+        self._nesting_unit_width = width
+        self._nesting_unit_height = height
+        self._nesting_plan = None
+        self._nesting_result = {}
+        self._nesting_preview = ""
+        self._nesting_preview_png = ""
+        self.nestingChanged.emit()
+
+    @Slot(float, float, float, bool, bool, float, bool, int)
+    def runNesting(self, spacing_x, spacing_y, margin, mirrored,
+                   height_enabled, target_height, quantity_enabled, target_quantity):
+        if not self._nesting_source:
+            self.errorOccurred.emit("请先选择单件 DXF")
+            return
+        try:
+            plan = nesting.make_plan(
+                Path(self._nesting_source), float(spacing_x), float(spacing_y),
+                float(margin), bool(mirrored),
+                float(target_height) if height_enabled else None,
+                int(target_quantity) if quantity_enabled else None)
+            try:
+                preview_dir = config.config_dir() / "preview"
+                preview_dir.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                preview_dir = Path(tempfile.gettempdir()) / "fpc_inspect_preview"
+                preview_dir.mkdir(parents=True, exist_ok=True)
+            # 每次生成使用新的文件名。Qt 的 ImageProvider 会按 URL 缓存本地图片，
+            # 复用同一路径会导致第二次拼版仍显示第一次的位图。
+            self._nesting_preview_revision += 1
+            revision = self._nesting_preview_revision
+            preview_path = preview_dir / ("nesting-preview-%d.dxf" % revision)
+            nesting.write_preview(plan, preview_path)
+            png_path = preview_dir / ("nesting-preview-%d.png" % revision)
+            rendered = render_dxf(preview_path, [], png_path)
+            self._nesting_plan = plan
+            self._nesting_result = {
+                "board_width": plan.board_width,
+                "board_height": plan.board_height,
+                "quantity": plan.quantity,
+                "spacing_x": plan.spacing_x,
+                "spacing_y": plan.spacing_y,
+                "margin": plan.margin,
+            }
+            if rendered:
+                vector_preview = rendered.with_suffix(".svg")
+                preview = vector_preview if vector_preview.exists() else rendered
+                self._nesting_preview = QUrl.fromLocalFile(str(preview)).toString()
+                self._nesting_preview_png = QUrl.fromLocalFile(str(rendered)).toString()
+            else:
+                self._nesting_preview = ""
+                self._nesting_preview_png = ""
+            self.nestingChanged.emit()
+            self.noticeOccurred.emit("拼版完成")
+        except Exception as exc:
+            self._nesting_plan = None
+            self._nesting_result = {}
+            self._nesting_preview = ""
+            self._nesting_preview_png = ""
+            self.nestingChanged.emit()
+            self.errorOccurred.emit(str(exc))
+
+    @Slot()
+    def exportNesting(self):
+        if self._nesting_plan is None:
+            self.errorOccurred.emit("请先执行拼版")
+            return
+        try:
+            nesting.export_plan(self._nesting_plan, Path(self._nesting_source))
+            self.noticeOccurred.emit("已覆盖导出：%s" % self._nesting_source)
+        except Exception as exc:
+            self.errorOccurred.emit(str(exc))
 
     # ------------------------------------------------------------ 内部
     def _current_result(self):
@@ -223,6 +441,67 @@ class AppBridge(QObject):
             self.scanDir = chosen
 
     @Slot()
+    def browseDefaultScanDir(self):
+        start = self._settings_default_path or str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(None, "选择默认扫描路径", start)
+        if chosen:
+            self.settingsDefaultPath = chosen
+
+    @Slot(str, int, bool, result=bool)
+    def saveSettings(self, default_path, notify_index, auto_start):
+        path = str(default_path or "").strip()
+        try:
+            index = int(notify_index)
+        except (TypeError, ValueError):
+            index = 0
+        if index < 0 or index >= len(NOTIFY_MODES):
+            index = 0
+        notify = NOTIFY_MODES[index]
+        cfg = config.load()
+        cfg["last_root"] = path
+        cfg["notify"] = notify
+        cfg["auto_start"] = bool(auto_start)
+        saved = config.save(cfg)
+        try:
+            auto_ok = set_autostart(bool(auto_start))
+        except Exception:
+            auto_ok = False
+        self.settingsDefaultPath = path
+        self._settings_notify = notify
+        self._settings_auto_start = bool(auto_start)
+        self.settingsNotifyIndexChanged.emit()
+        self.settingsAutoStartChanged.emit()
+        self.scanDir = path
+        if not saved or not auto_ok:
+            problems = []
+            if not saved:
+                problems.append("设置文件写入失败")
+            if not auto_ok:
+                problems.append("开机自启动注册失败")
+            self.errorOccurred.emit("设置保存失败：%s" % "；".join(problems))
+            return False
+        self.noticeOccurred.emit("设置已保存")
+        return True
+
+    @Slot(result=bool)
+    def markIntroSeen(self):
+        if not self._app_version:
+            self.errorOccurred.emit("当前版本号不可用，功能介绍确认未记录。")
+            return False
+        cfg = config.load()
+        versions = list(cfg.get("seen_intro_versions") or [])
+        if self._app_version not in versions:
+            versions.append(self._app_version)
+        cfg["seen_intro_versions"] = versions
+        if not config.save(cfg):
+            self.errorOccurred.emit("功能介绍确认记录写入失败，下次启动仍会显示。")
+            return False
+        if self._intro_available:
+            self._intro_available = False
+            self.introAvailableChanged.emit()
+        return True
+
+    @Slot()
     def startScan(self):
         if self._scanning or self._scans.busy:
             self.noticeOccurred.emit("正在检查，请稍候…")
@@ -235,11 +514,13 @@ class AppBridge(QObject):
         self.scanningChanged.emit()
         self._refresh_summary("扫描中…")
         self.checks.set_checks([])
-        preview_dir = config.config_dir() / "preview"
         try:
-            preview_dir.mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
+            preview_dir = _preview_directory()
+        except OSError as exc:
+            self._scanning = False
+            self.scanningChanged.emit()
+            self.errorOccurred.emit("预览图目录不可写：%s" % exc)
+            return
         worker = Worker(
             root,
             self._shipping == "panel",
@@ -308,6 +589,7 @@ class AppBridge(QObject):
         first = status.first_actionable_row(results)
         self._set_current(first if first >= 0 else (0 if results else -1))
         self.currentChanged.emit()
+        self.scanCompleted.emit(results)
         if results:
             self.noticeOccurred.emit("扫描完成，共 %d 个文件" % len(results))
 

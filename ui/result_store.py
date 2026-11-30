@@ -39,7 +39,7 @@ class ResultStore:
             return self.results[row]
         return None
 
-    def append(self, results, incremental: bool = False) -> None:
+    def append(self, results) -> None:
         index = {str(r.path): i for i, r in enumerate(self.results)}
         for r in results:
             key = str(r.path)
@@ -52,7 +52,7 @@ class ResultStore:
                 self.results.append(r)
                 self._insert_row(r)
         self._recalc_all_heights()
-        self.update_summary(incremental)
+        self.update_summary()
 
     # ------------------------------------------------------------ 表格
     def fill_table(self) -> None:
@@ -136,7 +136,7 @@ class ResultStore:
         self._table.setRowHeight(row, max(34, lines * (fm.height() + 2) + 12))
 
     # ------------------------------------------------------------ 统计
-    def update_summary(self, incremental: bool = False) -> None:
+    def update_summary(self) -> None:
         total = len(self.results)
         counts = {}
         for result in self.results:
@@ -149,9 +149,8 @@ class ResultStore:
         ok = counts.get(status.OK, 0)
         if total == 0:
             self._summary.setText("未发现可检查资料")
-            if not incremental:
-                self._preview.setText("未发现可检查资料")
-                self._set_status("扫描完成：未发现可检查资料")
+            self._preview.setText("未发现可检查资料")
+            self._set_status("扫描完成：未发现可检查资料")
             return
         parts = [f"共扫描 {total} 个文件", f"合格 {ok} 个"]
         if bad:
@@ -163,9 +162,6 @@ class ResultStore:
         if na:
             parts.append(f"不适用 {na} 个")
         self._summary.setText("，".join(parts))
-        if incremental:
-            # 监控增量：预览和状态栏由监控流程维护，不覆盖用户正在看的内容。
-            return
         self._set_status("扫描完成")
         if failed > 0:
             self._preview.setText(f"有 {failed} 个文件读取失败，结果不完整，请检查")
@@ -178,4 +174,3 @@ class ResultStore:
 
     def first_actionable_row(self) -> int:
         return status.first_actionable_row(self.results)
-

@@ -7,6 +7,7 @@ Button {
     property var th
     property bool active: false
     property string iconText: ""
+    property string iconKind: ""
 
     implicitHeight: 40
     hoverEnabled: true
@@ -14,11 +15,20 @@ Button {
     contentItem: Row {
         spacing: root.th.gapM
         leftPadding: 12
+        NavIcon {
+            th: root.th
+            kind: root.iconKind
+            active: root.active
+            width: root.iconKind === "" ? 0 : 24
+            height: 24
+            visible: root.iconKind !== ""
+        }
         Text {
             text: root.iconText
             color: root.active ? root.th.brand : root.th.textSecondary
             font.pixelSize: root.th.fsIcon
             anchors.verticalCenter: parent.verticalCenter
+            visible: root.iconKind === ""
         }
         Text {
             text: root.text

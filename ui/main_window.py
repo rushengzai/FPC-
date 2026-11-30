@@ -5,27 +5,22 @@ import tempfile
 import time
 from pathlib import Path
 
-from PySide2.QtCore import QEvent, QUrl, Qt, QTimer
-from PySide2.QtGui import QColor, QDesktopServices, QIcon, QPixmap
+from PySide2.QtCore import QPoint, QEasingCurve, QPropertyAnimation, Qt, QTimer
+from PySide2.QtGui import QColor, QIcon, QPixmap
 from PySide2.QtWidgets import (
     QApplication,
     QDialog,
     QFileDialog,
-    QHBoxLayout,
     QLabel,
     QMainWindow,
     QMenu,
     QMessageBox,
-    QPushButton,
-    QScrollArea,
     QSystemTrayIcon,
     QTableWidgetItem,
-    QVBoxLayout,
 )
 
 import config
 from ui.main_window_ui import build_ui as build_main_window_ui
-from ui.monitor_service import MonitorService
 from ui.notifications import NotificationService
 from ui.result_store import ResultStore
 from ui.scan_controller import ScanController, Worker
@@ -33,35 +28,6 @@ from ui.settings_repo import SettingsRepository
 from ui.single_instance import SingleInstanceGuard
 from ui import status
 from ui.welcome_dialog import WelcomeDialog
-
-
-class _PannableScrollArea(QScrollArea):
-    """全屏浏览图支持按住左键拖动平移。"""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._drag_pos = None
-        self.viewport().installEventFilter(self)
-
-    def eventFilter(self, watched, event):
-        if watched is self.viewport():
-            if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
-                self._drag_pos = event.pos()
-                self.viewport().setCursor(Qt.ClosedHandCursor)
-                return True
-            if event.type() == QEvent.MouseMove and self._drag_pos is not None:
-                delta = event.pos() - self._drag_pos
-                self._drag_pos = event.pos()
-                self.horizontalScrollBar().setValue(
-                    self.horizontalScrollBar().value() - delta.x())
-                self.verticalScrollBar().setValue(
-                    self.verticalScrollBar().value() - delta.y())
-                return True
-            if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
-                self._drag_pos = None
-                self.viewport().unsetCursor()
-                return True
-        return super().eventFilter(watched, event)
 
 
 class MainWindow(QMainWindow):
@@ -81,7 +47,6 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(title)
         self.resize(1340, 800)
         self._cfg = config.load()
-        self._syncing = False
         self._scans = ScanController(self)
         self._scans.state_changed.connect(self._refresh_start_button)
         self._scans.state_changed.connect(self._update_scan_button_label)
@@ -90,8 +55,6 @@ class MainWindow(QMainWindow):
         self._tray_available = False
         self._background_arg = any(arg == "--background" for arg in sys.argv[1:])
         self._background_start = False
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._monitor_tick)
         self._build_ui()
         self._results = ResultStore(self.table, self.summary, self.preview,
                                     self.statusBar().showMessage)
@@ -100,7 +63,6 @@ class MainWindow(QMainWindow):
         self._last_scanned_root = None
         self._previous_results = []
         self._preview_pixmap = QPixmap()
-        self._monitor = MonitorService(self, self._scans, self._timer)
         self._setup_tray()
         self._settings = SettingsRepository(self)
         self._background_start = bool(self._background_arg and self._tray_available)
@@ -126,7 +88,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ UI
     def _logo_pixmap(self) -> QPixmap:
         base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
-        for name in ("logo_xy.png", "logo.png"):
+        for name in ("logo_xytd_small.png", "logo_xytd.png", "logo_xy.png", "logo.png"):
             p = base / "assets" / name
             if p.exists():
                 pix = QPixmap(str(p))
@@ -142,10 +104,17 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         build_main_window_ui(self)
+        self._preview_animation = None
+        self._preview_key = None
+        self._incoming_preview = QPixmap()
+        self._incoming_preview_text = ""
+        self._preview_incoming = QLabel(self.preview_host)
+        self._preview_incoming.setObjectName("preview")
+        self._preview_incoming.setAlignment(Qt.AlignCenter)
+        self._preview_incoming.hide()
         self.table.currentCellChanged.connect(self._on_current_changed)
-        self.next_bad_btn.clicked.connect(self._next_bad)
         self.path_edit.textChanged.connect(self._update_scan_button_label)
-        for combo in (self.ship_combo, self.width_combo, self.time_combo):
+        for combo in (self.ship_combo, self.width_combo):
             combo.currentIndexChanged.connect(self._update_pending_hint)
 
     def _setup_tray(self) -> None:
@@ -156,9 +125,6 @@ class MainWindow(QMainWindow):
         self.tray_menu = QMenu(self)
         self.show_action = self.tray_menu.addAction("显示主窗口")
         self.show_action.triggered.connect(self._show_window)
-        self.monitor_action = self.tray_menu.addAction("开始监控")
-        self.monitor_action.triggered.connect(self._on_tray_monitor)
-        self.tray_menu.addSeparator()
         self.settings_action = self.tray_menu.addAction("设置")
         self.settings_action.triggered.connect(self._open_settings)
         self.tray_menu.addSeparator()
@@ -212,9 +178,6 @@ class MainWindow(QMainWindow):
         self._settings.open_settings()
 
     def _on_start(self) -> None:
-        if self.rb_watch.isChecked():
-            self._toggle_monitor()
-            return
         self._start_scan()
 
     def _next_scan_id(self) -> int:
@@ -223,16 +186,6 @@ class MainWindow(QMainWindow):
     def _invalidate_active_scan(self) -> None:
         """让当前 session 失效：自增 id，之后到达的旧任务结果一律丢弃。"""
         self._scans.invalidate_active_scan()
-
-    def _set_mode(self, watch: bool) -> None:
-        self._syncing = True
-        try:
-            if watch:
-                self.rb_watch.setChecked(True)
-            else:
-                self.rb_manual.setChecked(True)
-        finally:
-            self._syncing = False
 
     def _show_loading(self, text: str = "正在扫描…") -> None:
         self.loading_label.setText(text)
@@ -284,9 +237,6 @@ class MainWindow(QMainWindow):
         if self._thread is not None:
             self.statusBar().showMessage("正在检查，请稍候…")
             return
-        if self._monitor_active:
-            self.statusBar().showMessage("请先停止常驻监控")
-            return
         root = self.path_edit.text().strip()
         if not root or not Path(root).is_dir():
             QMessageBox.warning(self, "路径无效", "请选择存在的扫描目录。")
@@ -295,7 +245,6 @@ class MainWindow(QMainWindow):
             "root": root,
             "connector": bool(self.ship_combo.currentData()),
             "board_width": float(self.width_combo.currentData()),
-            "minutes": self.time_combo.currentData(),
             "time": time.strftime("%H:%M:%S"),
         }
         self._results.clear()
@@ -308,7 +257,7 @@ class MainWindow(QMainWindow):
         self._update_applied_label("正在扫描")
         self._show_loading("正在扫描…")
         worker = Worker(root, bool(self.ship_combo.currentData()),
-                        self.time_combo.currentData(), str(self._preview_dir),
+                        None, str(self._preview_dir),
                         scan_id=self._next_scan_id(),
                         board_width=float(self.width_combo.currentData()))
         if not self._launch_worker(worker, "scan", self._on_done, self._on_scan_failed):
@@ -372,14 +321,14 @@ class MainWindow(QMainWindow):
         self.start_btn.setText("重新扫描" if current and current == self._last_scanned_root else "扫描")
 
     def _set_scan_controls_locked(self, locked: bool) -> None:
-        for widget in (self.path_edit, self.ship_combo, self.width_combo, self.time_combo):
+        for widget in (self.path_edit, self.ship_combo, self.width_combo):
             widget.setEnabled(not locked)
         self.start_btn.setEnabled(not locked and self._thread is None)
 
     def _refresh_start_button(self) -> None:
         if self._shutting_down:
             return
-        self.start_btn.setEnabled(self._thread is None and not self._monitor_active)
+        self.start_btn.setEnabled(self._thread is None)
 
     def _update_applied_label(self, pending: str = "", failed: bool = False,
                               previous=None) -> None:
@@ -387,10 +336,8 @@ class MainWindow(QMainWindow):
             self.applied_label.setText("尚未扫描")
             return
         connector = "连片出货" if self._applied.get("connector") else "单 PCS 出货"
-        minutes = self._applied.get("minutes")
-        time_text = "全部时间" if minutes is None else f"最近 {int(minutes)} 分钟"
         text = (f"本轮条件：{connector} · 订单板宽 {self._applied['board_width']:.0f} mm · "
-                f"{time_text} · 扫描时间 {self._applied.get('time', '—')}")
+                f"扫描时间 {self._applied.get('time', '—')}")
         if failed:
             text = "（扫描失败）" + text
         elif pending:
@@ -419,7 +366,6 @@ class MainWindow(QMainWindow):
             self._select_row(row)
         else:
             self._clear_details()
-        self.next_bad_btn.setEnabled(bool(self._results.results))
 
     def _update_result_context(self) -> None:
         results = self._results.results
@@ -444,8 +390,6 @@ class MainWindow(QMainWindow):
             changes.append("出货方式")
         if float(self.width_combo.currentData()) != float(self._applied.get("board_width", 0)):
             changes.append("板宽规格")
-        if self.time_combo.currentData() != self._applied.get("minutes"):
-            changes.append("时间范围")
         if not changes:
             self.pending_label.setVisible(False)
             return
@@ -480,87 +424,16 @@ class MainWindow(QMainWindow):
             self.count_labels.append(label)
         self.counts_row.addStretch(1)
 
-    def _next_bad(self) -> None:
-        total = len(self._results.results)
-        if not total:
-            return
-        start = max(0, self.table.currentRow() + 1)
-        for row in list(range(start, total)) + list(range(0, start)):
-            result = self._results.result_at(row)
-            if result is not None and status.is_actionable(result):
-                self.table.selectRow(row)
-                self.table.setCurrentCell(row, 0)
-                self._select_row(row)
-                return
-        self.statusBar().showMessage("没有其他需要处理的文件")
-
     def _clear_details(self) -> None:
         self.detail_title.setText("检查项明细")
         self.detail_table.setRowCount(0)
         self.preview.clear()
         self.preview.setText("选中文件后显示浏览图与明细")
         self._preview_pixmap = QPixmap()
-        self.locate_btn.setEnabled(False)
-        self.preview_fullscreen_btn.setEnabled(False)
-        self.next_bad_btn.setEnabled(False)
-
-    # ------------------------------------------------------------- 监控
-    # 状态机在 MonitorService；这里只做转发，让托盘菜单、按钮、定时器共用同一入口。
-    def _on_watch_toggled(self, checked: bool) -> None:
-        if self._syncing:
-            return
-        self._monitor.on_watch_toggled(checked)
-
-    def _on_tray_monitor(self) -> None:
-        self._monitor.on_tray_monitor()
-
-    def _toggle_monitor(self) -> None:
-        self._monitor.toggle()
-
-    def _monitor_tick(self) -> None:
-        self._monitor.tick()
-
-    def _start_monitor(self) -> None:
-        self._monitor.start()
-
-    def _stop_monitor(self) -> None:
-        self._monitor.stop()
-
-    def _start_incremental(self, items, stamps, notify: bool = True) -> bool:
-        return self._monitor.start_incremental(items, stamps, notify)
-
-    # 兼容旧脚本/外部调用：只读转发监控状态。
-    @property
-    def _monitor_active(self) -> bool:
-        return self._monitor.active
-
-    @_monitor_active.setter
-    def _monitor_active(self, value: bool) -> None:
-        self._monitor.active = bool(value)
-
-    @property
-    def _first_tick_done(self) -> bool:
-        return self._monitor.first_tick_done
-
-    @_first_tick_done.setter
-    def _first_tick_done(self, value: bool) -> None:
-        self._monitor.first_tick_done = bool(value)
-
-    @property
-    def _queued_stamps(self) -> dict:
-        return self._monitor.queued_stamps
-
-    @_queued_stamps.setter
-    def _queued_stamps(self, value: dict) -> None:
-        self._monitor.queued_stamps = value
-
-    @property
-    def _notify_on_results(self) -> bool:
-        return self._monitor.notify_on_results
-
-    @_notify_on_results.setter
-    def _notify_on_results(self, value: bool) -> None:
-        self._monitor.notify_on_results = bool(value)
+        self._preview_key = None
+        self._stop_preview_animation()
+        self._preview_incoming.clear()
+        self._preview_incoming.hide()
 
     def _tray_balloon(self, title: str, msg: str,
                       icon=QSystemTrayIcon.Information, msecs: int = 3000) -> None:
@@ -584,86 +457,72 @@ class MainWindow(QMainWindow):
             return
         self._show_details(r)
         self.detail_title.setText(f"检查项明细 · {r.model} {r.version} {r.path.name}")
-        self.locate_btn.setEnabled(r.path.exists())
-        self._preview_pixmap = QPixmap()
-        self.preview_fullscreen_btn.setEnabled(False)
+        preview_pixmap = QPixmap()
+        preview_text = ""
         if r.preview and r.preview.exists():
             pix = QPixmap(str(r.preview))
             if not pix.isNull():
-                self._preview_pixmap = pix
-                self.preview_fullscreen_btn.setEnabled(True)
-                self.preview.setPixmap(pix.scaled(self.preview.size(), Qt.KeepAspectRatio,
-                                                  Qt.SmoothTransformation))
-                return
-        if r.issues:
-            self.preview.setText("\n".join(i.message for i in r.issues))
+                preview_pixmap = pix
+        if preview_pixmap.isNull():
+            if r.issues:
+                preview_text = "\n".join(i.message for i in r.issues)
+            else:
+                preview_text = "该文件没有浏览图"
+        key = str(r.path)
+        if key == self._preview_key:
+            self._set_preview_content(self.preview, preview_pixmap, preview_text)
+            self._preview_pixmap = preview_pixmap
+            return
+        self._preview_key = key
+        self._transition_preview(preview_pixmap, preview_text)
+
+    @staticmethod
+    def _set_preview_content(label, pixmap: QPixmap, text: str) -> None:
+        label.clear()
+        if not pixmap.isNull():
+            label.setPixmap(pixmap.scaled(label.size(), Qt.KeepAspectRatio,
+                                          Qt.SmoothTransformation))
         else:
-            self.preview.setText("该文件没有浏览图")
+            label.setText(text)
 
-    def _open_result_folder(self) -> None:
-        row = self.table.currentRow()
-        result = self._results.result_at(row)
-        if result is None:
+    def _stop_preview_animation(self) -> None:
+        animation = self._preview_animation
+        if animation is not None:
+            animation.stop()
+            self._preview_animation = None
+        if self._preview_incoming.isVisible():
+            self._set_preview_content(self.preview, self._incoming_preview,
+                                      self._incoming_preview_text)
+            self._preview_incoming.hide()
+
+    def _transition_preview(self, pixmap: QPixmap, text: str) -> None:
+        self._stop_preview_animation()
+        self._incoming_preview = pixmap
+        self._incoming_preview_text = text
+        host = self.preview_host
+        if host.width() <= 0 or host.height() <= 0:
+            self._set_preview_content(self.preview, pixmap, text)
+            self._preview_pixmap = pixmap
             return
-        folder = result.path.parent
-        if folder.exists():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        self._preview_incoming.setGeometry(host.rect().translated(host.width() + 24, 0))
+        self._set_preview_content(self._preview_incoming, pixmap, text)
+        self._preview_incoming.show()
+        self._preview_incoming.raise_()
+        animation = QPropertyAnimation(self._preview_incoming, b"pos", self)
+        animation.setDuration(260)
+        animation.setStartValue(QPoint(host.width() + 24, 0))
+        animation.setEndValue(QPoint(0, 0))
+        animation.setEasingCurve(QEasingCurve.OutCubic)
+        animation.finished.connect(self._finish_preview_transition)
+        self._preview_animation = animation
+        animation.start()
 
-    def _open_preview_fullscreen(self) -> None:
-        if self._preview_pixmap.isNull():
-            return
-        dialog = QDialog(self)
-        dialog.setObjectName("preview_dialog")
-        dialog.setWindowTitle("浏览图 · 全屏查看")
-        dialog.setWindowFlag(Qt.Window)
-        area = _PannableScrollArea()
-        area.setWidgetResizable(False)
-        area.setAlignment(Qt.AlignCenter)
-        image = QLabel()
-        image.setAlignment(Qt.AlignCenter)
-        scale = {"value": 1.0}
-
-        def update_image(value: float) -> None:
-            scale["value"] = max(0.25, min(4.0, value))
-            size = self._preview_pixmap.size() * scale["value"]
-            image.setFixedSize(size)
-            image.setPixmap(self._preview_pixmap.scaled(
-                size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-
-        def fit_image() -> None:
-            viewport = area.viewport().size()
-            if viewport.width() <= 0 or viewport.height() <= 0:
-                return
-            ratio = min(viewport.width() / self._preview_pixmap.width(),
-                        viewport.height() / self._preview_pixmap.height())
-            update_image(max(0.25, min(1.0, ratio)))
-
-        toolbar = QHBoxLayout()
-        zoom_out = QPushButton("−")
-        zoom_in = QPushButton("＋")
-        fit = QPushButton("适应窗口")
-        reset = QPushButton("原图")
-        close = QPushButton("退出全屏")
-        zoom_out.clicked.connect(lambda: update_image(scale["value"] / 1.25))
-        zoom_in.clicked.connect(lambda: update_image(scale["value"] * 1.25))
-        fit.clicked.connect(fit_image)
-        reset.clicked.connect(lambda: update_image(1.0))
-        close.clicked.connect(dialog.close)
-        toolbar.addStretch(1)
-        toolbar.addWidget(zoom_out)
-        toolbar.addWidget(fit)
-        toolbar.addWidget(reset)
-        toolbar.addWidget(zoom_in)
-        toolbar.addWidget(close)
-        toolbar.addStretch(1)
-        area.setWidget(image)
-        layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.addLayout(toolbar)
-        layout.addWidget(area)
-        dialog.showFullScreen()
-        QTimer.singleShot(0, fit_image)
-        dialog.exec_()
+    def _finish_preview_transition(self) -> None:
+        self._set_preview_content(self.preview, self._incoming_preview,
+                                  self._incoming_preview_text)
+        self._preview_pixmap = self._incoming_preview
+        self._preview_incoming.hide()
+        self._preview_animation = None
 
     def _show_details(self, r) -> None:
         """右侧明细面板：检查项 / 结论 / 依据或未执行原因。"""
@@ -699,7 +558,6 @@ class MainWindow(QMainWindow):
 
     def _quit_app(self) -> None:
         self._shutting_down = True
-        self._monitor.shutdown()
         self._invalidate_active_scan()
         self._wait_current_task()
         self.tray.hide()
@@ -722,7 +580,6 @@ class MainWindow(QMainWindow):
         # 关闭窗口 = 缩到托盘常驻，托盘菜单里"退出"才真正结束程序
         event.ignore()
         self.hide()
-        msg = ("已最小化到托盘，监控继续运行。" if self._monitor_active
-               else "已最小化到托盘，双击图标可恢复。")
+        msg = "已最小化到托盘，双击图标可恢复。"
         self._tray_balloon("鑫盈通达 FPC 工程自检工具", msg,
                            QSystemTrayIcon.Information, 3000)
