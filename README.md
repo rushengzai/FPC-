@@ -1,6 +1,6 @@
 # 鑫盈通达 FPC 工程自检工具
 
-用于检查 FPC 工程资料中的常见工艺问题，覆盖 DXF/JG、Gerber 和钻孔资料。当前版本为 **0.9.7**，版本唯一来源是 [`build/version.py`](build/version.py)。
+用于检查 FPC 工程资料中的常见工艺问题，覆盖 DXF/JG、Gerber 和钻孔资料。当前版本为 **0.9.8**，版本唯一来源是 [`build/version.py`](build/version.py)。
 
 ## 当前状态
 

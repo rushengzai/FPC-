@@ -25,7 +25,7 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
 DisableProgramGroupPage=yes
 SetupIconFile=..\assets\app.ico
 ; force：旧进程（含托盘常驻）直接结束，避免文件被占用导致安装中断。

@@ -38,6 +38,7 @@ ISS_FILE = BUILD_DIR / "installer.iss"
 VERSION_ISS = BUILD_DIR / "version.iss"
 VERSION_JSON_NAME = "version.json"
 LOG_FILE = DIST_DIR / "build.log"
+INSTALLER_LAUNCHER_NAME = "启动安装.cmd"
 
 if str(BUILD_DIR) not in sys.path:
     sys.path.insert(0, str(BUILD_DIR))
@@ -202,6 +203,31 @@ def write_version_json(log: BuildLog) -> Path:
     return target
 
 
+def write_installer_launcher(log: BuildLog) -> Path:
+    """生成绕过受限系统 TEMP 的安装启动脚本。"""
+    target = INSTALLER_DIR / INSTALLER_LAUNCHER_NAME
+    content = r'''@echo off
+setlocal
+set "BASE=%~dp0"
+set "TEMP=%BASE%_installer_tmp"
+set "TMP=%TEMP%"
+if not exist "%TEMP%" mkdir "%TEMP%" >nul 2>&1
+if not exist "%TEMP%\." (
+  echo 无法创建安装临时目录：%TEMP%
+  exit /b 1
+)
+for /f "delims=" %%F in ('dir /b /a-d /o:-n "%BASE%FPC工程自检工具_安装_*.exe" 2^>nul') do (
+  start "" "%BASE%%%F"
+  exit /b 0
+)
+echo 未找到安装包：%BASE%FPC工程自检工具_安装_*.exe
+exit /b 1
+'''
+    target.write_text(content, encoding="utf-8")
+    log.write("[installer] 已生成临时目录兼容启动脚本 %s" % target)
+    return target
+
+
 def _iscc_from_registry():
     """从卸载注册表项里读 Inno Setup 的安装目录（不依赖任何固定路径）。"""
     results = []
@@ -356,6 +382,7 @@ def main(argv=None) -> int:
             raise BuildError("缺少 Inno Setup 编译器 ISCC.exe，安装包未生成")
         log.write("[installer] 使用 %s" % iscc)
         _run([str(iscc), str(ISS_FILE)], log)
+        write_installer_launcher(log)
         return report(log, installer=True)
     except BuildError as exc:
         log.write("[失败] %s" % exc)
