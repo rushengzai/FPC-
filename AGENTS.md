@@ -25,8 +25,8 @@
 
 ## 命令
 
-    ..venv38Scriptspython.exe app_qml.py      # QML 正式界面
-    ..venv38Scriptspython.exe -m unittest discover tests
+    .\.venv38\Scripts\python.exe app_qml.py      # QML 正式界面
+    .\.venv38\Scripts\python.exe -m unittest discover tests
 
 ## 交付要求
 

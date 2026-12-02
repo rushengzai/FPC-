@@ -10,39 +10,32 @@
 
 | 文件 | 职责 | 状态 |
 |---|---|---|
-| Theme.qml | 设计令牌（颜色/字号/间距/圆角） | 完整 |
+| Theme.qml | 设计令牌（浅薄荷/深色双主题、字号/间距/圆角） | 完整 |
 | components/Pill.qml | 状态标签 | 完整 |
 | components/Card.qml | 卡片容器 | 完整 |
 | components/AppButton.qml | 按钮（主/次） | 完整 |
 | components/Select.qml | 下拉选择 | 基本完整 |
+| components/InputField.qml | 输入框（支持键入、粘贴与目录输入） | 已完成 |
+| components/LoadingIndicator.qml | 扫描加载指示器 | 已完成 |
+| components/NavButton.qml / NavIcon.qml | 侧边导航按钮与图标 | 已完成 |
+| components/ToggleField.qml | 双态开关控件 | 已完成 |
+| components/ThemeSwitch.qml | 浅色/深色主题切换开关 | 已完成 |
 
-主界面里还有大量**内联拼装**的元素：表头、表格行、输入框、Toast、空态文案。这些是本次要抽出来的。
+主界面中 Toast、表头、数据行、区块标题、空态文案及对话框仍以内联为主，可在后续视觉收敛中按需抽离。
 
 ---
 
 ## 二、P0 · 功能缺口（影响正确性，优先做）
 
-### 1. TextField · 输入框
+### 1. InputField · 输入框（已完成）
 
-**现状问题**：扫描目录用的是 `Rectangle + Text` 模拟，**根本不能输入**，用户只能点「浏览…」选目录。
+已落地为 `ui/qml/components/InputField.qml`，替代原先不可编辑的目录展示框。
 
-| 项 | 要求 |
-|---|---|
-| 属性 | th、text、placeholder、readOnly、clearButton（可选） |
-| 交互态 | 默认 / hover（边框 brandLine）/ focus（边框 brand + focus ring）/ disabled |
-| 验收 | 可键入、可粘贴、`Ctrl+A` 全选、`Ctrl+C/V` 正常、中文输入法候选框位置正确 |
+### 2. LoadingIndicator · 加载态（已完成）
 
-### 2. LoadingIndicator · 加载态
+已落地为 `ui/qml/components/LoadingIndicator.qml`。
 
-**现状问题**：扫描期间只有按钮文字变「扫描中…」，列表区域没有任何反馈。
-
-| 项 | 要求 |
-|---|---|
-| 属性 | th、running、text |
-| 用法 | 文件清单空态居中、按钮内联（小型） |
-| 验收 | 扫描期间可见、不阻塞交互、结束后立即消失；连续两次扫描不叠加 |
-
-### 3. Toast · 轻提示
+### 3. Toast · 轻提示（待抽离）
 
 **现状问题**：内联在 Main.qml，样式和动画跟布局耦合，改一次要动主界面。
 

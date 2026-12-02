@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""花枝进度条独立演示入口：python app_progress_demo.py"""
+"""花枝进度条独立演示入口：python examples/flower_progress/app_progress_demo.py"""
 
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ from PySide2.QtGui import QIcon
 from PySide2.QtQml import QQmlApplicationEngine
 from PySide2.QtWidgets import QApplication
 
-ROOT = Path(__file__).resolve().parent
+DEMO_DIR = Path(__file__).resolve().parent
+ROOT = DEMO_DIR.parents[1]
+DEMO_QML = DEMO_DIR / "FlowerProgressDemo.qml"
 
 
 def main() -> int:
@@ -22,9 +24,9 @@ def main() -> int:
     if icon.exists():
         app.setWindowIcon(QIcon(str(icon)))
     engine = QQmlApplicationEngine()
-    engine.load(QUrl.fromLocalFile(str(ROOT / "ui" / "qml" / "FlowerProgressDemo.qml")))
+    engine.load(QUrl.fromLocalFile(str(DEMO_QML)))
     if not engine.rootObjects():
-        print("QML 加载失败：ui/qml/FlowerProgressDemo.qml", file=sys.stderr)
+        print("QML 加载失败：%s" % DEMO_QML, file=sys.stderr)
         return 2
     return app.exec_()
 

@@ -1,6 +1,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
-import "components"
+import "../../ui/qml"
+import "../../ui/qml/components"
 
 ApplicationWindow {
     id: win

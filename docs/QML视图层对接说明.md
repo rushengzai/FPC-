@@ -1,7 +1,7 @@
 # QML 视图层对接说明
 
 > 面向：视觉设计 / 前端改版同学
-> 版本：v0.9.7 架构改造第一版
+> 版本：v0.9.8（以 `ui/qml_bridge/bridge.py` 与 `ui/qml/Theme.qml` 为准）
 > 一句话：你只改 ui/qml/，数据从三个入口读，不要碰 ui/qml_bridge/ 和 core/。
 
 ---
@@ -35,6 +35,9 @@ QML 文件里通过三个名字拿数据：
 | api.shippingMode | string | "panel" 连片出货 / "single" 单 PCS |
 | api.boardWidth | real | 订单板宽（250 / 260） |
 | api.timeRange | int | 0 全部时间，7 / 30 为天数 |
+| api.settingsDefaultPath | string | 设置页默认扫描目录 |
+| api.settingsNotifyIndex | int | 通知方式索引（0 气泡 / 1 弹窗 / 2 关闭） |
+| api.settingsAutoStart | bool | 是否开机自启 |
 
 ### 2.2 只读属性（用于展示）
 
@@ -53,6 +56,13 @@ QML 文件里通过三个名字拿数据：
 | api.currentStatusText | string | 当前文件状态文案 |
 | api.currentStatusKind | string | 当前状态语义：ok / bad / warn / na |
 | api.previewSource | string | 预览图 URL（file:///...），空表示无图 |
+| api.appVersion | string | 应用版本号（来自 `build/version.py` / `version.json`） |
+| api.introAvailable | bool | 当前版本是否待显示首次功能介绍 |
+| api.nestingSource | string | 拼版单件 DXF 路径 |
+| api.nestingPreview / nestingPreviewPng | string | 拼版预览图 URL（优先 SVG，回退 PNG） |
+| api.nestingUnitWidth / nestingUnitHeight | real | 单件外形宽 / 高（mm） |
+| api.nestingResultText | string | 拼版结果摘要文案 |
+| api.nestingReady | bool | 是否已生成可导出的拼版方案 |
 
 ### 2.3 命令（直接调用）
 
@@ -64,6 +74,12 @@ QML 文件里通过三个名字拿数据：
 | api.nextAbnormal() | 跳到下一个待复核文件 |
 | api.openInFolder() | 在资源管理器中定位当前文件 |
 | api.openScanDir() | 打开扫描目录 |
+| api.browseDefaultScanDir() | 设置页弹目录选择框 |
+| api.saveSettings(path, notifyIndex, autoStart) | 保存设置并同步开机自启 |
+| api.markIntroSeen() | 记录当前版本已完成首次功能介绍 |
+| api.chooseNestingFile() / setNestingSource(path) | 选择或设置单件拼版 DXF |
+| api.runNesting(...) | 执行单件拼版并生成预览图 |
+| api.exportNesting() | 将当前拼版方案覆盖导出 |
 
 ### 2.4 信号（提示反馈）
 
@@ -107,28 +123,34 @@ ListView 的 delegate 里直接按名字取：
 
 | 分类 | 令牌 |
 |---|---|
+| 主题模式 | dark（false 浅薄荷 / true 深色模式） |
 | 品牌 | brand / brandStrong / brandSoft / brandLine |
-| 表面 | bg / surface / surfaceAlt / border / borderStrong |
+| 表面 | bg / surface / surfaceSubtle / surfaceHover / overlay / glassBg / border / borderStrong |
 | 文本 | textPrimary / textSecondary / textTertiary |
-| 语义 | okFg okBg / badFg badBg / warnFg warnBg / naFg naBg |
-| 字号 | fsPageTitle / fsSection / fsCardTitle / fsBody / fsBodySmall / fsCaption / fsMicro |
-| 间距 | gapXs(4) / gapS(8) / gapM(12) / gapL(16) / gapXl(24) |
-| 圆角 | radiusCard(12) / radiusControl(8) / radiusPill(999) |
-| 字体 | fontFamily |
+| 语义 | infoFg infoBg / okFg okBg / badFg badBg / warnFg warnBg / naFg naBg |
+| 字号 | fsPageTitle / fsSection / fsCardTitle / fsBody / fsBodySmall / fsCaption / fsMicro / fsKpi |
+| 间距 | gapXs(4) / gapS(8) / gapM(12) / gapL(16) / gapXl(24) / gap2Xl(32) |
+| 圆角 | radiusCard(20) / radiusControl(10) / radiusMenu(6) / radiusPill(999) |
+| 字体 | fontFamily（Microsoft YaHei UI） |
 | 助手 | fg(kind) 、 bgFor(kind) —— 传入语义名返回颜色 |
 
-**换肤只需改这一个文件。** 目前是海蓝方案。
+**换肤只需改这一个文件。** 当前采用浅薄荷与深色双主题，设计规范见根目录 `design.md`。
 
 ---
 
 ## 4. 现有组件
 
-| 组件 | 属性 |
+| 组件 | 属性 / 用途 |
 |---|---|
 | Pill | th 主题、kind 语义、label 文案 |
 | Card | th 主题，子元素直接放 |
 | AppButton | th、text、primary（主按钮）、enabled、clicked() |
 | Select | th、model、currentIndex、onActivated |
+| InputField | th、text、placeholder 等，支持键盘输入与粘贴 |
+| LoadingIndicator | th、running、text，扫描加载提示 |
+| NavButton / NavIcon | 侧边导航入口与矢量图标 |
+| ToggleField | 双态开关控件（出货方式、板宽、拼版参数） |
+| ThemeSwitch | 浅色/深色主题切换开关 |
 
 用法示例（QML）：
 
@@ -202,10 +224,9 @@ app_qml.py 是当前正式界面入口，公共启动支持位于 app_common.py�
 
 | 问题 | 说明 | 归属 |
 |---|---|---|
-| 预览图可能为空 | core/service.py 的 _render_preview 静默吞异常，环境权限问题时会没图 | 后端 |
+| 预览图可能为空 | `core/service.py` 预览图生成失败时会回退为空预览并在日志记录原因 | 后端 |
 | 窗口标题栏 | 仍是系统默认，未做无边框自绘 | 设计可提 |
-| Select 弹层 | 已自绘基础样式，键盘导航、多选未打磨 | 设计 |
-| 无动效 | QML 能力未使用，留给设计 | 设计 |
+| Select 弹层 | 已自绘基础样式，键盘导航待完善 | 设计 |
 
 ---
 
