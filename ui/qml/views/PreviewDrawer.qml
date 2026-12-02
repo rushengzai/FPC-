@@ -1,6 +1,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import FPCInspect 1.0
 import "../components"
 
 Drawer {
@@ -12,9 +13,10 @@ Drawer {
     property bool darkBackground: true
     signal toggleBackground()
     signal requestFullscreen()
+    signal requestVectorFullscreen(string sceneKey, int revision)
 
     edge: Qt.RightEdge
-    width: Math.min(520, Math.max(420, hostWidth * 0.38))
+    width: Math.min(540, Math.max(440, hostWidth * 0.40))
     height: hostHeight
     modal: false
     dim: false
@@ -25,12 +27,12 @@ Drawer {
     exit: Transition {
         NumberAnimation { property: "position"; from: 1; to: 0; duration: 180; easing.type: Easing.InCubic }
     }
+
     property string drawerSource: ""
-    property string incomingSource: ""
     property bool requested: false
-    property bool switching: false
-    property bool incomingReady: false
-    property int transitionToken: 0
+    readonly property bool vectorAvailable: !!root.api && !!root.api.hasPreviewScene
+    readonly property int vectorRevision: root.api ? root.api.previewSceneRevision : 0
+    readonly property bool hasAnyPreview: (vectorAvailable && drawerVectorCanvas.hasScene) || (!vectorAvailable && drawerSource !== "")
 
     function syncToCurrent() {
         if (!api || api.currentStatusKind !== "bad") {
@@ -38,66 +40,28 @@ Drawer {
             close()
             return
         }
+        drawerSource = api.previewSource
         if (!requested) {
-            drawerSource = api.previewSource
             requested = true
             open()
             return
         }
-        switchPreview(api.previewSource)
+        if (vectorAvailable)
+            vectorSwitchAnim.restart()
     }
 
-    function switchPreview(source) {
-        if (!switching && source === drawerSource)
-            return
-        switching = false
-        previewEnter.stop()
-        transitionToken += 1
-        incomingSource = source
-        incomingReady = source === ""
-        switching = true
-        incomingCard.x = drawerPreview.width
-        incomingCard.rotation = 1.2
-        incomingCard.scale = 0.985
-        incomingCard.opacity = 0.98
-        if (incomingReady)
-            startPreviewTransition(transitionToken)
+    onOpened: {
+        requested = true
+        if (vectorAvailable)
+            drawerVectorCanvas.resetView()
     }
-
-    function startPreviewTransition(token) {
-        if (token !== transitionToken || !switching)
-            return
-        incomingCard.x = drawerPreview.width
-        incomingCard.rotation = 1.2
-        incomingCard.scale = 0.985
-        incomingCard.opacity = 0.98
-        previewEnter.start()
-    }
-
-    function finishPreviewTransition(token) {
-        if (token !== transitionToken || !switching)
-            return
-        drawerSource = incomingSource
-        incomingSource = ""
-        incomingReady = false
-        incomingCard.x = drawerPreview.width
-        incomingCard.rotation = 0
-        incomingCard.scale = 1
-        incomingCard.opacity = 1
-        switching = false
-    }
-
-    onOpened: requested = true
     onClosed: {
         requested = false
-        switching = false
-        previewEnter.stop()
-        incomingSource = ""
-        incomingReady = false
-        incomingCard.rotation = 0
-        incomingCard.scale = 1
-        incomingCard.opacity = 1
+        vectorSwitchAnim.stop()
+        drawerVectorWrap.x = 0
+        drawerVectorWrap.opacity = 1
     }
+
     background: Rectangle {
         color: root.th.surface
         border.width: 1
@@ -111,6 +75,7 @@ Drawer {
 
         RowLayout {
             Layout.fillWidth: true
+            spacing: root.th.gapS
             Text {
                 Layout.fillWidth: true
                 text: "预览图"
@@ -126,6 +91,7 @@ Drawer {
             }
             AppButton { th: root.th; text: "关闭"; onClicked: root.close() }
         }
+
         Text {
             Layout.fillWidth: true
             text: root.api ? root.api.currentTitle : ""
@@ -134,6 +100,7 @@ Drawer {
             font.pixelSize: root.th.fsBodySmall
             elide: Text.ElideMiddle
         }
+
         Rectangle {
             id: drawerPreview
             Layout.fillWidth: true
@@ -145,74 +112,156 @@ Drawer {
             border.color: root.th.borderStrong
             clip: true
 
+            // 原生 Qt 矢量画布（带屏幕恒定红圈标错，仅抽屉打开/请求时按需加载）
+            Item {
+                id: drawerVectorWrap
+                width: parent.width
+                height: parent.height
+                visible: root.vectorAvailable
+
+                DxfCanvas {
+                    id: drawerVectorCanvas
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    bridge: root.api
+                    sceneKey: (root.opened || root.requested) && root.vectorAvailable ? "preview" : ""
+                    revision: root.vectorRevision
+                    darkBackground: root.darkBackground
+                    visible: hasScene
+                }
+
+                MouseArea {
+                    id: drawerVectorInteraction
+                    anchors.fill: parent
+                    enabled: root.vectorAvailable && drawerVectorCanvas.hasScene
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton
+                    property bool panning: false
+                    property real lastX: 0
+                    property real lastY: 0
+                    cursorShape: panning ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                    onPressed: {
+                        panning = true
+                        lastX = mouse.x
+                        lastY = mouse.y
+                    }
+                    onPositionChanged: {
+                        if (!panning)
+                            return
+                        drawerVectorCanvas.panBy(mouse.x - lastX, mouse.y - lastY)
+                        lastX = mouse.x
+                        lastY = mouse.y
+                    }
+                    onReleased: panning = false
+                    onCanceled: panning = false
+                    onDoubleClicked: drawerVectorCanvas.resetView()
+                    onWheel: {
+                        wheel.accepted = true
+                        var factor = wheel.angleDelta.y > 0 ? 1.2 : (1.0 / 1.2)
+                        drawerVectorCanvas.zoomBy(factor, wheel.x, wheel.y)
+                    }
+                }
+            }
+
+            // 位图回退路径（非矢量场景但存在静态预览文件时）
             Image {
                 id: drawerImage
                 anchors.fill: parent
                 anchors.margins: root.th.gapS
-                source: root.drawerSource
+                source: !root.vectorAvailable ? root.drawerSource : ""
                 fillMode: Image.PreserveAspectFit
-                sourceSize.width: Math.max(1, Math.ceil(width * 6))
-                smooth: false
-                mipmap: false
-                visible: root.drawerSource !== ""
+                smooth: true
+                mipmap: true
+                visible: !root.vectorAvailable && root.drawerSource !== ""
                 asynchronous: true
             }
+
+            MouseArea {
+                anchors.fill: parent
+                enabled: !root.vectorAvailable && root.drawerSource !== ""
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.requestFullscreen()
+            }
+
             Text {
                 anchors.centerIn: parent
-                visible: root.drawerSource === ""
+                visible: !root.hasAnyPreview
                 text: "该文件没有预览图"
                 color: root.darkBackground ? root.th.previewTextDark : root.th.textSecondary
                 font.family: root.th.fontFamily
                 font.pixelSize: root.th.fsBodySmall
             }
-            Item {
-                id: incomingCard
-                width: drawerPreview.width
-                height: drawerPreview.height
-                x: drawerPreview.width
-                z: 2
-                visible: root.switching
-                transformOrigin: Item.Center
 
-                Rectangle {
-                    anchors.fill: parent
-                    radius: root.th.radiusControl
-                    color: root.darkBackground ? root.th.previewCanvasDark : root.th.previewCanvasLight
-                }
-                Image {
-                    id: incomingDrawerImage
-                    anchors.fill: parent
-                    anchors.margins: root.th.gapS
-                    source: root.incomingSource
-                    fillMode: Image.PreserveAspectFit
-                    sourceSize.width: Math.max(1, Math.ceil(width * 6))
-                    smooth: false
-                    mipmap: false
-                    visible: root.incomingSource !== ""
-                    asynchronous: true
-                    onStatusChanged: {
-                        if (status === Image.Ready || status === Image.Error) {
-                            root.incomingReady = true
-                            root.startPreviewTransition(root.transitionToken)
+            // 右上角轻量矢量工具浮条
+            Rectangle {
+                id: drawerToolbar
+                visible: root.vectorAvailable && drawerVectorCanvas.hasScene
+                z: 2
+                anchors { top: parent.top; right: parent.right; margins: root.th.gapS }
+                height: 32
+                width: drawerToolbarRow.implicitWidth + root.th.gapM
+                radius: root.th.radiusControl
+                color: root.th.glassBg
+                border.width: 1
+                border.color: root.th.glassBorder
+
+                RowLayout {
+                    id: drawerToolbarRow
+                    anchors.centerIn: parent
+                    spacing: root.th.gapXs
+
+                    Text {
+                        text: Math.round(drawerVectorCanvas.zoom * 100) + "%"
+                        color: root.th.glassText
+                        font.family: root.th.fontFamily
+                        font.pixelSize: root.th.fsCaption
+                        font.bold: true
+                        Layout.leftMargin: root.th.gapXs
+                        Layout.rightMargin: root.th.gapXs
+                    }
+
+                    Repeater {
+                        model: [
+                            { label: "−", action: "out" },
+                            { label: "+", action: "in" },
+                            { label: "复位", action: "reset" },
+                            { label: "全屏", action: "full" }
+                        ]
+                        delegate: Rectangle {
+                            implicitWidth: Math.max(24, toolText.implicitWidth + root.th.gapS)
+                            implicitHeight: 24
+                            radius: root.th.radiusMenu
+                            color: toolMouse.containsMouse ? root.th.glassHighlight : "transparent"
+                            Text {
+                                id: toolText
+                                anchors.centerIn: parent
+                                text: modelData.label
+                                color: root.th.glassText
+                                font.family: root.th.fontFamily
+                                font.pixelSize: root.th.fsCaption
+                            }
+                            MouseArea {
+                                id: toolMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (modelData.action === "out")
+                                        drawerVectorCanvas.zoomAtCenter(1.0 / 1.25)
+                                    else if (modelData.action === "in")
+                                        drawerVectorCanvas.zoomAtCenter(1.25)
+                                    else if (modelData.action === "reset")
+                                        drawerVectorCanvas.resetView()
+                                    else if (modelData.action === "full" && root.api)
+                                        root.requestVectorFullscreen("preview", root.vectorRevision)
+                                }
+                            }
                         }
                     }
                 }
-                Text {
-                    anchors.centerIn: parent
-                    visible: root.incomingSource === ""
-                    text: "该文件没有预览图"
-                    color: root.darkBackground ? root.th.previewTextDark : root.th.textSecondary
-                    font.family: root.th.fontFamily
-                    font.pixelSize: root.th.fsBodySmall
-                }
-            }
-            MouseArea {
-                anchors.fill: parent
-                enabled: root.drawerSource !== ""
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.requestFullscreen()
             }
         }
+
         RowLayout {
             Layout.fillWidth: true
             Text {
@@ -223,15 +272,23 @@ Drawer {
                 font.pixelSize: root.th.fsBodySmall
                 font.bold: true
             }
-            Text { text: "点击图像进入全屏"; color: root.th.textTertiary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
+            AppButton {
+                th: root.th
+                text: "全屏查看"
+                visible: root.hasAnyPreview
+                onClicked: {
+                    if (root.vectorAvailable && drawerVectorCanvas.hasScene)
+                        root.requestVectorFullscreen("preview", root.vectorRevision)
+                    else
+                        root.requestFullscreen()
+                }
+            }
         }
     }
+
     ParallelAnimation {
-        id: previewEnter
-        NumberAnimation { target: incomingCard; property: "x"; to: 0; duration: 260; easing.type: Easing.OutCubic }
-        NumberAnimation { target: incomingCard; property: "rotation"; to: 0; duration: 220; easing.type: Easing.OutCubic }
-        NumberAnimation { target: incomingCard; property: "scale"; to: 1; duration: 220; easing.type: Easing.OutCubic }
-        NumberAnimation { target: incomingCard; property: "opacity"; to: 1; duration: 180; easing.type: Easing.OutCubic }
-        onStopped: root.finishPreviewTransition(root.transitionToken)
+        id: vectorSwitchAnim
+        NumberAnimation { target: drawerVectorWrap; property: "x"; from: 24; to: 0; duration: 180; easing.type: Easing.OutCubic }
+        NumberAnimation { target: drawerVectorWrap; property: "opacity"; from: 0.72; to: 1.0; duration: 180; easing.type: Easing.OutCubic }
     }
 }

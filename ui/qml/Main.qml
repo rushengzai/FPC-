@@ -849,6 +849,7 @@ ApplicationWindow {
             previewFullScreen.sceneRevision = 0
             previewFullScreen.open()
         }
+        onRequestVectorFullscreen: win.openVectorFullscreen(sceneKey, revision)
     }
 
     PreviewFullscreenPopup {
