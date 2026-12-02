@@ -193,5 +193,81 @@ class TestFileRowDetails(unittest.TestCase):
         self.assertEqual(details[-1]["evidence"], "不适用")
 
 
+@unittest.skipUnless(AppBridge is not None, "QML 桥接层不可用：%s" % (IMPORT_ERROR,))
+class TestQmlScanProgress(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _bridge(self):
+        with mock.patch.object(AppBridge, "_load_last_root"):
+            return AppBridge()
+
+    def test_start_scan_initializes_indeterminate_progress(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            bridge = self._bridge()
+            bridge.scanDir = td
+            with mock.patch("ui.qml_bridge.bridge._preview_directory",
+                            return_value=Path(td)), \
+                    mock.patch.object(bridge._scans, "launch", return_value=True):
+                bridge.startScan()
+
+            self.assertTrue(bridge.scanning)
+            self.assertEqual(bridge.scanProgress, 0.0)
+            self.assertTrue(bridge.scanIndeterminate)
+            self.assertFalse(bridge.scanCancelled)
+            self.assertEqual(bridge.scanStageText, "正在扫描目录…")
+
+    def test_progress_updates_and_ignores_old_scan_id(self):
+        bridge = self._bridge()
+        scan_id = bridge._scans.next_scan_id()
+        bridge._on_progress(scan_id, 2, 4, "正在检查 2 / 4 个文件")
+
+        self.assertEqual(bridge.scanProgress, 0.5)
+        self.assertFalse(bridge.scanIndeterminate)
+        self.assertEqual((bridge.scanDone, bridge.scanTotal), (2, 4))
+        self.assertEqual(bridge.scanStageText, "正在检查 2 / 4 个文件")
+
+        bridge._on_progress(scan_id - 1, 4, 4, "旧任务")
+        self.assertEqual(bridge.scanProgress, 0.5)
+        self.assertEqual(bridge.scanStageText, "正在检查 2 / 4 个文件")
+
+    def test_cancel_scan_preserves_current_progress(self):
+        bridge = self._bridge()
+        bridge._scanning = True
+        bridge._scan_progress = 0.5
+        with mock.patch.object(bridge._scans, "request_interruption"), \
+                mock.patch.object(bridge._scans, "invalidate_active_scan"):
+            bridge.cancelScan()
+
+        self.assertTrue(bridge.scanCancelled)
+        self.assertFalse(bridge.scanIndeterminate)
+        self.assertEqual(bridge.scanProgress, 0.5)
+        self.assertEqual(bridge.scanStageText, "已取消扫描")
+        self.assertFalse(bridge.scanning)
+
+    def test_done_sets_full_progress_or_keeps_empty_progress(self):
+        bridge = self._bridge()
+        scan_id = bridge._scans.next_scan_id()
+        bridge._scan_total = 1
+        with mock.patch.object(bridge.files, "set_results"), \
+                mock.patch.object(bridge, "_refresh_summary"), \
+                mock.patch.object(bridge, "_set_current"):
+            bridge._on_done(scan_id, [])
+        self.assertEqual(bridge.scanProgress, 1.0)
+        self.assertFalse(bridge.scanIndeterminate)
+
+        empty_id = bridge._scans.next_scan_id()
+        bridge._scan_total = 0
+        bridge._scan_progress = 0.4
+        with mock.patch.object(bridge.files, "set_results"), \
+                mock.patch.object(bridge, "_refresh_summary"), \
+                mock.patch.object(bridge, "_set_current"):
+            bridge._on_done(empty_id, [])
+        self.assertEqual(bridge.scanProgress, 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

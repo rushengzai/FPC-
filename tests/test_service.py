@@ -24,7 +24,7 @@ import ezdxf
 from core import checks
 from core.render import render_dxf
 from core.scanner import ModelFiles
-from core.service import _result_cache, check_items, scan_and_check
+from core.service import ScanCancelledError, _result_cache, check_items, scan_and_check
 from helpers import make_dxf
 
 
@@ -336,6 +336,68 @@ class TestCheckItemsFailurePaths(unittest.TestCase):
 
             self.assertEqual(result.status, "ok")
             self.assertIsNone(result.preview)
+
+
+class TestScanProgressAndCancellation(unittest.TestCase):
+    def test_scan_and_check_reports_directory_and_file_progress(self):
+        with tempfile.TemporaryDirectory() as td:
+            paths = [Path(td) / ("file%d.dxf" % index) for index in range(3)]
+            for path in paths:
+                path.write_text("not a dxf\n", encoding="ascii")
+            model = ModelFiles(model="M1", version="A0", root=Path(td), jg=paths)
+            progress = []
+            callback = lambda done, total, text: progress.append((done, total, text))
+
+            with mock.patch("core.service.collect_models", return_value=[model]):
+                _quiet(scan_and_check, td, progress_cb=callback)
+
+            self.assertEqual(progress[0], (0, 0, "正在扫描目录…"))
+            self.assertEqual(
+                progress[1:],
+                [(0, 3, "正在检查 0 / 3 个文件"),
+                 (1, 3, "正在检查 1 / 3 个文件"),
+                 (2, 3, "正在检查 2 / 3 个文件"),
+                 (3, 3, "正在检查 3 / 3 个文件")],
+            )
+
+    def test_cached_items_still_report_each_progress_step(self):
+        with tempfile.TemporaryDirectory() as td:
+            paths = [Path(td) / ("file%d.dxf" % index) for index in range(2)]
+            for path in paths:
+                path.write_text("not a dxf\n", encoding="ascii")
+            items = [("M1", "A0", path, "jg", []) for path in paths]
+            _result_cache.clear()
+            try:
+                check_items(items)
+                progress = []
+                check_items(items, progress_cb=lambda d, t, s: progress.append((d, t, s)))
+            finally:
+                _result_cache.clear()
+
+            self.assertEqual(
+                progress,
+                [(0, 2, "正在检查 0 / 2 个文件"),
+                 (1, 2, "正在检查 1 / 2 个文件"),
+                 (2, 2, "正在检查 2 / 2 个文件")],
+            )
+
+    def test_cancellation_stops_before_next_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            paths = [Path(td) / ("file%d.gbr" % index) for index in range(3)]
+            items = [("M1", "A0", path, "gerber", []) for path in paths]
+            calls = []
+            cancel_calls = [0]
+
+            def cancel_check():
+                cancel_calls[0] += 1
+                return cancel_calls[0] >= 3
+
+            with mock.patch("core.service.checks.check_board_gerber",
+                            side_effect=lambda path: calls.append(path) or ([], "通过")):
+                with self.assertRaises(ScanCancelledError):
+                    check_items(items, cancel_check=cancel_check)
+
+            self.assertEqual(calls, [paths[0]])
 
 
 class TestMinutesOption(unittest.TestCase):

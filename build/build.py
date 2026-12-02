@@ -212,7 +212,6 @@ REQUIRED_GREEN_FILES = (
 )
 FORBIDDEN_GREEN_NAMES = (
     "FlowerProgressDemo.qml",
-    "FlowerProgress.qml",
     "app_progress_demo.py",
     "_audit.py",
     "_audit2.py",

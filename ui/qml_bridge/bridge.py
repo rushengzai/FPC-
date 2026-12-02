@@ -65,6 +65,7 @@ class AppBridge(QObject):
     settingsAutoStartChanged = Signal()
     appVersionChanged = Signal()
     introAvailableChanged = Signal()
+    scanProgressChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -73,6 +74,12 @@ class AppBridge(QObject):
         self._board_width = float(config.BOARD_WIDTH)
         self._time_range = None
         self._scanning = False
+        self._scan_progress = 0.0
+        self._scan_indeterminate = False
+        self._scan_done = 0
+        self._scan_total = 0
+        self._scan_stage_text = ""
+        self._scan_cancelled = False
         self._scans = ScanController(self)
         self._previous = []
         self._results = []
@@ -206,6 +213,30 @@ class AppBridge(QObject):
     @Property(bool, notify=scanningChanged)
     def scanning(self):
         return self._scanning
+
+    @Property(float, notify=scanProgressChanged)
+    def scanProgress(self):
+        return self._scan_progress
+
+    @Property(bool, notify=scanProgressChanged)
+    def scanIndeterminate(self):
+        return self._scan_indeterminate
+
+    @Property(int, notify=scanProgressChanged)
+    def scanDone(self):
+        return self._scan_done
+
+    @Property(int, notify=scanProgressChanged)
+    def scanTotal(self):
+        return self._scan_total
+
+    @Property(str, notify=scanProgressChanged)
+    def scanStageText(self):
+        return self._scan_stage_text
+
+    @Property(bool, notify=scanProgressChanged)
+    def scanCancelled(self):
+        return self._scan_cancelled
 
     @Property(str, notify=summaryChanged)
     def summary(self):
@@ -503,6 +534,13 @@ class AppBridge(QObject):
         if not root or not Path(root).is_dir():
             self.errorOccurred.emit("路径无效：请选择存在的扫描目录。")
             return
+        self._scan_progress = 0.0
+        self._scan_indeterminate = True
+        self._scan_done = 0
+        self._scan_total = 0
+        self._scan_stage_text = "正在扫描目录…"
+        self._scan_cancelled = False
+        self.scanProgressChanged.emit()
         self._scanning = True
         self.scanningChanged.emit()
         self._refresh_summary("扫描中…")
@@ -511,6 +549,9 @@ class AppBridge(QObject):
             preview_dir = _preview_directory()
         except OSError as exc:
             self._scanning = False
+            self._scan_indeterminate = False
+            self._scan_stage_text = ""
+            self.scanProgressChanged.emit()
             self.scanningChanged.emit()
             self.errorOccurred.emit("预览图目录不可写：%s" % exc)
             return
@@ -522,10 +563,29 @@ class AppBridge(QObject):
             scan_id=self._scans.next_scan_id(),
             board_width=self._board_width,
         )
-        if not self._scans.launch(worker, "scan", self._on_done, self._on_failed):
+        if not self._scans.launch(worker, "scan", self._on_done, self._on_failed,
+                                  on_progress=self._on_progress,
+                                  on_cancelled=self._on_cancelled):
             self._scanning = False
+            self._scan_indeterminate = False
+            self._scan_stage_text = ""
+            self.scanProgressChanged.emit()
             self.scanningChanged.emit()
             self.errorOccurred.emit("扫描任务未能启动。")
+
+    @Slot()
+    def cancelScan(self):
+        if not self._scanning and not self._scans.busy:
+            return
+        self._scan_cancelled = True
+        self._scan_indeterminate = False
+        self._scan_stage_text = "已取消扫描"
+        self._scanning = False
+        self._scans.request_interruption()
+        self._scans.invalidate_active_scan()
+        self.scanProgressChanged.emit()
+        self.scanningChanged.emit()
+        self.noticeOccurred.emit("已取消扫描")
 
     @Slot(int)
     def selectRow(self, row):
@@ -556,11 +616,32 @@ class AppBridge(QObject):
             QDesktopServices.openUrl(QUrl.fromLocalFile(self._scan_dir))
 
     # ------------------------------------------------------------ 回调
+    def _on_progress(self, scan_id, done, total, stage_text):
+        if scan_id != self._scans.active_scan or self._scan_cancelled:
+            return
+        total = max(0, int(total))
+        done = max(0, int(done))
+        if total <= 0:
+            self._scan_indeterminate = True
+            self._scan_progress = 0.0
+            self._scan_done = 0
+            self._scan_total = 0
+        else:
+            self._scan_indeterminate = False
+            self._scan_done = min(done, total)
+            self._scan_total = total
+            self._scan_progress = min(1.0, max(0.0, float(done) / float(total)))
+        self._scan_stage_text = str(stage_text or "")
+        self.scanProgressChanged.emit()
+
     def _on_failed(self, scan_id, message):
         self._scans.finish()
         if scan_id != self._scans.active_scan:
             return
+        self._scan_indeterminate = False
+        self._scan_stage_text = ""
         self._scanning = False
+        self.scanProgressChanged.emit()
         self.scanningChanged.emit()
         self._refresh_summary("扫描失败")
         self.errorOccurred.emit("扫描失败：%s" % message)
@@ -569,9 +650,23 @@ class AppBridge(QObject):
         self._scans.finish()
         if scan_id != self._scans.active_scan:
             return
-        self._scanning = False
-        self.scanningChanged.emit()
         results = list(results or [])
+        if results or self._scan_total > 0:
+            self._scan_progress = 1.0
+            self._scan_indeterminate = False
+            self._scan_done = max(self._scan_done, len(results))
+            self._scan_total = max(self._scan_total, len(results))
+            self._scan_stage_text = "扫描完成"
+        else:
+            self._scan_progress = 0.0
+            self._scan_indeterminate = False
+            self._scan_done = 0
+            self._scan_total = 0
+            self._scan_stage_text = ""
+        self._scan_cancelled = False
+        self._scanning = False
+        self.scanProgressChanged.emit()
+        self.scanningChanged.emit()
         labels = status.compare_rounds(self._previous, results)
         self._results = results
         self._previous = list(results)
@@ -585,6 +680,17 @@ class AppBridge(QObject):
         self.scanCompleted.emit(results)
         if results:
             self.noticeOccurred.emit("扫描完成，共 %d 个文件" % len(results))
+
+    def _on_cancelled(self, scan_id):
+        self._scans.finish()
+        if scan_id != self._scans.active_scan:
+            return
+        self._scan_cancelled = True
+        self._scan_indeterminate = False
+        self._scan_stage_text = "已取消扫描"
+        self._scanning = False
+        self.scanProgressChanged.emit()
+        self.scanningChanged.emit()
 
     def shutdown(self):
         try:

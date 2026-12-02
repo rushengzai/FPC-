@@ -65,6 +65,14 @@ class TestBuildSmoke(unittest.TestCase):
                 BUILD.verify_green_bundle(green)
             self.assertIn("FlowerProgressDemo.qml", str(ctx.exception))
 
+    def test_formal_flower_progress_component_is_allowed(self):
+        with tempfile.TemporaryDirectory() as td:
+            green = _make_valid_green(Path(td) / "FPCInspect")
+            component = green / "ui" / "qml" / "components" / "FlowerProgress.qml"
+            component.parent.mkdir(parents=True, exist_ok=True)
+            component.write_text("import QtQuick 2.15", encoding="utf-8")
+            BUILD.verify_green_bundle(green)
+
 
 if __name__ == "__main__":
     unittest.main()

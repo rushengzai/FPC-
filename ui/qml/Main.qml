@@ -31,11 +31,18 @@ ApplicationWindow {
     property bool backgroundMode: false
     property int activePage: 0
     property bool conditionDirty: false
+    property bool scanProgressHolding: false
     property var expandedRows: ({})
     property var stackRows: []
     property int stackFirstIndex: 0
     property int stackHiddenCount: 0
     ListModel { id: stackModel }
+
+    readonly property real scanVisualProgress: (api && api.scanProgress !== undefined) ? api.scanProgress : 0
+    readonly property bool scanVisualIndeterminate: (api && api.scanIndeterminate !== undefined) ? api.scanIndeterminate : (!!api && api.scanning)
+    readonly property bool scanVisualCancelled: (api && api.scanCancelled !== undefined) ? api.scanCancelled : false
+    readonly property string scanVisualStage: (api && api.scanStageText !== undefined) ? api.scanStageText : ""
+    readonly property bool showScanProgress: (!!api && api.scanning) || scanProgressHolding
 
     function setDarkMode(value) {
         if (userSettings.darkMode === value)
@@ -134,6 +141,18 @@ ApplicationWindow {
         id: stackMeasureTimer
         interval: 40
         onTriggered: win.updateStackRows()
+    }
+
+    Timer {
+        id: scanHoldTimer
+        interval: 300
+        onTriggered: win.scanProgressHolding = false
+    }
+
+    Timer {
+        id: scanHoldFallbackTimer
+        interval: 2600
+        onTriggered: win.scanProgressHolding = false
     }
 
     RowLayout {
@@ -436,7 +455,7 @@ ApplicationWindow {
                                     Column {
                                         spacing: th.gapXs
                                         Text { text: api.scannedAt ? "本轮扫描 " + api.scannedAt : "尚未扫描"; color: th.textTertiary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; horizontalAlignment: Text.AlignRight }
-                                        LoadingIndicator { th: win.theme; running: api.scanning; label: "扫描中…" }
+                                        Text { visible: api.scanning; text: win.scanVisualStage || "扫描中…"; color: th.brand; font.family: th.fontFamily; font.pixelSize: th.fsCaption; horizontalAlignment: Text.AlignRight }
                                     }
                                 }
 
@@ -457,6 +476,46 @@ ApplicationWindow {
                                     Pill { th: win.theme; kind: "warn"; label: api.countWarn + " 待复核"; visible: api.countWarn > 0 }
                                     Pill { th: win.theme; kind: "na"; label: api.countNa + " 不适用"; visible: api.countNa > 0 }
                                     Item { Layout.fillWidth: true }
+                                }
+
+                                // 所有场景（含空列表首次扫描与已有结果重扫）统一在文件清单栏展开花枝进度条
+                                Item {
+                                    id: compactProgressWrap
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: win.showScanProgress ? 100 : 0
+                                    visible: win.showScanProgress
+                                    clip: true
+
+                                    Rectangle {
+                                        anchors { left: parent.left; right: parent.right; top: parent.top; bottom: parent.bottom; leftMargin: th.gapL; rightMargin: th.gapL; bottomMargin: th.gapS }
+                                        radius: th.radiusControl
+                                        color: th.surfaceSubtle
+                                        border.width: 1
+                                        border.color: th.border
+
+                                        FlowerProgress {
+                                            id: scanFlowerProgress
+                                            anchors { fill: parent; leftMargin: th.gapM; rightMargin: th.gapM }
+                                            th: win.theme
+                                            compact: true
+                                            active: win.showScanProgress && !!api && api.scanning
+                                            progress: win.showScanProgress ? win.scanVisualProgress : 0
+                                            indeterminate: win.showScanProgress ? win.scanVisualIndeterminate : false
+                                            cancelled: win.showScanProgress ? win.scanVisualCancelled : false
+                                            detailText: win.showScanProgress ? win.scanVisualStage : ""
+                                            busyText: "正在检查…"
+                                            indeterminateText: "正在扫描目录…"
+                                            stallText: "等待响应…"
+                                            doneText: "扫描完成"
+                                            cancelledText: "已取消扫描"
+                                            onFinaleFinished: {
+                                                if (win.showScanProgress) {
+                                                    scanHoldFallbackTimer.stop()
+                                                    scanHoldTimer.restart()
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
 
                                 Rectangle {
@@ -612,12 +671,11 @@ ApplicationWindow {
                                             hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
-                                                var sameRow = api.currentIndex === index
                                                 api.selectRow(index)
-                                                if (statusKind !== "bad") {
-                                                    previewDrawer.close()
-                                                } else if (sameRow) {
+                                                if (statusKind === "bad") {
                                                     previewDrawer.syncToCurrent()
+                                                } else {
+                                                    previewDrawer.close()
                                                 }
                                             }
                                         }
@@ -634,8 +692,16 @@ ApplicationWindow {
                                                 revealTimer.stop()
                                             }
                                         }
-                                        Keys.onReturnPressed: api.selectRow(index)
-                                        Keys.onSpacePressed: api.selectRow(index)
+                                        Keys.onReturnPressed: {
+                                            api.selectRow(index)
+                                            if (statusKind === "bad") previewDrawer.syncToCurrent()
+                                            else previewDrawer.close()
+                                        }
+                                        Keys.onSpacePressed: {
+                                            api.selectRow(index)
+                                            if (statusKind === "bad") previewDrawer.syncToCurrent()
+                                            else previewDrawer.close()
+                                        }
                                     }
 
                                     Text {
@@ -690,6 +756,10 @@ ApplicationWindow {
                                                         onClicked: {
                                                             fileList.positionViewAtIndex(targetIndex, ListView.Beginning)
                                                             api.selectRow(targetIndex)
+                                                            if (modelData.statusKind === "bad")
+                                                                previewDrawer.syncToCurrent()
+                                                            else
+                                                                previewDrawer.close()
                                                         }
                                                     }
                                                 }
@@ -769,7 +839,9 @@ ApplicationWindow {
     Connections {
         target: api
         function onCurrentChanged() {
-            previewDrawer.syncToCurrent()
+            // 扫描完成后不自动弹出预览图；仅在用户已手动打开抽屉时跟随切换或关闭
+            if (previewDrawer.requested)
+                previewDrawer.syncToCurrent()
         }
     }
 
@@ -862,6 +934,29 @@ ApplicationWindow {
 
     Connections {
         target: api
+        function onScanningChanged() {
+            if (!api)
+                return
+            if (api.scanning) {
+                scanHoldTimer.stop()
+                scanHoldFallbackTimer.stop()
+                previewDrawer.requested = false
+                previewDrawer.close()
+                win.scanProgressHolding = false
+                scanFlowerProgress.resetAll()
+            } else if (win.scanVisualCancelled) {
+                win.scanProgressHolding = true
+                scanHoldFallbackTimer.stop()
+                scanHoldTimer.interval = 1000
+                scanHoldTimer.restart()
+            } else if (win.scanVisualProgress >= 0.995 && !win.scanVisualIndeterminate) {
+                win.scanProgressHolding = true
+                scanHoldTimer.interval = 300
+                scanHoldFallbackTimer.restart()
+            } else {
+                win.scanProgressHolding = false
+            }
+        }
         function onNestingChanged() {
             // 拼版结果只更新下方预览，右侧抽屉由文件复核页独立控制。
             // 全屏预览从下方拼版预览点击进入，避免执行拼版时自动弹出抽屉。

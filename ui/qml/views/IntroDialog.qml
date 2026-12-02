@@ -14,7 +14,7 @@ Dialog {
     width: Math.min(720, hostWidth - th.gap2Xl * 2)
     height: 520
     anchors.centerIn: parent
-    closePolicy: Popup.NoAutoClose
+    closePolicy: Popup.CloseOnEscape
     property var features: [
         { icon: "01", title: "批量扫描与结果复核", text: "扫描目录中的 DXF、Gerber、钻孔文件，并集中复核异常结果。" },
         { icon: "02", title: "DXF 工程检查", text: "实心、整板、重线、镜像、文字打散、阵列缺图。" },
@@ -87,8 +87,9 @@ Dialog {
                 primary: true
                 text: "开始使用"
                 onClicked: {
-                    if (root.api && root.api.markIntroSeen())
-                        root.close()
+                    if (root.api)
+                        root.api.markIntroSeen()
+                    root.close()
                 }
             }
         }

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PySide2.QtCore import QObject, QThread, Signal
 
-from core.service import check_items, scan_and_check
+from core.service import ScanCancelledError, check_items, scan_and_check
 
 def _log_exception(exc: BaseException) -> None:
     import traceback
@@ -27,6 +27,8 @@ def _log_exception(exc: BaseException) -> None:
 class Worker(QObject):
     finished = Signal(int, object)
     failed = Signal(int, str)
+    progress = Signal(int, int, int, str)
+    cancelled = Signal(int)
 
     def __init__(self, root=None, connector=False, minutes=None, preview_dir=None, items=None,
                  scan_id=0, board_width=250.0):
@@ -40,13 +42,25 @@ class Worker(QObject):
         self.scan_id = scan_id
 
     def run(self):
+        def _on_progress(done, total, stage_text):
+            self.progress.emit(self.scan_id, int(done), int(total), str(stage_text))
+
+        def _is_cancelled():
+            thread = QThread.currentThread()
+            return bool(thread is not None and thread.isInterruptionRequested())
+
         try:
             if self.items is not None:
                 results = check_items(self.items, self.connector, Path(self.preview_dir),
-                                      board_width=self.board_width)
+                                      board_width=self.board_width, progress_cb=_on_progress,
+                                      cancel_check=_is_cancelled)
             else:
                 results = scan_and_check(self.root, self.connector, Path(self.preview_dir),
-                                         self.minutes, board_width=self.board_width)
+                                         self.minutes, board_width=self.board_width,
+                                         progress_cb=_on_progress, cancel_check=_is_cancelled)
+        except ScanCancelledError:
+            self.cancelled.emit(self.scan_id)
+            return
         except Exception as exc:
             _log_exception(exc)
             self.failed.emit(self.scan_id, f"{type(exc).__name__}: {exc}")
@@ -109,7 +123,8 @@ class ScanController(QObject):
             self._thread.requestInterruption()
 
     # ------------------------------------------------------------ 生命周期
-    def launch(self, worker, kind: str, on_finished, on_failed) -> bool:
+    def launch(self, worker, kind: str, on_finished, on_failed, on_progress=None,
+               on_cancelled=None) -> bool:
         if self._thread is not None or self._shutting_down:
             return False
         self._task_kind = kind
@@ -120,12 +135,18 @@ class ScanController(QObject):
         thread.started.connect(worker.run)
         worker.finished.connect(on_finished)
         worker.failed.connect(on_failed)
+        if on_progress is not None:
+            worker.progress.connect(on_progress)
+        if on_cancelled is not None:
+            worker.cancelled.connect(on_cancelled)
         # 标准收尾链：结果信号 → thread.quit() → worker/thread deleteLater。
         # 完成回调跑在 GUI 线程，这里不能 wait()，否则会冻结界面。
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
         worker.failed.connect(worker.deleteLater)
+        worker.cancelled.connect(thread.quit)
+        worker.cancelled.connect(worker.deleteLater)
         thread.finished.connect(self._on_thread_finished)
         thread.finished.connect(thread.deleteLater)
         thread.start()

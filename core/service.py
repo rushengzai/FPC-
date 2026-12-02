@@ -14,6 +14,10 @@ from .scanner import collect_models
 
 logger = logging.getLogger(__name__)
 
+
+class ScanCancelledError(Exception):
+    """扫描被用户主动取消时抛出，用于立即中止后续文件检查。"""
+
 _DUPLICATE_ONLY_JG_TOKENS = frozenset({"pi", "fr4", "gwj"})
 
 
@@ -531,7 +535,8 @@ def _store_result(key, result):
 
 
 def check_items(items, connector_mode: bool = False, preview_dir: Path | None = None,
-                glyph_reference=None, board_width=None) -> list[FileResult]:
+                glyph_reference=None, board_width=None, progress_cb=None,
+                cancel_check=None) -> list[FileResult]:
     """items: [(model, version, path, kind, all_drl)]
 
     jg / gerber 的结果走进程级 LRU 缓存：数据未变时直接返回上次的 FileResult，不重新
@@ -541,12 +546,21 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
     """
     items = list(items)
     results: list[FileResult] = []
+    total = len(items)
+    done = 0
+    if total > 0:
+        if cancel_check and cancel_check():
+            raise ScanCancelledError("扫描已取消")
+        if progress_cb is not None:
+            progress_cb(0, total, f"正在检查 0 / {total} 个文件")
     # 还剩下多少次会用到这个 DXF：用到最后一次就释放文档，整批扫描内存只占当前需要的
     pending = Counter(p for _m, _v, p, kind, _d in items if kind == "jg")
     docs: dict = {}
     # 同批同目录的 DXF 文件名集合最多枚举一次（只有连片模式下的 gko 文件需要）
     sibling_cache: dict = {}
     for model, version, path, kind, all_drl in items:
+        if cancel_check and cancel_check():
+            raise ScanCancelledError("扫描已取消")
         connector_target = None
         # 只有 gko1 的判定依赖同目录 gko2；gko2、普通 gko 和单 PCS 都不枚举兄弟目录。
         if kind == "jg" and connector_mode and "gko1" in path.stem.lower():
@@ -575,6 +589,9 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                 pending[path] -= 1
                 if pending[path] <= 0:
                     docs.pop(path, None)
+            done += 1
+            if progress_cb is not None:
+                progress_cb(done, total, f"正在检查 {done} / {total} 个文件")
             continue
         res = FileResult(model=model, version=version, path=path, kind=kind)
         try:
@@ -606,6 +623,8 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                     res.issues = issues
                     res.status = _status(issues)
                     res.checks = [_detail(CHECK_NAMES["drill"], issues, evidence)]
+        except ScanCancelledError:
+            raise
         except Exception as exc:
             # 单个文件的检查异常隔离在本文件：其余文件照常检查，不中断整批
             res.issues = checks._parse_error(exc, "检查失败")
@@ -619,20 +638,29 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
         if kind in ("jg", "gerber") and _cacheable_result(res):
             _store_result(key, res)
         results.append(res)
+        done += 1
+        if progress_cb is not None:
+            progress_cb(done, total, f"正在检查 {done} / {total} 个文件")
     return results
 
 
 def scan_and_check(root: str, connector_mode: bool = False, preview_dir: Path | None = None,
-                   minutes=None, board_width: float = 250.0) -> list[FileResult]:
+                   minutes=None, board_width: float = 250.0, progress_cb=None,
+                   cancel_check=None) -> list[FileResult]:
     minutes = _validate_minutes(minutes)
     cutoff = None if minutes is None else time.time() - minutes * 60
+    if progress_cb is not None:
+        progress_cb(0, 0, "正在扫描目录…")
     models = collect_models(Path(root))
     items = []
     diagnostics = []
     for mf in models:
+        if cancel_check and cancel_check():
+            raise ScanCancelledError("扫描已取消")
         for kind, files in (("jg", mf.jg), ("gerber", mf.gerber), ("drl", mf.drl)):
             recent, failed = _filter_recent(files, cutoff, mf.model, mf.version, kind)
             diagnostics.extend(failed)
             items.extend((mf.model, mf.version, path, kind, mf.drl) for path in recent)
     return diagnostics + check_items(items, connector_mode, preview_dir,
-                                     board_width=board_width)
+                                     board_width=board_width, progress_cb=progress_cb,
+                                     cancel_check=cancel_check)
