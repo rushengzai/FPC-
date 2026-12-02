@@ -203,6 +203,60 @@ def write_version_json(log: BuildLog) -> Path:
     return target
 
 
+REQUIRED_GREEN_FILES = (
+    "FPCInspect.exe",
+    VERSION_JSON_NAME,
+    "ui/qml/Main.qml",
+    "ui/qml/Theme.qml",
+    "assets/app.ico",
+)
+FORBIDDEN_GREEN_NAMES = (
+    "FlowerProgressDemo.qml",
+    "FlowerProgress.qml",
+    "app_progress_demo.py",
+    "_audit.py",
+    "_audit2.py",
+)
+
+
+def _locate_bundle_file(green_dir: Path, rel_path: str):
+    """兼容 PyInstaller 5 根目录与 _internal 目录布局。"""
+    for base in (green_dir, green_dir / "_internal"):
+        candidate = base / rel_path
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def verify_green_bundle(green_dir: Path = GREEN_DIR, log: BuildLog = None) -> None:
+    """校验绿色版关键资源齐全、版本一致，且未混入演示或临时审计脚本。"""
+    missing = [rel for rel in REQUIRED_GREEN_FILES if _locate_bundle_file(green_dir, rel) is None]
+    if missing:
+        raise BuildError("绿色版产物缺少必要文件：%s" % ", ".join(missing))
+
+    version_file = green_dir / VERSION_JSON_NAME
+    try:
+        payload = json.loads(version_file.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise BuildError("绿色版 version.json 无法解析：%s" % exc) from exc
+    if payload.get("version") != VERSION:
+        raise BuildError(
+            "绿色版 version.json 版本不一致：期望 %s，实际 %r" % (VERSION, payload.get("version"))
+        )
+
+    forbidden_set = {name.lower() for name in FORBIDDEN_GREEN_NAMES}
+    leaked = sorted(
+        str(item.relative_to(green_dir)).replace("\\", "/")
+        for item in green_dir.rglob("*")
+        if item.is_file() and (item.name.lower() in forbidden_set or item.name.lower().endswith("demo.qml"))
+    )
+    if leaked:
+        raise BuildError("绿色版混入了演示或临时文件：%s" % ", ".join(leaked))
+
+    if log is not None:
+        log.write("[smoke] 绿色版产物校验通过（%d 项必需资源齐全，无演示残留）" % len(REQUIRED_GREEN_FILES))
+
+
 def write_installer_launcher(log: BuildLog) -> Path:
     """生成绕过受限系统 TEMP 的安装启动脚本。"""
     target = INSTALLER_DIR / INSTALLER_LAUNCHER_NAME
@@ -371,6 +425,7 @@ def main(argv=None) -> int:
             run_tests(log)
         build_green(log)
         write_version_json(log)
+        verify_green_bundle(GREEN_DIR, log)
         if args.green_only:
             log.write("[installer] 已按参数跳过安装包")
             return report(log, installer=False)
