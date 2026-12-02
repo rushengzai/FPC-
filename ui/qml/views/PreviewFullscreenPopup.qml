@@ -1,13 +1,20 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
+import FPCInspect 1.0
 
 Popup {
     id: root
     property QtObject th
+    property var api: null
     property string source: ""
+    property string sceneKey: ""
+    property int sceneRevision: 0
+    readonly property bool vectorMode: sceneKey !== ""
     property bool darkBackground: true
     property real hostWidth: 1360
     property real hostHeight: 860
+    signal toggleBackground()
 
     modal: true
     focus: true
@@ -32,9 +39,13 @@ Popup {
         }
     }
     onOpened: {
-        fullImageViewport.zoom = 1.0
-        fullImageViewport.contentX = 0
-        fullImageViewport.contentY = 0
+        if (root.vectorMode) {
+            fullVectorCanvas.resetView()
+        } else {
+            fullImageViewport.zoom = 1.0
+            fullImageViewport.contentX = 0
+            fullImageViewport.contentY = 0
+        }
     }
     background: Rectangle {
         color: root.darkBackground ? root.th.previewCanvasDark : root.th.previewCanvasLight
@@ -44,9 +55,57 @@ Popup {
         }
     }
 
+    Item {
+        id: fullVectorViewport
+        anchors { left: parent.left; right: parent.right; top: parent.top; bottom: fullActionBar.top; margins: root.th.gapXl }
+        visible: root.vectorMode
+        clip: true
+
+        DxfCanvas {
+            id: fullVectorCanvas
+            anchors.fill: parent
+            bridge: root.api
+            sceneKey: root.vectorMode ? root.sceneKey : ""
+            revision: root.vectorMode ? root.sceneRevision : 0
+            darkBackground: root.darkBackground
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            enabled: root.vectorMode && fullVectorCanvas.hasScene
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton
+            property bool panning: false
+            property real lastX: 0
+            property real lastY: 0
+            cursorShape: panning ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+            onPressed: {
+                panning = true
+                lastX = mouse.x
+                lastY = mouse.y
+            }
+            onPositionChanged: {
+                if (!panning)
+                    return
+                fullVectorCanvas.panBy(mouse.x - lastX, mouse.y - lastY)
+                lastX = mouse.x
+                lastY = mouse.y
+            }
+            onReleased: panning = false
+            onCanceled: panning = false
+            onDoubleClicked: fullVectorCanvas.resetView()
+            onWheel: {
+                wheel.accepted = true
+                var factor = wheel.angleDelta.y > 0 ? 1.2 : (1.0 / 1.2)
+                fullVectorCanvas.zoomBy(factor, wheel.x, wheel.y)
+            }
+        }
+    }
+
     Flickable {
         id: fullImageViewport
-        anchors { left: parent.left; right: parent.right; top: parent.top; bottom: fullCloseButton.top; margins: root.th.gapXl }
+        anchors { left: parent.left; right: parent.right; top: parent.top; bottom: fullActionBar.top; margins: root.th.gapXl }
+        visible: !root.vectorMode
         clip: true
         interactive: false
         property real baseImageWidth: {
@@ -186,37 +245,104 @@ Popup {
         }
     }
 
-    Rectangle {
-        id: fullCloseButton
+    RowLayout {
+        id: fullActionBar
         anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: root.th.gapXl }
-        width: 124
-        height: 40
-        radius: root.th.radiusControl
-        color: root.th.glassBg
-        border.width: 1
-        border.color: root.th.glassBorder
-        focus: true
-        Text {
-            anchors.centerIn: parent
-            text: "关闭预览"
-            color: root.th.glassText
-            font.family: root.th.fontFamily
-            font.pixelSize: root.th.fsBodySmall
-            font.bold: true
-        }
+        spacing: root.th.gapS
+
         Rectangle {
-            anchors { left: parent.left; right: parent.right; top: parent.top }
-            height: 1
-            color: root.th.glassHighlight
-            opacity: 0.8
+            visible: root.vectorMode && fullVectorCanvas.hasScene
+            height: 40
+            width: fullVectorControls.implicitWidth + root.th.gapL
+            radius: root.th.radiusControl
+            color: root.th.glassBg
+            border.width: 1
+            border.color: root.th.glassBorder
+            RowLayout {
+                id: fullVectorControls
+                anchors.centerIn: parent
+                spacing: root.th.gapXs
+                Text {
+                    text: Math.round(fullVectorCanvas.zoom * 100) + "%"
+                    color: root.th.glassText
+                    font.family: root.th.fontFamily
+                    font.pixelSize: root.th.fsBodySmall
+                    font.bold: true
+                    Layout.leftMargin: root.th.gapXs
+                    Layout.rightMargin: root.th.gapXs
+                }
+                Repeater {
+                    model: [
+                        { label: "−", action: "out" },
+                        { label: "+", action: "in" },
+                        { label: "复位", action: "reset" },
+                        { label: root.darkBackground ? "浅底" : "深底", action: "bg" }
+                    ]
+                    delegate: Rectangle {
+                        implicitWidth: Math.max(28, fullCtrlText.implicitWidth + root.th.gapM)
+                        implicitHeight: 28
+                        radius: root.th.radiusMenu
+                        color: fullCtrlArea.containsMouse ? root.th.glassHighlight : "transparent"
+                        Text {
+                            id: fullCtrlText
+                            anchors.centerIn: parent
+                            text: modelData.label
+                            color: root.th.glassText
+                            font.family: root.th.fontFamily
+                            font.pixelSize: root.th.fsBodySmall
+                        }
+                        MouseArea {
+                            id: fullCtrlArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (modelData.action === "out")
+                                    fullVectorCanvas.zoomAtCenter(1.0 / 1.25)
+                                else if (modelData.action === "in")
+                                    fullVectorCanvas.zoomAtCenter(1.25)
+                                else if (modelData.action === "reset")
+                                    fullVectorCanvas.resetView()
+                                else if (modelData.action === "bg")
+                                    root.toggleBackground()
+                            }
+                        }
+                    }
+                }
+            }
         }
-        MouseArea {
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.close()
+
+        Rectangle {
+            id: fullCloseButton
+            width: 124
+            height: 40
+            radius: root.th.radiusControl
+            color: root.th.glassBg
+            border.width: 1
+            border.color: root.th.glassBorder
+            focus: true
+            Text {
+                anchors.centerIn: parent
+                text: "关闭预览"
+                color: root.th.glassText
+                font.family: root.th.fontFamily
+                font.pixelSize: root.th.fsBodySmall
+                font.bold: true
+            }
+            Rectangle {
+                anchors { left: parent.left; right: parent.right; top: parent.top }
+                height: 1
+                color: root.th.glassHighlight
+                opacity: 0.8
+            }
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.close()
+            }
+            Keys.onReturnPressed: root.close()
+            Keys.onSpacePressed: root.close()
         }
-        Keys.onReturnPressed: root.close()
-        Keys.onSpacePressed: root.close()
     }
 }

@@ -1,13 +1,19 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import FPCInspect 1.0
 import "../components"
 
 Flickable {
     id: root
     property QtObject th
     property var api
+    property bool darkMode: false
+    property bool darkBackground: true
+    signal toggleDarkMode(bool nextDark, var originItem)
+    signal toggleBackground()
     signal openFullscreen(string source)
+    signal openVectorFullscreen(string sceneKey, int revision)
     signal requestExportConfirm()
 
     contentWidth: width
@@ -45,6 +51,12 @@ Flickable {
                 font.family: root.th.fontFamily
                 font.pixelSize: root.th.fsPageTitle
                 font.bold: true
+            }
+            ThemeSwitch {
+                id: nestingThemeSwitch
+                th: root.th
+                checked: root.darkMode
+                onToggled: root.toggleDarkMode(checked, nestingThemeSwitch)
             }
             AppButton {
                 th: root.th
@@ -130,7 +142,7 @@ Flickable {
         Card {
             th: root.th
             Layout.fillWidth: true
-            Layout.preferredHeight: 360
+            Layout.preferredHeight: Math.max(400, root.height - 400)
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: root.th.gapL
@@ -157,43 +169,133 @@ Flickable {
                     id: nestingPreviewCanvas
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    color: root.th.brandStrong
+                    color: root.darkBackground ? root.th.previewCanvasDark : root.th.previewCanvasLight
+                    border.width: 1
+                    border.color: root.th.border
                     radius: root.th.radiusControl
                     clip: true
-                    Image {
-                        id: nestingPreviewImage
+
+                    DxfCanvas {
+                        id: nestingCanvas
                         anchors.fill: parent
-                        anchors.margins: root.th.gapS
-                        property bool fallbackActive: false
-                        source: root.api ? (fallbackActive ? root.api.nestingPreviewPng : root.api.nestingPreview) : ""
-                        sourceSize.width: Math.max(1, Math.ceil(width * 6))
-                        fillMode: Image.PreserveAspectFit
-                        smooth: false
-                        mipmap: false
-                        visible: !!root.api && root.api.nestingPreview !== ""
-                        asynchronous: true
-                        onStatusChanged: {
-                            if (status === Image.Error && !fallbackActive && root.api && root.api.nestingPreviewPng !== "")
-                                fallbackActive = true
-                        }
+                        anchors.margins: 1
+                        bridge: root.api
+                        sceneKey: "nesting"
+                        revision: root.api ? root.api.nestingSceneRevision : 0
+                        darkBackground: root.darkBackground
+                        visible: hasScene
                     }
+
                     Text {
                         anchors.centerIn: parent
-                        text: (root.api && root.api.nestingReady) ? "预览生成失败" : "尚无拼版结果"
-                        color: root.th.surfaceSubtle
-                        visible: !root.api || root.api.nestingPreview === "" ||
-                                 (nestingPreviewImage.fallbackActive && nestingPreviewImage.status === Image.Error)
+                        text: (root.api && root.api.nestingReady) ? "预览未就绪" : "尚无拼版结果"
+                        color: root.darkBackground ? root.th.previewTextDark : root.th.textSecondary
+                        visible: !nestingCanvas.hasScene
                         font.family: root.th.fontFamily
                         font.pixelSize: root.th.fsBodySmall
                     }
+
                     MouseArea {
+                        id: nestingCanvasInteraction
                         anchors.fill: parent
-                        enabled: nestingPreviewImage.status === Image.Ready
-                        onClicked: root.openFullscreen(nestingPreviewImage.source)
+                        enabled: nestingCanvas.hasScene
+                        hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton
+                        property bool panning: false
+                        property real lastX: 0
+                        property real lastY: 0
+                        cursorShape: panning ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                        onPressed: {
+                            panning = true
+                            lastX = mouse.x
+                            lastY = mouse.y
+                        }
+                        onPositionChanged: {
+                            if (!panning)
+                                return
+                            nestingCanvas.panBy(mouse.x - lastX, mouse.y - lastY)
+                            lastX = mouse.x
+                            lastY = mouse.y
+                        }
+                        onReleased: panning = false
+                        onCanceled: panning = false
+                        onDoubleClicked: nestingCanvas.resetView()
+                        onWheel: {
+                            wheel.accepted = true
+                            var factor = wheel.angleDelta.y > 0 ? 1.2 : (1.0 / 1.2)
+                            nestingCanvas.zoomBy(factor, wheel.x, wheel.y)
+                        }
                     }
-                    Connections {
-                        target: root.api
-                        function onNestingChanged() { nestingPreviewImage.fallbackActive = false }
+
+                    Rectangle {
+                        id: nestingToolbar
+                        visible: nestingCanvas.hasScene
+                        z: 2
+                        anchors { top: parent.top; right: parent.right; margins: root.th.gapS }
+                        height: 32
+                        width: toolbarRow.implicitWidth + root.th.gapM
+                        radius: root.th.radiusControl
+                        color: root.th.glassBg
+                        border.width: 1
+                        border.color: root.th.glassBorder
+
+                        RowLayout {
+                            id: toolbarRow
+                            anchors.centerIn: parent
+                            spacing: root.th.gapXs
+
+                            Text {
+                                text: Math.round(nestingCanvas.zoom * 100) + "%"
+                                color: root.th.glassText
+                                font.family: root.th.fontFamily
+                                font.pixelSize: root.th.fsCaption
+                                font.bold: true
+                                Layout.leftMargin: root.th.gapXs
+                                Layout.rightMargin: root.th.gapXs
+                            }
+
+                            Repeater {
+                                model: [
+                                    { label: "−", action: "out" },
+                                    { label: "+", action: "in" },
+                                    { label: "复位", action: "reset" },
+                                    { label: root.darkBackground ? "浅底" : "深底", action: "bg" },
+                                    { label: "全屏", action: "full" }
+                                ]
+                                delegate: Rectangle {
+                                    implicitWidth: Math.max(24, actionText.implicitWidth + root.th.gapS)
+                                    implicitHeight: 24
+                                    radius: root.th.radiusMenu
+                                    color: actionArea.containsMouse ? root.th.glassHighlight : "transparent"
+                                    Text {
+                                        id: actionText
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        color: root.th.glassText
+                                        font.family: root.th.fontFamily
+                                        font.pixelSize: root.th.fsCaption
+                                    }
+                                    MouseArea {
+                                        id: actionArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (modelData.action === "out")
+                                                nestingCanvas.zoomAtCenter(1.0 / 1.25)
+                                            else if (modelData.action === "in")
+                                                nestingCanvas.zoomAtCenter(1.25)
+                                            else if (modelData.action === "reset")
+                                                nestingCanvas.resetView()
+                                            else if (modelData.action === "bg")
+                                                root.toggleBackground()
+                                            else if (modelData.action === "full" && root.api)
+                                                root.openVectorFullscreen("nesting", root.api.nestingSceneRevision)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

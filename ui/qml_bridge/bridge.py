@@ -8,8 +8,10 @@
 
 from __future__ import annotations
 
-import time
+import logging
 import tempfile
+import time
+from collections import OrderedDict
 from pathlib import Path
 
 from PySide2.QtCore import Property, QObject, QUrl, Signal, Slot
@@ -17,7 +19,7 @@ from PySide2.QtGui import QDesktopServices
 from PySide2.QtWidgets import QApplication, QFileDialog
 
 import config
-from core import nesting
+from core import nesting, vector_scene
 from core.render import render_dxf
 from ui import status
 from ui.autostart import set_autostart
@@ -27,6 +29,7 @@ from ui.scan_controller import ScanController, Worker
 SHIPPING_MODES = ("panel", "single")
 TIME_RANGE_VALUES = (0, 7, 30)
 NOTIFY_MODES = ("balloon", "dialog", "off")
+logger = logging.getLogger(__name__)
 
 
 def _preview_directory() -> Path:
@@ -90,6 +93,11 @@ class AppBridge(QObject):
         self._nesting_preview = ""
         self._nesting_preview_png = ""
         self._nesting_preview_revision = 0
+        self._nesting_scene_revision = 0
+        self._vector_scenes = {}
+        self._preview_scene_revision = 0
+        self._has_preview_scene = False
+        self._preview_scene_cache = OrderedDict()
         self._nesting_unit_width = 0.0
         self._nesting_unit_height = 0.0
         self._nesting_result = {}
@@ -292,6 +300,14 @@ class AppBridge(QObject):
         except Exception:
             return ""
 
+    @Property(int, notify=currentChanged)
+    def previewSceneRevision(self):
+        return self._preview_scene_revision
+
+    @Property(bool, notify=currentChanged)
+    def hasPreviewScene(self):
+        return self._has_preview_scene
+
     @Property(bool, notify=currentChanged)
     def hasSelection(self):
         return self._current_result() is not None
@@ -318,11 +334,15 @@ class AppBridge(QObject):
 
     @Property(str, notify=nestingChanged)
     def nestingPreview(self):
-        return self._nesting_preview
+        return ""
 
     @Property(str, notify=nestingChanged)
     def nestingPreviewPng(self):
-        return self._nesting_preview_png
+        return ""
+
+    @Property(int, notify=nestingChanged)
+    def nestingSceneRevision(self):
+        return self._nesting_scene_revision
 
     @Property(float, notify=nestingChanged)
     def nestingUnitWidth(self):
@@ -373,18 +393,21 @@ class AppBridge(QObject):
         self._nesting_result = {}
         self._nesting_preview = ""
         self._nesting_preview_png = ""
+        self._vector_scenes.pop("nesting", None)
+        self._nesting_scene_revision += 1
         self.nestingChanged.emit()
 
     @Slot(float, float, float, bool, bool, float, bool, int)
     def runNesting(self, spacing_x, spacing_y, margin, mirrored,
                    height_enabled, target_height, quantity_enabled, target_quantity):
         if not self._nesting_source:
+            self._vector_scenes.pop("nesting", None)
+            self._nesting_scene_revision += 1
+            self.nestingChanged.emit()
             self.errorOccurred.emit("请先选择单件 DXF")
             return
         try:
-            preview_dir = _preview_directory()
-            self._nesting_preview_revision += 1
-            plan, preview, rendered = nesting.plan_and_render_preview(
+            plan, _doc, scene = nesting.plan_and_build_scene(
                 Path(self._nesting_source),
                 float(spacing_x),
                 float(spacing_y),
@@ -392,11 +415,9 @@ class AppBridge(QObject):
                 bool(mirrored),
                 float(target_height) if height_enabled else None,
                 int(target_quantity) if quantity_enabled else None,
-                preview_dir,
-                self._nesting_preview_revision,
-                renderer=render_dxf,
             )
             self._nesting_plan = plan
+            self._vector_scenes["nesting"] = scene
             self._nesting_result = {
                 "board_width": plan.board_width,
                 "board_height": plan.board_height,
@@ -405,12 +426,9 @@ class AppBridge(QObject):
                 "spacing_y": plan.spacing_y,
                 "margin": plan.margin,
             }
-            if preview is not None and rendered is not None:
-                self._nesting_preview = QUrl.fromLocalFile(str(preview)).toString()
-                self._nesting_preview_png = QUrl.fromLocalFile(str(rendered)).toString()
-            else:
-                self._nesting_preview = ""
-                self._nesting_preview_png = ""
+            self._nesting_preview = ""
+            self._nesting_preview_png = ""
+            self._nesting_scene_revision += 1
             self.nestingChanged.emit()
             self.noticeOccurred.emit("拼版完成")
         except Exception as exc:
@@ -418,8 +436,44 @@ class AppBridge(QObject):
             self._nesting_result = {}
             self._nesting_preview = ""
             self._nesting_preview_png = ""
+            self._vector_scenes.pop("nesting", None)
+            self._nesting_scene_revision += 1
             self.nestingChanged.emit()
             self.errorOccurred.emit(str(exc))
+
+    def get_vector_scene(self, key):
+        key = str(key)
+        if key == "nesting":
+            return self._vector_scenes.get("nesting")
+        if key != "preview" or not self._has_preview_scene:
+            return None
+        result = self._current_result()
+        if result is None or result.kind != "jg" or result.status != "bad":
+            return None
+        try:
+            stat = Path(result.path).stat()
+        except OSError:
+            logger.warning("复核预览文件状态读取失败：%s", result.path,
+                           exc_info=True)
+            return None
+        markers = vector_scene.collect_issue_markers(result.issues)
+        cache_key = (str(result.path), stat.st_mtime_ns, stat.st_size, markers)
+        cached = self._preview_scene_cache.get(cache_key)
+        if cached is not None:
+            self._preview_scene_cache.move_to_end(cache_key)
+            return cached
+        try:
+            scene = vector_scene.load_file_vector_scene(
+                result.path, result.issues)
+        except Exception:
+            logger.warning("复核预览场景加载失败：%s", result.path,
+                           exc_info=True)
+            return None
+        self._preview_scene_cache[cache_key] = scene
+        self._preview_scene_cache.move_to_end(cache_key)
+        while len(self._preview_scene_cache) > 16:
+            self._preview_scene_cache.popitem(last=False)
+        return scene
 
     @Slot()
     def exportNesting(self):
@@ -449,11 +503,14 @@ class AppBridge(QObject):
         self.summaryChanged.emit()
 
     def _set_current(self, row):
-        if row == self._current:
+        if row == self._current and row != -1:
             return
         self._current = row
         result = self.files.result_at(row)
         self.checks.set_checks(result.checks if result is not None else [])
+        self._has_preview_scene = bool(
+            result is not None and result.kind == "jg" and result.status == "bad")
+        self._preview_scene_revision += 1
         self.currentChanged.emit()
 
     # ------------------------------------------------------------ 命令
@@ -534,6 +591,9 @@ class AppBridge(QObject):
         if not root or not Path(root).is_dir():
             self.errorOccurred.emit("路径无效：请选择存在的扫描目录。")
             return
+        self._has_preview_scene = False
+        self._preview_scene_revision += 1
+        self.currentChanged.emit()
         self._scan_progress = 0.0
         self._scan_indeterminate = True
         self._scan_done = 0
@@ -641,7 +701,10 @@ class AppBridge(QObject):
         self._scan_indeterminate = False
         self._scan_stage_text = ""
         self._scanning = False
+        self._has_preview_scene = False
+        self._preview_scene_revision += 1
         self.scanProgressChanged.emit()
+        self.currentChanged.emit()
         self.scanningChanged.emit()
         self._refresh_summary("扫描失败")
         self.errorOccurred.emit("扫描失败：%s" % message)
@@ -689,7 +752,10 @@ class AppBridge(QObject):
         self._scan_indeterminate = False
         self._scan_stage_text = "已取消扫描"
         self._scanning = False
+        self._has_preview_scene = False
+        self._preview_scene_revision += 1
         self.scanProgressChanged.emit()
+        self.currentChanged.emit()
         self.scanningChanged.emit()
 
     def shutdown(self):

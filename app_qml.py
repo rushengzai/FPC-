@@ -19,7 +19,7 @@ from app_common import (
     fpc_log_path,
     setup_logging,
 )
-from ui.qml_bridge import AppBridge
+from ui.qml_bridge import AppBridge, register_qml_types
 from ui.notifications import NotificationService
 from ui.single_instance import SingleInstanceGuard
 
@@ -27,6 +27,7 @@ ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 
 
 def create_engine(bridge: AppBridge) -> QQmlApplicationEngine:
+    register_qml_types()
     engine = QQmlApplicationEngine()
     ctx = engine.rootContext()
     ctx.setContextProperty("bridge", bridge)

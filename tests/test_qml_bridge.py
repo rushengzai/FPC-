@@ -73,39 +73,132 @@ class TestQmlTimeRange(unittest.TestCase):
             with mock.patch.object(bridge, "_current_result", return_value=result):
                 self.assertTrue(bridge.previewSource.endswith("preview.svg"))
 
-    def test_nesting_preview_uses_a_new_url_for_each_run(self):
+    def test_nesting_scene_revision_and_memory_scene(self):
         import tempfile
         from types import SimpleNamespace
         from core import nesting
+        from core.vector_scene import VectorPath, VectorScene
+        from helpers import make_dxf_doc
 
         with tempfile.TemporaryDirectory() as td:
+            source = make_dxf_doc(
+                td, "source.dxf",
+                lambda doc: doc.modelspace().add_lwpolyline(
+                    [(0, 0), (20, 0), (20, 10), (0, 10)], close=True))
             bridge = self._bridge()
-            bridge._nesting_source = str(Path(td) / "source.dxf")
+            bridge.setNestingSource(str(source))
             plan = SimpleNamespace(
                 board_width=250.0, board_height=100.0, quantity=1,
                 spacing_x=2.0, spacing_y=2.0, margin=10.0,
             )
-            output_paths = []
-
-            def write_preview(_plan, path):
-                output_paths.append(path)
-                path.write_bytes(b"dxf")
-                return path
-
-            def render_preview(_path, _issues, output, **_kwargs):
-                output.write_bytes(b"png")
-                return output
-
-            with mock.patch.object(nesting, "make_plan", return_value=plan), \
-                    mock.patch.object(nesting, "write_preview", side_effect=write_preview), \
-                    mock.patch("ui.qml_bridge.bridge.render_dxf", side_effect=render_preview):
+            scene = VectorScene((0.0, 0.0, 250.0, 100.0), (
+                VectorPath("frame", ((0.0, 0.0), (250.0, 100.0))),))
+            with mock.patch.object(nesting, "plan_and_build_scene",
+                                  return_value=(plan, object(), scene)):
+                source_revision = bridge.nestingSceneRevision
                 bridge.runNesting(2.0, 2.0, 10.0, False, False, 0.0, False, 0)
-                first = bridge.nestingPreviewPng
+                first_revision = bridge.nestingSceneRevision
+                self.assertGreater(first_revision, source_revision)
+                self.assertIs(bridge.get_vector_scene("nesting"), scene)
                 bridge.runNesting(2.0, 2.0, 10.0, False, False, 0.0, False, 0)
-                second = bridge.nestingPreviewPng
+                self.assertGreater(bridge.nestingSceneRevision, first_revision)
+                self.assertIs(bridge.get_vector_scene("nesting"), scene)
 
-            self.assertNotEqual(first, second)
-            self.assertNotEqual(output_paths[0], output_paths[1])
+            bridge.setNestingSource(str(source))
+            self.assertIsNone(bridge.get_vector_scene("nesting"))
+            failed_revision = bridge.nestingSceneRevision
+            with mock.patch.object(nesting, "plan_and_build_scene",
+                                  side_effect=ValueError("bad nesting")):
+                bridge.runNesting(2.0, 2.0, 10.0, False, False, 0.0, False, 0)
+            self.assertGreater(bridge.nestingSceneRevision, failed_revision)
+            self.assertIsNone(bridge.get_vector_scene("nesting"))
+
+
+@unittest.skipUnless(AppBridge is not None, "QML 桥接层不可用：%s" % (IMPORT_ERROR,))
+class TestQmlPreviewScene(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _bridge(self):
+        with mock.patch.object(AppBridge, "_load_last_root"):
+            return AppBridge()
+
+    def _result(self, path, kind="jg", status="bad"):
+        from core.models import FileResult, Issue
+        return FileResult(
+            model="M1", version="A0", path=Path(path), kind=kind,
+            status=status, issues=[Issue("solid", "问题", [(3.0, 4.0)])])
+
+    def test_preview_scene_is_lazy_cached_and_invalidated_by_mtime(self):
+        import os
+        import tempfile
+        from core import vector_scene
+        from helpers import make_dxf_doc
+
+        with tempfile.TemporaryDirectory() as td:
+            source = make_dxf_doc(
+                td, "preview.dxf",
+                lambda doc: doc.modelspace().add_lwpolyline(
+                    [(0, 0), (20, 0), (20, 10), (0, 10)], close=True))
+            bridge = self._bridge()
+            result = self._result(source)
+            bridge._results = [result]
+            bridge.files.set_results([result])
+            bridge.selectRow(0)
+            self.assertTrue(bridge.hasPreviewScene)
+            with mock.patch.object(
+                    vector_scene, "load_file_vector_scene",
+                    wraps=vector_scene.load_file_vector_scene) as loader:
+                first = bridge.get_vector_scene("preview")
+                second = bridge.get_vector_scene("preview")
+                self.assertIsNotNone(first)
+                self.assertIs(first, second)
+                self.assertEqual(loader.call_count, 1)
+                stat = source.stat()
+                os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1000000))
+                third = bridge.get_vector_scene("preview")
+                self.assertIsNotNone(third)
+                self.assertEqual(loader.call_count, 2)
+
+    def test_preview_scene_only_applies_to_bad_jg_and_revision_refreshes(self):
+        import tempfile
+        from helpers import make_dxf_doc
+
+        with tempfile.TemporaryDirectory() as td:
+            source = make_dxf_doc(
+                td, "preview.dxf",
+                lambda doc: doc.modelspace().add_line((0, 0), (10, 10)))
+            bridge = self._bridge()
+            bad = self._result(source, "jg", "bad")
+            bridge._results = [bad]
+            bridge.files.set_results([bad])
+            bridge.selectRow(0)
+            revision = bridge.previewSceneRevision
+            self.assertTrue(bridge.hasPreviewScene)
+            self.assertIsNotNone(bridge.get_vector_scene("preview"))
+
+            good = self._result(source, "jg", "ok")
+            bridge._results = [good]
+            bridge.files.set_results([good])
+            bridge._current = -1
+            bridge.selectRow(0)
+            self.assertGreater(bridge.previewSceneRevision, revision)
+            self.assertFalse(bridge.hasPreviewScene)
+            self.assertIsNone(bridge.get_vector_scene("preview"))
+
+            gerber = self._result(source, "gerber", "bad")
+            bridge._results = [gerber]
+            bridge.files.set_results([gerber])
+            bridge._current = -1
+            bridge.selectRow(0)
+            self.assertFalse(bridge.hasPreviewScene)
+            self.assertIsNone(bridge.get_vector_scene("preview"))
+
+            bridge._current = -1
+            before_rescan = bridge.previewSceneRevision
+            bridge._set_current(-1)
+            self.assertGreater(bridge.previewSceneRevision, before_rescan)
 
 
 @unittest.skipUnless(AppBridge is not None, "QML 桥接层不可用：%s" % (IMPORT_ERROR,))

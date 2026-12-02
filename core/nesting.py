@@ -7,6 +7,7 @@ import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Tuple
 
 from ezdxf.math import Matrix44
 
@@ -294,6 +295,31 @@ def build_document(plan: NestingPlan):
                 except Exception as exc:
                     raise NestingError("图形复制失败：%s" % exc)
     return doc
+
+
+def plan_and_build_scene(
+    source: Path,
+    spacing_x: float,
+    spacing_y: float,
+    margin: float,
+    mirrored: bool,
+    target_height,
+    target_quantity,
+) -> Tuple[NestingPlan, object, "VectorScene"]:
+    """Build the in-memory nesting document and its vector scene."""
+    plan = make_plan(
+        Path(source),
+        float(spacing_x),
+        float(spacing_y),
+        float(margin),
+        bool(mirrored),
+        target_height,
+        target_quantity,
+    )
+    doc = build_document(plan)
+    from .vector_scene import extract_vector_scene
+    scene = extract_vector_scene(doc)
+    return plan, doc, scene
 
 
 def write_preview(plan: NestingPlan, out_path: Path) -> Path:

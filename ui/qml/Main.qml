@@ -44,12 +44,10 @@ ApplicationWindow {
     readonly property string scanVisualStage: (api && api.scanStageText !== undefined) ? api.scanStageText : ""
     readonly property bool showScanProgress: (!!api && api.scanning) || scanProgressHolding
 
-    function setDarkMode(value) {
+    function setDarkMode(value, originItem) {
         if (userSettings.darkMode === value)
             return
-        themeTransition.opacity = 0.26
-        userSettings.darkMode = value
-        themeTransitionFade.restart()
+        themeRipple.startTransition(value, originItem)
     }
 
     function openSettings() {
@@ -59,7 +57,17 @@ ApplicationWindow {
     function openPreviewFullscreen(source) {
         if (!source)
             return
+        previewFullScreen.sceneKey = ""
+        previewFullScreen.sceneRevision = 0
         previewDrawer.drawerSource = source
+        previewFullScreen.open()
+    }
+
+    function openVectorFullscreen(sceneKey, revision) {
+        if (!sceneKey)
+            return
+        previewFullScreen.sceneKey = sceneKey
+        previewFullScreen.sceneRevision = revision
         previewFullScreen.open()
     }
 
@@ -155,9 +163,14 @@ ApplicationWindow {
         onTriggered: win.scanProgressHolding = false
     }
 
-    RowLayout {
+    Rectangle {
+        id: mainViewport
         anchors.fill: parent
-        spacing: 0
+        color: th.bg
+
+        RowLayout {
+            anchors.fill: parent
+            spacing: 0
 
         Rectangle {
             id: sidebar
@@ -290,9 +303,10 @@ ApplicationWindow {
                             }
                         }
                         ThemeSwitch {
+                            id: reviewThemeSwitch
                             th: win.theme
                             checked: userSettings.darkMode
-                            onToggled: win.setDarkMode(checked)
+                            onToggled: win.setDarkMode(checked, reviewThemeSwitch)
                         }
                         AppButton {
                             th: win.theme
@@ -793,11 +807,17 @@ ApplicationWindow {
                 NestingPage {
                     th: win.theme
                     api: win.api
+                    darkMode: userSettings.darkMode
+                    darkBackground: userSettings.previewDarkBackground
+                    onToggleDarkMode: win.setDarkMode(nextDark, originItem)
+                    onToggleBackground: userSettings.previewDarkBackground = !userSettings.previewDarkBackground
                     onOpenFullscreen: win.openPreviewFullscreen(source)
+                    onOpenVectorFullscreen: win.openVectorFullscreen(sceneKey, revision)
                     onRequestExportConfirm: nestingConfirm.open()
                 }
 
             }
+        }
         }
     }
 
@@ -824,16 +844,22 @@ ApplicationWindow {
         hostHeight: win.height
         darkBackground: userSettings.previewDarkBackground
         onToggleBackground: userSettings.previewDarkBackground = !userSettings.previewDarkBackground
-        onRequestFullscreen: previewFullScreen.open()
+        onRequestFullscreen: {
+            previewFullScreen.sceneKey = ""
+            previewFullScreen.sceneRevision = 0
+            previewFullScreen.open()
+        }
     }
 
     PreviewFullscreenPopup {
         id: previewFullScreen
         th: win.theme
+        api: win.api
         source: previewDrawer.drawerSource
         darkBackground: userSettings.previewDarkBackground
         hostWidth: win.width
         hostHeight: win.height
+        onToggleBackground: userSettings.previewDarkBackground = !userSettings.previewDarkBackground
     }
 
     Connections {
@@ -885,20 +911,173 @@ ApplicationWindow {
         onTriggered: if (api.introAvailable && !win.backgroundMode) introDialog.open()
     }
 
-    Rectangle {
-        id: themeTransition
+    Item {
+        id: themeRipple
         anchors.fill: parent
-        z: 900
-        color: th.bg
-        opacity: 0
-        visible: opacity > 0
+        z: 950
+        visible: false
+        enabled: false
+
+        property real originX: width - 140
+        property real originY: 40
+        property real maxRadius: 1
+        property real progress: 0
+        property real toDark: 1.0
+        property bool pendingDark: false
+        property bool awaitingGrab: false
+        property int transitionToken: 0
+        property var grabHolder: null
+        readonly property int shaderStatus: tideShader.status
+
+        Image {
+            id: themeOldSnapshot
+            anchors.fill: parent
+            visible: false
+            asynchronous: false
+            cache: false
+        }
+
+        // ShaderEffect 仅保留纯 GLSL uniform，严禁挂载非 uniform 状态对象
+        ShaderEffect {
+            id: tideShader
+            anchors.fill: parent
+            property variant source: themeOldSnapshot
+            property vector2d viewSize: Qt.vector2d(Math.max(1, width), Math.max(1, height))
+            property vector2d origin: Qt.vector2d(themeRipple.originX, themeRipple.originY)
+            property real maxRadius: themeRipple.maxRadius
+            property real progress: themeRipple.progress
+            property real toDark: themeRipple.toDark
+            property color waveColor: themeRipple.toDark > 0.5 ? th.rippleEdgeNight : th.rippleEdgeDay
+
+            fragmentShader: "
+                varying highp vec2 qt_TexCoord0;
+                uniform sampler2D source;
+                uniform highp vec2 viewSize;
+                uniform highp vec2 origin;
+                uniform highp float maxRadius;
+                uniform highp float progress;
+                uniform highp float toDark;
+                uniform lowp vec4 waveColor;
+                uniform lowp float qt_Opacity;
+                void main() {
+                    highp vec2 pos = qt_TexCoord0 * viewSize;
+                    highp vec2 delta = pos - origin;
+                    highp float dist = length(delta);
+                    highp float ang = atan(delta.y, delta.x);
+                    highp float p = clamp(progress, 0.0, 1.0);
+                    highp float waveEnv = sin(p * 3.14159265);
+                    highp float wave = (
+                        sin(ang * 5.0 + p * 5.2) * 12.0 +
+                        sin(ang * 9.0 - p * 4.0) * 6.0 +
+                        sin(ang * 3.0 + p * 2.8) * 8.0
+                    ) * waveEnv;
+                    highp float feather = 14.0;
+                    highp float sweepStart = -feather;
+                    highp float sweepEnd = maxRadius + feather;
+                    highp float radius = mix(
+                        mix(sweepEnd, sweepStart, p),
+                        mix(sweepStart, sweepEnd, p),
+                        toDark
+                    ) + wave;
+                    highp float inside = 1.0 - smoothstep(radius - feather, radius + feather, dist);
+                    highp float keepOld = mix(inside, 1.0 - inside, toDark);
+                    lowp vec4 oldCol = texture2D(source, qt_TexCoord0);
+                    highp float dWide = (dist - radius) / 18.0;
+                    highp float dSharp = (dist - radius) / 4.5;
+                    highp float wideFoam = exp(-(dWide * dWide)) * waveEnv * 0.24;
+                    highp float sharpCrest = exp(-(dSharp * dSharp)) * waveEnv * 0.36;
+                    highp float crest = clamp(wideFoam + sharpCrest, 0.0, 0.60);
+                    lowp vec4 glow = vec4(waveColor.rgb * crest, crest);
+                    gl_FragColor = (oldCol * keepOld + glow) * qt_Opacity;
+                }
+            "
+        }
+
+        function finishTransition() {
+            tideAnim.stop()
+            tideFallbackTimer.stop()
+            awaitingGrab = false
+            visible = false
+            progress = 0
+            themeOldSnapshot.source = ""
+            grabHolder = null
+        }
+
+        function startTransition(nextDark, originItem) {
+            finishTransition()
+            transitionToken += 1
+            var token = transitionToken
+            pendingDark = nextDark
+            toDark = nextDark ? 1.0 : 0.0
+
+            if (tideShader.status === ShaderEffect.Error && tideShader.log !== "") {
+                userSettings.darkMode = nextDark
+                return
+            }
+
+            var ox = win.width - 140
+            var oy = 40
+            if (originItem && originItem.mapToItem) {
+                var mapped = originItem.mapToItem(win.contentItem, originItem.width / 2, originItem.height / 2)
+                if (isFinite(mapped.x) && isFinite(mapped.y)) {
+                    ox = mapped.x
+                    oy = mapped.y
+                }
+            }
+            originX = ox
+            originY = oy
+            var dx = Math.max(ox, win.width - ox)
+            var dy = Math.max(oy, win.height - oy)
+            maxRadius = Math.sqrt(dx * dx + dy * dy) + 32
+            progress = 0
+            awaitingGrab = true
+            tideFallbackTimer.restart()
+
+            var ok = mainViewport.grabToImage(function(res) {
+                if (!themeRipple.awaitingGrab || token !== themeRipple.transitionToken)
+                    return
+                themeRipple.awaitingGrab = false
+                tideFallbackTimer.stop()
+                if (!res || !res.url || (tideShader.status === ShaderEffect.Error && tideShader.log !== "")) {
+                    userSettings.darkMode = themeRipple.pendingDark
+                    return
+                }
+                themeRipple.grabHolder = res
+                themeOldSnapshot.source = res.url
+                themeRipple.progress = 0
+                themeRipple.visible = true
+                userSettings.darkMode = themeRipple.pendingDark
+                tideAnim.easing.type = themeRipple.pendingDark ? Easing.OutCubic : Easing.InOutCubic
+                tideAnim.restart()
+            })
+            if (!ok) {
+                awaitingGrab = false
+                tideFallbackTimer.stop()
+                userSettings.darkMode = nextDark
+            }
+        }
+
+        Timer {
+            id: tideFallbackTimer
+            interval: 240
+            repeat: false
+            onTriggered: {
+                if (themeRipple.awaitingGrab) {
+                    themeRipple.finishTransition()
+                    userSettings.darkMode = themeRipple.pendingDark
+                }
+            }
+        }
+
         NumberAnimation {
-            id: themeTransitionFade
-            target: themeTransition
-            property: "opacity"
-            to: 0
-            duration: 360
+            id: tideAnim
+            target: themeRipple
+            property: "progress"
+            from: 0
+            to: 1
+            duration: 780
             easing.type: Easing.OutCubic
+            onStopped: if (themeRipple.visible) themeRipple.finishTransition()
         }
     }
 
