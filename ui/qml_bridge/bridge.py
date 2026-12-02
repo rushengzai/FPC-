@@ -351,20 +351,20 @@ class AppBridge(QObject):
             self.errorOccurred.emit("请先选择单件 DXF")
             return
         try:
-            plan = nesting.make_plan(
-                Path(self._nesting_source), float(spacing_x), float(spacing_y),
-                float(margin), bool(mirrored),
-                float(target_height) if height_enabled else None,
-                int(target_quantity) if quantity_enabled else None)
             preview_dir = _preview_directory()
-            # 每次生成使用新的文件名。Qt 的 ImageProvider 会按 URL 缓存本地图片，
-            # 复用同一路径会导致第二次拼版仍显示第一次的位图。
             self._nesting_preview_revision += 1
-            revision = self._nesting_preview_revision
-            preview_path = preview_dir / ("nesting-preview-%d.dxf" % revision)
-            nesting.write_preview(plan, preview_path)
-            png_path = preview_dir / ("nesting-preview-%d.png" % revision)
-            rendered = render_dxf(preview_path, [], png_path)
+            plan, preview, rendered = nesting.plan_and_render_preview(
+                Path(self._nesting_source),
+                float(spacing_x),
+                float(spacing_y),
+                float(margin),
+                bool(mirrored),
+                float(target_height) if height_enabled else None,
+                int(target_quantity) if quantity_enabled else None,
+                preview_dir,
+                self._nesting_preview_revision,
+                renderer=render_dxf,
+            )
             self._nesting_plan = plan
             self._nesting_result = {
                 "board_width": plan.board_width,
@@ -374,9 +374,7 @@ class AppBridge(QObject):
                 "spacing_y": plan.spacing_y,
                 "margin": plan.margin,
             }
-            if rendered:
-                vector_preview = rendered.with_suffix(".svg")
-                preview = vector_preview if vector_preview.exists() else rendered
+            if preview is not None and rendered is not None:
                 self._nesting_preview = QUrl.fromLocalFile(str(preview)).toString()
                 self._nesting_preview_png = QUrl.fromLocalFile(str(rendered)).toString()
             else:

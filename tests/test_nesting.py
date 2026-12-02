@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core.nesting import NestingError, build_document, export_plan, make_plan
+from core.nesting import NestingError, build_document, export_plan, make_plan, plan_and_render_preview
 from helpers import make_dxf_doc
 
 
@@ -118,6 +118,24 @@ class TestNesting(unittest.TestCase):
             destination = Path(td) / "exported.dxf"
             export_plan(plan, destination)
             self.assertTrue(destination.exists())
+
+    def test_plan_and_render_preview_prefers_svg_when_available(self):
+        with tempfile.TemporaryDirectory() as td:
+            source = _unit(td)
+            preview_dir = Path(td) / "preview"
+
+            def fake_renderer(_dxf_path, _issues, png_path):
+                png_path.write_bytes(b"png")
+                png_path.with_suffix(".svg").write_text("<svg />", encoding="utf-8")
+                return png_path
+
+            plan, preferred, png = plan_and_render_preview(
+                source, 2.0, 2.0, 10.0, False, None, None, preview_dir, 3, renderer=fake_renderer
+            )
+            self.assertEqual(plan.quantity, 10)
+            self.assertEqual(preferred.name, "nesting-preview-3.svg")
+            self.assertEqual(png.name, "nesting-preview-3.png")
+            self.assertTrue((preview_dir / "nesting-preview-3.dxf").exists())
 
 
 if __name__ == "__main__":

@@ -303,6 +303,44 @@ def write_preview(plan: NestingPlan, out_path: Path) -> Path:
     return out_path
 
 
+def plan_and_render_preview(
+    source: Path,
+    spacing_x: float,
+    spacing_y: float,
+    margin: float,
+    mirrored: bool,
+    target_height,
+    target_quantity,
+    preview_dir: Path,
+    revision: int,
+    renderer=None,
+):
+    """生成拼版方案并输出预览文件，返回 (plan, preferred_preview_path, png_path)。"""
+    plan = make_plan(
+        Path(source),
+        float(spacing_x),
+        float(spacing_y),
+        float(margin),
+        bool(mirrored),
+        target_height,
+        target_quantity,
+    )
+    preview_dir = Path(preview_dir)
+    # 每次生成使用新文件名，避免 Qt ImageProvider 按 URL 缓存旧位图。
+    dxf_path = preview_dir / ("nesting-preview-%d.dxf" % int(revision))
+    write_preview(plan, dxf_path)
+    png_path = preview_dir / ("nesting-preview-%d.png" % int(revision))
+    if renderer is None:
+        from .render import render_dxf as renderer
+    rendered = renderer(dxf_path, [], png_path)
+    if not rendered:
+        return plan, None, None
+    rendered = Path(rendered)
+    vector_preview = rendered.with_suffix(".svg")
+    preferred = vector_preview if vector_preview.exists() else rendered
+    return plan, preferred, rendered
+
+
 def _validate_export(path: Path, plan: NestingPlan):
     import ezdxf
     try:
