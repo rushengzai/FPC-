@@ -61,7 +61,7 @@ build\build.py --iscc "ISCC路径"
 | `config.py` | 用户配置读写和设置应用 |
 | `core/scanner.py` | 料号目录和版本目录扫描 |
 | `core/service.py` | JG、Gerber、DRL 检查调度、缓存和结果汇总 |
-| `core/checks.py` | DXF、Gerber、钻孔和连接位的具体判定 |
+| `core/checks/` | DXF、Gerber、钻孔和连接位的具体判定（按领域分子模块） |
 | `core/models.py` | 文件结果、检查明细和问题对象 |
 | `core/render.py` | DXF 检查结果预览图 |
 | `build/` | 版本、PyInstaller 和安装包构建 |
