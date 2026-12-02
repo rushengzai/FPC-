@@ -28,7 +28,7 @@ def _build(td, missing=None, circle_only=False):
                                     (x0 + 14, y0 + 12), (x0, y0 + 12)], close=True)
                 if not (missing == (c, r) and circle_only):
                     msp.add_circle((x0 + 4, y0 + 3), 1.3)
-    return make_dxf_doc(td, "M.dxf", build)
+    return make_dxf_doc(td, "M-gko-.dxf", build)
 
 
 def _build_no_array(td):
@@ -37,7 +37,7 @@ def _build_no_array(td):
         msp.add_lwpolyline([(0, 0), (250, 0), (250, 180), (0, 180)], close=True)
         for x, y in [(2.5, 2.5), (247.5, 2.5), (2.5, 177.5), (247.5, 177.5)]:
             msp.add_circle((x, y), 1.0)
-    return make_dxf_doc(td, "M.dxf", build)
+    return make_dxf_doc(td, "M-gko-.dxf", build)
 
 
 def _build_polyline_gap(td, missing=None):
@@ -55,7 +55,7 @@ def _build_polyline_gap(td, missing=None):
                     continue
                 msp.add_lwpolyline([(x0, y0), (x0 + 14, y0),
                                     (x0 + 14, y0 + 12), (x0, y0 + 12)], close=True)
-    return make_dxf_doc(td, "M.dxf", build)
+    return make_dxf_doc(td, "M-gko-.dxf", build)
 
 
 def _board_detail(path):

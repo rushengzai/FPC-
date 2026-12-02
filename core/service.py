@@ -18,8 +18,6 @@ logger = logging.getLogger(__name__)
 class ScanCancelledError(Exception):
     """扫描被用户主动取消时抛出，用于立即中止后续文件检查。"""
 
-_DUPLICATE_ONLY_JG_TOKENS = frozenset({"pi", "fr4", "gwj"})
-
 
 def _is_bottom(name: str) -> bool:
     """底层文件：CB、YM-2 或反面 EMI 文件。"""
@@ -44,8 +42,7 @@ def _layer_tokens(name: str) -> set[str]:
             tokens.add("ym" + parts[index + 1])
         if part == "emi" and parts[index + 1] in {"top", "bottom", "t", "b"}:
             side = parts[index + 1]
-            tokens.add("emi" + ("top" if side in {"top", "t"} else "bottom"))
-            tokens.add("emi-" + side)
+            tokens.add("emi-" + ("top" if side in {"top", "t"} else "bottom"))
     return tokens
 
 
@@ -61,11 +58,7 @@ def _is_gko(name: str) -> bool:
 
 def _jg_full_scope(path: Path) -> bool:
     """电磁膜、覆盖膜和 GKO 保留完整 JG 检查，其余 JG 只检查重线。"""
-    if _is_gko(path.stem) or _is_bottom(path.name) or _is_top(path.stem):
-        return True
-    # 旧调用方可能直接传入没有层别 token 的合成文件名，保留其完整检查口径。
-    # 生产扫描中的已知补强/背胶 JG 类型明确列入 duplicate-only 集合。
-    return not bool(_layer_tokens(path.stem) & _DUPLICATE_ONLY_JG_TOKENS)
+    return _is_gko(path.stem) or _is_bottom(path.name) or _is_top(path.stem)
 
 
 def _is_text_target(name: str) -> bool:

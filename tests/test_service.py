@@ -256,7 +256,7 @@ class TestCheckItemsFailurePaths(unittest.TestCase):
 
     def test_preview_render_failure_keeps_conclusion(self):
         with tempfile.TemporaryDirectory() as td:
-            path = make_dxf(td, "single.dxf",
+            path = make_dxf(td, "M-gko-single.dxf",
                              lambda msp: msp.add_lwpolyline([(0, 0), (100, 0)]))
             preview_dir = Path(td) / "previews"
 
@@ -272,11 +272,11 @@ class TestCheckItemsFailurePaths(unittest.TestCase):
 
     def test_preview_render_failure_does_not_interrupt_batch(self):
         with tempfile.TemporaryDirectory() as td:
-            bad_one = make_dxf(td, "bad1.dxf",
+            bad_one = make_dxf(td, "M-gko-bad1.dxf",
                                 lambda msp: msp.add_lwpolyline([(0, 0), (100, 0)]))
-            bad_two = make_dxf(td, "bad2.dxf",
+            bad_two = make_dxf(td, "M-gko-bad2.dxf",
                                 lambda msp: msp.add_lwpolyline([(0, 0), (90, 0)]))
-            good = make_dxf(td, "good.dxf",
+            good = make_dxf(td, "M-gko-good.dxf",
                              lambda msp: msp.add_lwpolyline([(0, 0), (245, 0), (245, 100)]))
             preview_dir = Path(td) / "previews"
             items = [("M", "A0", bad_one, "jg", []),
@@ -293,7 +293,7 @@ class TestCheckItemsFailurePaths(unittest.TestCase):
 
     def test_preview_generated_for_bad_dxf(self):
         with tempfile.TemporaryDirectory() as td:
-            path = make_dxf(td, "single.dxf",
+            path = make_dxf(td, "M-gko-single.dxf",
                              lambda msp: msp.add_lwpolyline([(0, 0), (100, 0)]))
             preview_dir = Path(td) / "previews"
 
@@ -302,12 +302,12 @@ class TestCheckItemsFailurePaths(unittest.TestCase):
             self.assertEqual(result.status, "bad")
             self.assertIsNotNone(result.preview)
             self.assertTrue(result.preview.exists())
-            self.assertTrue(result.preview.name.startswith("M_single_"))
+            self.assertTrue(result.preview.name.startswith("M_M-gko-single_"))
             self.assertTrue(result.preview.name.endswith(".png"))
 
     def test_cached_bad_result_without_preview_is_retried(self):
         with tempfile.TemporaryDirectory() as td:
-            path = make_dxf(td, "retry-preview.dxf",
+            path = make_dxf(td, "M-gko-retry-preview.dxf",
                             lambda msp: msp.add_lwpolyline([(0, 0), (100, 0)]))
             preview_dir = Path(td) / "previews"
             _result_cache.clear()
@@ -329,7 +329,7 @@ class TestCheckItemsFailurePaths(unittest.TestCase):
 
     def test_ok_dxf_has_no_preview(self):
         with tempfile.TemporaryDirectory() as td:
-            path = make_dxf(td, "wide.dxf",
+            path = make_dxf(td, "M-gko-wide.dxf",
                              lambda msp: msp.add_lwpolyline([(0, 0), (245, 0), (245, 100)]))
 
             result = check_items([("M", "A0", path, "jg", [])], False, Path(td) / "previews")[0]

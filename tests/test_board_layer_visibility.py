@@ -81,7 +81,7 @@ class TestBoardVisibilityTiers(unittest.TestCase):
             msp.add_line((0, 10), (245, 10), dxfattribs={"layer": "HID"})
 
         with tempfile.TemporaryDirectory() as td:
-            p, doc = _make(td, "M.dxf", build)
+            p, doc = _make(td, "M-gko-.dxf", build)
             issues = checks.check_board_dxf(p)
             self.assertEqual([i.rule for i in issues], ["error"])
             self.assertIn("需人工确认", issues[0].message)

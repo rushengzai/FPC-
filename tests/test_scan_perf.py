@@ -433,11 +433,11 @@ class TestScanResultCache(unittest.TestCase):
 
         return calls, mock.patch.object(checks, "load_dxf", counting_load)
 
-    def _wide_dxf(self, name="plate.dxf"):
+    def _wide_dxf(self, name="M-gko-plate.dxf"):
         return make_dxf(self.root, name,
                         lambda msp: msp.add_lwpolyline([(0, 0), (245, 0), (245, 100)]))
 
-    def _narrow_dxf(self, name="single.dxf"):
+    def _narrow_dxf(self, name="M-gko-single.dxf"):
         return make_dxf(self.root, name,
                         lambda msp: msp.add_lwpolyline([(0, 0), (100, 0)]))
 
@@ -460,7 +460,7 @@ class TestScanResultCache(unittest.TestCase):
         self.assertEqual([r.status for r in first], ["ok", "ok"])
 
         # 命中也不重渲染：坏文件第一次出图，第二次直接返回缓存
-        bad = self._narrow_dxf("bad.dxf")
+        bad = self._narrow_dxf("M-gko-bad.dxf")
         preview_dir = self.root / "previews"
         with mock.patch("core.service.render_dxf", wraps=service.render_dxf) as patched:
             check_items([("M", "A0", bad, "jg", [])], False, preview_dir)

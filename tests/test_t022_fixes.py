@@ -16,7 +16,7 @@ from helpers import make_dxf_doc
 CORNERS = [(2.5, 2.5), (247.5, 2.5), (2.5, 253.5), (247.5, 253.5)]
 
 
-def _build(td, pins, width=250.0, height=260.0, name="M.dxf"):
+def _build(td, pins, width=250.0, height=260.0, name="M-gko-.dxf"):
     def build(doc):
         msp = doc.modelspace()
         msp.add_lwpolyline([(0, 0), (width, 0), (width, height), (0, height)], close=True)
@@ -30,7 +30,7 @@ def _bare(td, width):
         msp = doc.modelspace()
         msp.add_line((0, 0), (width, 0))
         msp.add_line((0, 10), (width, 10))
-    return make_dxf_doc(td, "M.dxf", build)
+    return make_dxf_doc(td, "M-gko-.dxf", build)
 
 
 def _board(path, board_width=250.0):
@@ -84,7 +84,7 @@ class TestNoFallbackToBbox(unittest.TestCase):
             msp.add_lwpolyline([(0, 0), (250, 0), (250, 260), (0, 260)], close=True)
             msp.add_blockref("PINS", (0, 0))
         with tempfile.TemporaryDirectory() as td:
-            path = make_dxf_doc(td, "M.dxf", build)
+            path = make_dxf_doc(td, "M-gko-.dxf", build)
             _result, detail = _board(path)
         self.assertEqual(detail.verdict, "pass")
         self.assertIn("四角孔距 245.00mm", detail.evidence)

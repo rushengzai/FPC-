@@ -27,7 +27,7 @@ def _build(td, pins, width=250.0, height=260.0):
         msp.add_lwpolyline([(0, 0), (width, 0), (width, height), (0, height)], close=True)
         for x, y in pins:
             msp.add_circle((x, y), 1.0)
-    return make_dxf_doc(td, "M.dxf", build)
+    return make_dxf_doc(td, "M-gko-.dxf", build)
 
 
 def _board(path, board_width=250.0):
@@ -82,7 +82,7 @@ class TestOrderBoardWidth(unittest.TestCase):
             msp.add_line((0, 0), (504.2, 0))
             msp.add_line((0, 10), (504.2, 10))
         with tempfile.TemporaryDirectory() as td:
-            path = make_dxf_doc(td, "M.dxf", build)
+            path = make_dxf_doc(td, "M-gko-.dxf", build)
             _result, detail = _board(path)
         self.assertEqual(detail.verdict, "fail")
         self.assertIn("板宽无法从本图确认", detail.evidence)

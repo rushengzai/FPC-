@@ -20,7 +20,7 @@ def _build(td, pins):
         msp.add_lwpolyline([(0, 0), (250, 0), (250, 160), (0, 160)], close=True)
         for x, y in pins:
             msp.add_circle((x, y), 1.0)
-    return make_dxf_doc(td, "M.dxf", build)
+    return make_dxf_doc(td, "M-gko-.dxf", build)
 
 
 def _board(path):
