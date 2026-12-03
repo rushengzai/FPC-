@@ -161,6 +161,35 @@ class TestQmlPreviewScene(unittest.TestCase):
                 self.assertIsNotNone(third)
                 self.assertEqual(loader.call_count, 2)
 
+    def test_error_jg_preview_scene_includes_issue_marker(self):
+        import tempfile
+        from core.models import FileResult, Issue
+        from helpers import make_dxf_doc
+
+        with tempfile.TemporaryDirectory() as td:
+            source = make_dxf_doc(
+                td,
+                "review.dxf",
+                lambda doc: doc.modelspace().add_line((0, 0), (20, 10)),
+            )
+            bridge = self._bridge()
+            result = FileResult(
+                model="M1",
+                version="A0",
+                path=Path(source),
+                kind="jg",
+                status="error",
+                issues=[Issue("error", "需人工复核", [(10.0, 20.0)])],
+            )
+            bridge._results = [result]
+            bridge.files.set_results([result])
+            bridge.selectRow(0)
+
+            self.assertTrue(bridge.hasPreviewScene)
+            scene = bridge.get_vector_scene("preview")
+            self.assertIsNotNone(scene)
+            self.assertIn((10.0, 20.0), scene.markers)
+
     def test_preview_scene_only_applies_to_bad_jg_and_revision_refreshes(self):
         import tempfile
         from helpers import make_dxf_doc

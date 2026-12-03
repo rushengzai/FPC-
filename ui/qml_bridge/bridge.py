@@ -448,7 +448,7 @@ class AppBridge(QObject):
         if key != "preview" or not self._has_preview_scene:
             return None
         result = self._current_result()
-        if result is None or result.kind != "jg" or result.status != "bad":
+        if result is None or result.kind != "jg" or result.status not in ("bad", "error"):
             return None
         try:
             stat = Path(result.path).stat()
@@ -509,7 +509,8 @@ class AppBridge(QObject):
         result = self.files.result_at(row)
         self.checks.set_checks(result.checks if result is not None else [])
         self._has_preview_scene = bool(
-            result is not None and result.kind == "jg" and result.status == "bad")
+            result is not None and result.kind == "jg" and
+            result.status in ("bad", "error"))
         self._preview_scene_revision += 1
         self.currentChanged.emit()
 
