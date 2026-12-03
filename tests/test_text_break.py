@@ -49,6 +49,34 @@ def _line_glyph(msp):
     msp.add_arc((95, 97.5), 1.5, 0, 180)
 
 
+def _edge_glyph(msp, side="top", radius=0.25):
+    """五字符、0.6mm 步距、1.2mm 字距的板边点阵字。"""
+    msp.add_lwpolyline([(0, 0), (250, 0), (250, 150), (0, 150)], close=True)
+    if radius <= 0.1:
+        x_step, y_step = 0.3, 0.45
+        pattern = [(x * x_step, y * y_step)
+                   for x in range(4) for y in range(4)]
+        char_count, char_step = 9, 1.8
+    else:
+        x_step = y_step = 0.6
+        pattern = [(x * x_step, y * y_step) for x, y in (
+            (0, 0), (1, 0), (0, 1), (1, 1), (0, 2), (1, 2), (0, 3), (1, 3))]
+        char_count, char_step = 5, 3.0
+    points = []
+    for char in range(char_count):
+        points.extend((x + char * char_step, y) for x, y in pattern)
+    if side == "top":
+        points = [(x + 100.0, y + 145.0) for x, y in points]
+    elif side == "bottom":
+        points = [(x + 100.0, y + 1.0) for x, y in points]
+    elif side == "left":
+        points = [(y + 1.0, x + 60.0) for x, y in points]
+    else:
+        points = [(y + 245.0, x + 60.0) for x, y in points]
+    for x, y in points:
+        msp.add_circle((x, y), radius)
+
+
 class TestTextBreakRule(unittest.TestCase):
     """用例 1~10：判定顺序、顶部带统计、大圆容忍、错误路径。"""
 
@@ -225,6 +253,92 @@ class TestTextBreakRule(unittest.TestCase):
         self.assertEqual([i.rule for i in issues], ["error"])
         self.assertIn("图形覆盖不足", issues[0].message)
         self.assertIn("文字打散检查需人工确认", issues[0].message)
+
+    def test_r025_realistic_glyph_passes_with_decoy_holes(self):
+        def build(msp):
+            _edge_glyph(msp, "top", 0.25)
+            for radius in (0.5, 0.75, 1.5):
+                msp.add_circle((20.0 + radius, 75.0), radius)
+
+        with tempfile.TemporaryDirectory() as td:
+            path = make_dxf(td, "M-ct-r025.dxf", build)
+            issues, evidence = checks._text_break_from_doc(_load(path))
+        self.assertEqual(issues, [])
+        self.assertIn("r=0.25mm", evidence)
+        self.assertIn("空心小圆", evidence)
+        self.assertIn("40", evidence)
+
+    def test_boundary_marker_radii_pass_and_out_of_range_radii_fail(self):
+        for radius in (0.10, 0.35):
+            with self.subTest(radius=radius), tempfile.TemporaryDirectory() as td:
+                path = make_dxf(td, "M-ct-boundary.dxf",
+                                lambda msp, r=radius: _edge_glyph(msp, "top", r))
+                self.assertEqual(checks.check_text_break(path), [])
+        for radius in (0.05, 0.50):
+            with self.subTest(radius=radius), tempfile.TemporaryDirectory() as td:
+                path = make_dxf(td, "M-ct-outside.dxf",
+                                lambda msp, r=radius: _edge_glyph(msp, "top", r))
+                self.assertTrue(checks.check_text_break(path))
+
+    def test_all_four_board_edges_are_supported(self):
+        for side in ("top", "bottom", "left", "right"):
+            with self.subTest(side=side), tempfile.TemporaryDirectory() as td:
+                path = make_dxf(td, "M-ct-%s.dxf" % side,
+                                lambda msp, s=side: _edge_glyph(msp, s, 0.25))
+                issues, evidence = checks._text_break_from_doc(_load(path))
+            self.assertEqual(issues, [])
+            self.assertIn({"top": "顶部横排", "bottom": "底部横排",
+                           "left": "左侧竖排", "right": "右侧竖排"}[side], evidence)
+
+    def test_unsorted_edge_uniform_holes_report_regular_grid_reason(self):
+        def build(msp):
+            msp.add_lwpolyline([(0, 0), (250, 0), (250, 180), (0, 180)], close=True)
+            points = [(20 + index * 3.0, 168.0) for index in range(34)]
+            points.append((50.0, 157.0))
+            for point in [points[0]] + points[2:-1] + [points[1], points[-1]]:
+                msp.add_circle(point, 0.25)
+
+        with tempfile.TemporaryDirectory() as td:
+            path = make_dxf(td, "M-ct-unsorted-edge.dxf", build)
+            issues = checks.check_text_break(path)
+
+        self.assertEqual([issue.rule for issue in issues], ["text_break"])
+        self.assertIn("35 个空心小圆", issues[0].message)
+        self.assertIn("没有字符结构", issues[0].message)
+
+    def test_interior_and_uniform_or_sparse_holes_fail(self):
+        def interior(msp):
+            msp.add_lwpolyline([(0, 0), (250, 0), (250, 150), (0, 150)], close=True)
+            for i in range(40):
+                msp.add_circle((100.0 + (i % 8) * 0.6, 60.0 + (i // 8) * 0.6), 0.25)
+
+        def uniform(msp):
+            msp.add_lwpolyline([(0, 0), (250, 0), (250, 150), (0, 150)], close=True)
+            for i in range(10):
+                for j in range(5):
+                    msp.add_circle((100.0 + i * 1.2, 145.0 + j * 0.5), 0.25)
+
+        def sparse(msp):
+            msp.add_lwpolyline([(0, 0), (250, 0), (250, 150), (0, 150)], close=True)
+            for i in range(40):
+                msp.add_circle((5.0 + i * 5.0, 145.0), 0.25)
+
+        for build in (interior, uniform, sparse):
+            with self.subTest(build=build.__name__), tempfile.TemporaryDirectory() as td:
+                path = make_dxf(td, "M-ct-negative.dxf", build)
+                issues = checks.check_text_break(path)
+            self.assertEqual([issue.rule for issue in issues], ["text_break"])
+
+    def test_visible_text_fails_even_with_valid_glyphs(self):
+        def build(msp):
+            _edge_glyph(msp, "top", 0.25)
+            msp.add_text("UNEXPLODED", height=4.0, dxfattribs={"insert": (20, 120)})
+
+        with tempfile.TemporaryDirectory() as td:
+            path = make_dxf(td, "M-ct-text-and-glyph.dxf", build)
+            issues = checks.check_text_break(path)
+        self.assertEqual([issue.rule for issue in issues], ["text_break"])
+        self.assertIn("TEXT/MTEXT", issues[0].message)
 
 
 class TestTextBreakServiceScope(unittest.TestCase):
