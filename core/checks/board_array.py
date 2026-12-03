@@ -9,6 +9,7 @@ import config
 from ..models import Issue
 from .dxf_io import (
     _bbox,
+    _entity_points,
     _iter_all_entities,
     _iter_entities,
     _parse_error,
@@ -66,198 +67,330 @@ def _largest_cluster(values, gap):
     return best[1], best[2]
 
 
-def _polyline_array_gap_from_groups(groups):
-    """检测重复闭合轮廓阵列中的缺失单元。"""
-    for _shape, points in groups.items():
-        if len(points) < POLYLINE_ARRAY_MIN:
-            continue
-        columns, _gap_x = _grid_axis([point[0] for point in points], POLYLINE_ARRAY_TOL)
-        rows, _gap_y = _grid_axis([point[1] for point in points], POLYLINE_ARRAY_TOL)
-        if len(columns) < 3 or len(rows) < 3:
-            continue
-        expected = len(columns) * len(rows)
-        if len(points) / expected < 0.90:
-            continue
+def _cluster_axis_1d(values, tol=0.45, require_support=True):
+    """Cluster one coordinate axis and return ``(centers, members)``."""
+    runs = []
+    for value in sorted(float(v) for v in values):
+        if runs and value - runs[-1][-1] <= tol:
+            runs[-1].append(value)
+        else:
+            runs.append([value])
+    if require_support:
+        runs = [run for run in runs if len(run) >= 2]
+    centers = [sum(run) / len(run) for run in runs]
+    return centers, [len(run) for run in runs]
 
-        present = set()
-        for x, y in points:
-            column = min(range(len(columns)), key=lambda index: abs(columns[index] - x))
-            row = min(range(len(rows)), key=lambda index: abs(rows[index] - y))
-            if (abs(columns[column] - x) <= POLYLINE_ARRAY_TOL and
-                    abs(rows[row] - y) <= POLYLINE_ARRAY_TOL):
-                present.add((column, row))
-        missing = [(column, row)
-                   for column in range(len(columns))
-                   for row in range(len(rows))
-                   if (column, row) not in present]
-        if not missing or len(missing) > max(8, expected * 0.10):
-            continue
 
-        internal = [
-            (column, row) for column, row in missing
-            if 0 < column < len(columns) - 1 and 0 < row < len(rows) - 1
-        ]
-        if not internal:
+def _prune_sparse_axis(items, axis, tol=0.45):
+    values = [item[axis] for item in items]
+    centers, _counts = _cluster_axis_1d(values, tol, require_support=True)
+    if len(centers) < 3:
+        return centers
+    counts = [sum(abs(item[axis] - center) <= tol for item in items)
+              for center in centers]
+    median = sorted(counts)[len(counts) // 2]
+    threshold = max(2.0, median * 0.40)
+    return [center for center, count in zip(centers, counts)
+            if count >= threshold]
+
+
+def _feature_rep_span(items):
+    spans = [max(float(item[2]), float(item[3])) for item in items]
+    return sorted(spans)[len(spans) // 2] if spans else 0.0
+
+
+def _assign_grid(items, cols, rows, tol=0.45):
+    present = set()
+    for item in items:
+        x, y = item[0], item[1]
+        ci = min(range(len(cols)), key=lambda index: abs(cols[index] - x))
+        rj = min(range(len(rows)), key=lambda index: abs(rows[index] - y))
+        if abs(cols[ci] - x) <= tol and abs(rows[rj] - y) <= tol:
+            present.add((ci, rj))
+    return present
+
+
+def _candidate_2d(key, items, tol=0.45):
+    if len(items) < 6:
+        return None
+    cols = _prune_sparse_axis(items, 0, tol)
+    rows = _prune_sparse_axis(items, 1, tol)
+    if len(cols) < 2 or len(rows) < 2:
+        return None
+    expected = len(cols) * len(rows)
+    if expected < 6:
+        return None
+    present = _assign_grid(items, cols, rows, tol)
+    occupancy = len(present) / float(expected)
+    if occupancy < 0.85 or len(present) >= expected:
+        return None
+    missing = [(ci, rj) for ci in range(len(cols)) for rj in range(len(rows))
+               if (ci, rj) not in present]
+    if not missing or len(missing) > max(6, int(expected * 0.15)):
+        return None
+    selected = []
+    cell_full_lines = []
+    for ci, rj in missing:
+        row_present = sum((column, rj) in present for column in range(len(cols)))
+        col_present = sum((ci, row) in present for row in range(len(rows)))
+        row_fill = (row_present / float(len(cols) - 1)
+                    if len(cols) > 1 else 0.0)
+        col_fill = (col_present / float(len(rows) - 1)
+                    if len(rows) > 1 else 0.0)
+        if row_fill >= 0.75 and col_fill >= 0.75:
+            selected.append((ci, rj))
+            cell_full_lines.append(
+                row_present == len(cols) - 1 and col_present == len(rows) - 1)
+    if not selected:
+        return None
+    return {
+        "key": key,
+        "cols": tuple(cols),
+        "rows": tuple(rows),
+        "missing": tuple(selected),
+        "points": tuple((cols[ci], rows[rj]) for ci, rj in selected),
+        "cell_full_lines": tuple(cell_full_lines),
+        "occupancy": occupancy,
+        "rep_span": _feature_rep_span(items),
+        "gap_x": (cols[-1] - cols[0]) / max(1, len(cols) - 1),
+        "gap_y": (rows[-1] - rows[0]) / max(1, len(rows) - 1),
+        "large_full_lines": all(
+            sum((column, rj) in present for column in range(len(cols))) == len(cols) - 1
+            for _ci, rj in selected) and all(
+            sum((ci, row) in present for row in range(len(rows))) == len(rows) - 1
+            for ci, _rj in selected),
+    }
+
+
+def _candidate_1d(key, items, tol=0.45):
+    if len(items) < 4:
+        return None
+    cols, _ = _cluster_axis_1d([item[0] for item in items], tol, False)
+    rows, _ = _cluster_axis_1d([item[1] for item in items], tol, False)
+    horizontal = len(cols) >= 4 and len(rows) == 1
+    vertical = len(rows) >= 4 and len(cols) == 1
+    if not (horizontal or vertical):
+        return None
+    axis = cols if horizontal else rows
+    axis.sort()
+    diffs = [right - left for left, right in zip(axis, axis[1:])]
+    pitch = sorted(diffs)[len(diffs) // 2]
+    if pitch <= 1.0:
+        return None
+    regular = [diff for diff in diffs if 0.95 * pitch <= diff <= 1.05 * pitch]
+    if len(regular) / float(len(diffs)) < 0.60:
+        return None
+    complete_axis = [axis[0]]
+    missing_slots = []
+    for index in range(1, len(axis)):
+        prev_val = axis[index - 1]
+        cur_val = axis[index]
+        gap = cur_val - prev_val
+        if abs(gap - 2.0 * pitch) <= max(0.6, 0.08 * pitch):
+            mid = (prev_val + cur_val) / 2.0
+            complete_axis.append(mid)
+            missing_slots.append((len(complete_axis) - 1, mid))
+        else:
+            while cur_val - complete_axis[-1] > 1.5 * pitch:
+                complete_axis.append(complete_axis[-1] + pitch)
+        complete_axis.append(cur_val)
+    if not missing_slots:
+        return None
+    if horizontal:
+        points = tuple((mid, rows[0]) for _slot, mid in missing_slots)
+        cells = tuple((slot, 0) for slot, _mid in missing_slots)
+        shape = (len(complete_axis), 1)
+        complete_cols = complete_axis
+        complete_rows = rows
+    else:
+        points = tuple((cols[0], mid) for _slot, mid in missing_slots)
+        cells = tuple((0, slot) for slot, _mid in missing_slots)
+        shape = (1, len(complete_axis))
+        complete_cols = cols
+        complete_rows = complete_axis
+    if _feature_rep_span(items) < 5.0:
+        return None
+    return {
+        "key": key,
+        "cols": tuple(complete_cols if horizontal else cols),
+        "rows": tuple(rows if horizontal else complete_rows),
+        "missing": cells,
+        "points": points,
+        "occupancy": len(items) / float(shape[0] * shape[1]),
+        "rep_span": _feature_rep_span(items),
+        "gap_x": pitch if horizontal else 0.0,
+        "gap_y": 0.0 if horizontal else pitch,
+        "large_full_lines": False,
+        "one_d": True,
+    }
+
+
+def _detect_2d_array_gaps(key, items, tol=0.45):
+    return _candidate_2d(key, items, tol)
+
+
+def _detect_1d_array_gaps(key, items, tol=0.45):
+    return _candidate_1d(key, items, tol)
+
+
+def _collect_array_feature_groups(doc):
+    edge_pins = _board_edge_pin_points(doc)
+    visible_points = []
+    groups = defaultdict(list)
+    for entity in _iter_entities(doc):
+        kind = entity.dxftype()
+        try:
+            entity_points = _entity_points(entity) or []
+            visible_points.extend((float(point[0]), float(point[1]))
+                                  for point in entity_points)
+            if kind == "LWPOLYLINE":
+                points = list(entity.get_points())
+                if len(points) < 2:
+                    continue
+                xs = [float(point[0]) for point in points]
+                ys = [float(point[1]) for point in points]
+                xmin, xmax = min(xs), max(xs)
+                ymin, ymax = min(ys), max(ys)
+                width, height = xmax - xmin, ymax - ymin
+                if max(width, height) < 0.5 or max(width, height) >= 200.0:
+                    continue
+                key = ("LW", bool(getattr(entity, "closed", False)), len(points),
+                       round(width, 1), round(height, 1))
+                groups[key].append(((xmin + xmax) / 2.0,
+                                    (ymin + ymax) / 2.0, width, height))
+            elif kind == "LINE":
+                start, end = entity.dxf.start, entity.dxf.end
+                dx, dy = abs(float(end.x) - float(start.x)), abs(float(end.y) - float(start.y))
+                length = math.hypot(dx, dy)
+                if length < 0.5 or length >= 200.0:
+                    continue
+                key = ("LINE", round(dx, 1), round(dy, 1))
+                groups[key].append(((float(start.x) + float(end.x)) / 2.0,
+                                    (float(start.y) + float(end.y)) / 2.0, dx, dy))
+            elif kind == "ARC":
+                radius = float(entity.dxf.radius)
+                if radius < 0.2 or radius >= 100.0:
+                    continue
+                span = (float(entity.dxf.end_angle) - float(entity.dxf.start_angle)) % 360.0
+                center = entity.dxf.center
+                key = ("ARC", round(radius, 2), int(round(span / 5.0) * 5))
+                groups[key].append((float(center.x), float(center.y),
+                                    2.0 * radius, 2.0 * radius))
+            elif kind == "CIRCLE":
+                radius = float(entity.dxf.radius)
+                center = entity.dxf.center
+                point = (round(float(center.x), 6), round(float(center.y), 6))
+                if radius <= 0.35 or point in edge_pins:
+                    continue
+                key = ("CIRCLE", round(radius, 2))
+                groups[key].append((float(center.x), float(center.y),
+                                    2.0 * radius, 2.0 * radius))
+        except Exception:
             continue
-        column, row = internal[0]
-        label = f"第 {column + 1} 列第 {row + 1} 行（{columns[column]:.2f}, {rows[row]:.2f}）"
-        return Issue("board", f"整板阵列缺一组图形：{label}",
-                     [(columns[column], rows[row])])
-    return None
+    if visible_points:
+        xmin, ymin, xmax, ymax = _bbox(visible_points)
+        board_w, board_h = xmax - xmin, ymax - ymin
+        for key in list(groups):
+            groups[key] = [item for item in groups[key]
+                           if not (item[2] >= board_w * 0.85 or
+                                   item[3] >= board_h * 0.85)]
+            if not groups[key]:
+                del groups[key]
+    return groups
+
+
+def _detect_array_candidates(groups):
+    candidates = []
+    for key, items in groups.items():
+        candidate = _detect_2d_array_gaps(key, items)
+        if candidate is None:
+            candidate = _detect_1d_array_gaps(key, items)
+        if candidate is not None:
+            candidates.append(candidate)
+    return candidates
+
+
+def _candidate_vote_count(candidate, candidates):
+    if candidate.get("one_d"):
+        threshold = max(25.0, min(value for value in (candidate["gap_x"], candidate["gap_y"]) if value > 0) * 0.65)
+    else:
+        threshold = max(25.0, min(candidate["gap_x"], candidate["gap_y"]) * 0.65)
+    vote = 1
+    for other in candidates:
+        if other is candidate or other.get("key") == candidate.get("key"):
+            continue
+        if any(math.hypot(x - ox, y - oy) <= threshold
+               for x, y in candidate["points"] for ox, oy in other["points"]):
+            vote += 1
+        elif (len(candidate["cols"]) == len(other["cols"]) and
+              len(candidate["rows"]) == len(other["rows"]) and
+              set(candidate["missing"]) & set(other["missing"])):
+            vote += 1
+    return vote
+
+
+def _select_primary_gap_issue(candidates):
+    confirmed = []
+    for candidate in candidates:
+        vote_count = _candidate_vote_count(candidate, candidates)
+        if candidate.get("one_d"):
+            if vote_count < 2 and candidate["rep_span"] < 10.0:
+                continue
+        else:
+            filtered = []
+            filtered_points = []
+            for missing, point, cell_full in zip(
+                    candidate["missing"], candidate["points"],
+                    candidate.get("cell_full_lines", ())):
+                ci, rj = missing
+                is_edge = (ci in (0, len(candidate["cols"]) - 1) or
+                           rj in (0, len(candidate["rows"]) - 1))
+                if (not is_edge or vote_count >= 2 or
+                        (candidate["rep_span"] >= 10.0 and
+                         candidate["occupancy"] >= 0.90 and cell_full)):
+                    filtered.append(missing)
+                    filtered_points.append(point)
+            if not filtered:
+                continue
+            candidate = dict(candidate)
+            candidate["missing"] = tuple(filtered)
+            candidate["points"] = tuple(filtered_points)
+        candidate = dict(candidate)
+        candidate["vote_count"] = vote_count
+        confirmed.append(candidate)
+    if not confirmed:
+        return None
+    primary = max(confirmed, key=lambda item: (
+        _candidate_vote_count(item, confirmed), item["rep_span"],
+        item["occupancy"], len(item["missing"])))
+    points = list(primary["points"])
+    points = points[:20]
+    cols = len(primary["cols"])
+    rows = len(primary["rows"])
+    labels = []
+    for (ci, rj), point in zip(primary["missing"], points):
+        labels.append(f"第 {ci + 1} 列第 {rj + 1} 行（{point[0]:.2f}, {point[1]:.2f}）")
+    if len(labels) == 1:
+        if (primary["key"][0] == "CIRCLE" and
+                primary["rep_span"] < 10.0):
+            return Issue("board", f"阵列单元缺少重复特征：{labels[0]}", points)
+        vote_text = (f"，{primary['vote_count']} 组特征确认"
+                     if primary["vote_count"] >= 2 else "")
+        message = f"整板阵列缺一组图形（{cols}×{rows} 阵列{vote_text}）：{labels[0]}"
+    else:
+        summary = "、".join(labels[:3])
+        if len(labels) > 3:
+            summary += f"等共 {len(labels)} 处"
+        message = f"整板阵列缺一组图形（{cols}×{rows} 阵列）：{summary}"
+    return Issue("board", message, points)
 
 
 def _array_gap_from_doc(doc):
-    """检测规则阵列内部的空位和局部缺图；无法建立阵列时返回 None。
-
-    以高频重复的圆（同一半径、规则行列）作为单元锚点；只在锚点网格内部
-    缺失且四邻完整时判确定缺失，其余情况标疑似（不判不合格）。
-    """
+    """Detect missing cells in repeated geometry without orientation assumptions."""
     if doc is None:
         return None
-    edge_pin_points = _board_edge_pin_points(doc)
-    circles = []
-    other_points = []
-    polyline_groups = defaultdict(list)
-    for e in _iter_entities(doc):
-        kind = e.dxftype()
-        try:
-            if kind == "CIRCLE":
-                c = e.dxf.center
-                point = (round(float(c.x), 6), round(float(c.y), 6))
-                if point in edge_pin_points:
-                    continue
-                circles.append((round(float(e.dxf.radius), 3), c.x, c.y))
-                other_points.append((c.x, c.y))
-            elif kind == "LINE":
-                other_points.append((e.dxf.start.x, e.dxf.start.y))
-                other_points.append((e.dxf.end.x, e.dxf.end.y))
-            elif kind == "LWPOLYLINE":
-                points = list(e.get_points())
-                for p in points:
-                    other_points.append((p[0], p[1]))
-                if len(points) >= 4 and bool(getattr(e, "closed", False)):
-                    xs = [float(point[0]) for point in points]
-                    ys = [float(point[1]) for point in points]
-                    key = (len(points), round(max(xs) - min(xs), 2),
-                           round(max(ys) - min(ys), 2))
-                    polyline_groups[key].append((sum(xs) / len(xs), sum(ys) / len(ys)))
-            elif kind == "ARC":
-                other_points.append((e.dxf.center.x, e.dxf.center.y))
-        except Exception:
-            continue
-    polyline_issue = _polyline_array_gap_from_groups(polyline_groups)
-    if polyline_issue is not None:
-        return polyline_issue
-    if not circles:
-        return None
-    by_radius = defaultdict(list)
-    for r, x, y in circles:
-        by_radius[r].append((x, y))
-    best_anchor = None
-    for radius, pts in by_radius.items():
-        if len(pts) < ARRAY_MIN_POINTS:
-            continue
-        merged_x, gap_x = _grid_axis([p[0] for p in pts])
-        merged_y, gap_y = _grid_axis([p[1] for p in pts])
-        if len(merged_x) < 3 or len(merged_y) < 3:
-            continue
-        cluster_x = _largest_cluster(merged_x, gap_x)
-        cluster_y = _largest_cluster(merged_y, gap_y)
-        if cluster_x is None or cluster_y is None:
-            continue
-        cols = [v for v in merged_x if cluster_x[0] - ARRAY_MATCH_TOL <= v <= cluster_x[1] + ARRAY_MATCH_TOL]
-        rows = [v for v in merged_y if cluster_y[0] - ARRAY_MATCH_TOL <= v <= cluster_y[1] + ARRAY_MATCH_TOL]
-        if len(cols) < 3 or len(rows) < 3:
-            continue
-        in_grid = [p for p in pts if p[0] in cols or any(abs(p[0] - c) <= ARRAY_MATCH_TOL for c in cols)]
-        in_grid = [p for p in in_grid if any(abs(p[1] - r) <= ARRAY_MATCH_TOL for r in rows)]
-        if len(in_grid) < len(cols) * len(rows) * 0.8:
-            continue
-        score = len(cols) * len(rows)
-        if best_anchor is None or score > best_anchor[0]:
-            best_anchor = (score, radius, cols, rows, in_grid)
-    if best_anchor is None:
-        return None
-    _score, radius, cols, rows, anchors = best_anchor
-    present = set()
-    for x, y in anchors:
-        ci = min(range(len(cols)), key=lambda i: abs(cols[i] - x))
-        rj = min(range(len(rows)), key=lambda j: abs(rows[j] - y))
-        if abs(cols[ci] - x) <= ARRAY_MATCH_TOL and abs(rows[rj] - y) <= ARRAY_MATCH_TOL:
-            present.add((ci, rj))
-    missing = [(i, j) for i in range(len(cols)) for j in range(len(rows)) if (i, j) not in present]
-    if not missing:
-        return None
-    gap_x = (cols[-1] - cols[0]) / max(1, len(cols) - 1)
-    gap_y = (rows[-1] - rows[0]) / max(1, len(rows) - 1)
-    def nearest_index(values, v):
-        best = min(range(len(values)), key=lambda k: abs(values[k] - v))
-        return best if abs(values[best] - v) <= min(gap_x, gap_y) * 0.45 else None
-
-    unit_points = defaultdict(list)
-    for p in other_points:
-        ci = nearest_index(cols, p[0])
-        rj = nearest_index(rows, p[1])
-        if ci is not None and rj is not None:
-            unit_points[(ci, rj)].append(p)
-    if not unit_points:
-        return None
-    template_key = max(unit_points, key=lambda k: len(unit_points[k]))
-    template_anchor = (cols[template_key[0]], rows[template_key[1]])
-    template_offsets = [(p[0] - template_anchor[0], p[1] - template_anchor[1])
-                        for p in unit_points[template_key]]
-    cell = 0.5
-    point_grid = defaultdict(list)
-    for p in other_points:
-        point_grid[(math.floor(p[0] / cell), math.floor(p[1] / cell))].append(p)
-
-    def point_exists(px, py, tol=0.05):
-        gx = math.floor(px / cell)
-        gy = math.floor(py / cell)
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for q in point_grid.get((gx + dx, gy + dy), ()):
-                    if abs(q[0] - px) <= tol and abs(q[1] - py) <= tol:
-                        return True
-        return False
-
-    confirmed = []
-    partial = []
-    suspicious = []
-    for i, j in missing:
-        neighbors = [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)]
-        inner = i > 0 and i < len(cols) - 1 and j > 0 and j < len(rows) - 1
-        complete = all(0 <= a < len(cols) and 0 <= b < len(rows) and (a, b) in present
-                       for a, b in neighbors)
-        cx, cy = cols[i], rows[j]
-        label = f"第 {i + 1} 列第 {j + 1} 行（{cx:.2f}, {cy:.2f}）"
-        matched = sum(1 for ox, oy in template_offsets
-                      if point_exists(cx + ox, cy + oy))
-        ratio = matched / len(template_offsets) if template_offsets else 0.0
-        if inner and complete and ratio < 0.75:
-            confirmed.append(label)
-        elif inner and complete:
-            partial.append(label)
-        else:
-            suspicious.append(label)
-    if confirmed:
-        more = ""
-        if partial:
-            more = "；另有局部缺图 " + "、".join(partial[:3])
-        elif suspicious:
-            more = "；另有疑似空位 " + "、".join(suspicious[:3])
-        return Issue("board",
-                     f"整板阵列缺一组覆盖膜开窗：{confirmed[0]}{more}",
-                     [(cols[missing[0][0]], rows[missing[0][1]])])
-    if partial:
-        return Issue("board",
-                     f"阵列单元缺少重复特征：{'、'.join(partial[:3])}",
-                     [(cols[missing[0][0]], rows[missing[0][1]])])
-    if suspicious:
-        return Issue("board",
-                     f"疑似阵列空位（需复核）：{'、'.join(suspicious[:3])}",
-                     [(cols[missing[0][0]], rows[missing[0][1]])])
-    return None
+    groups = _collect_array_feature_groups(doc)
+    return _select_primary_gap_issue(_detect_array_candidates(groups))
 
 
 def _pins_from_doc(doc):
