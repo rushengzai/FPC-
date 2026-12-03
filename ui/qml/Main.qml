@@ -581,7 +581,7 @@ ApplicationWindow {
                                         Text { Layout.preferredWidth: fileCard.colVerW; text: "版本"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
                                         Text { Layout.fillWidth: true; text: "文件名"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
                                         Text { Layout.preferredWidth: fileCard.colStatusMinW; text: "状态"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true; horizontalAlignment: Text.AlignHCenter }
-                                        Text { Layout.preferredWidth: fileCard.colCheckW; visible: fileCard.width >= 580; text: "检查项"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true; horizontalAlignment: Text.AlignRight }
+                                        Text { Layout.preferredWidth: fileCard.colCheckW; visible: fileCard.width >= 760; text: "检查项"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true; horizontalAlignment: Text.AlignRight }
                                         Item { Layout.preferredWidth: fileCard.colActionW }
                                     }
                                 }
@@ -678,7 +678,7 @@ ApplicationWindow {
                                             Pill { Layout.minimumWidth: fileCard.colStatusMinW; th: win.theme; kind: statusKind; label: statusText }
                                             Text {
                                                 Layout.preferredWidth: fileCard.colCheckW
-                                                visible: fileCard.width >= 580
+                                                visible: fileCard.width >= 760
                                                 text: "共 " + checkTotal + " 项 / 异常 " + issueTotal + " 项"
                                                 color: index === api.currentIndex ? th.textPrimary : th.textSecondary
                                                 font.family: th.fontFamily

@@ -620,7 +620,7 @@ Item {
                         }
                         Text {
                             Layout.preferredWidth: root.colCheckW
-                            visible: deckContainer.width >= 520
+                            visible: deckContainer.width >= 720
                             text: {
                                 if (!cardSlot.hasRow) return ""
                                 var issues = cardSlot.rowObj.issueTotal || 0
