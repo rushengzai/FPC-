@@ -20,17 +20,20 @@ Flickable {
     contentHeight: nestingColumn.implicitHeight + th.gap2Xl * 2
     clip: true
 
+    // 拼版约束模式：auto（自动排布）| height（指定高度）| quantity（指定数量）
+    property string sizingMode: "auto"
+
     function inputsValid() {
         var x = parseFloat(nestingX.text)
         var y = parseFloat(nestingY.text)
         var margin = parseFloat(nestingMargin.text)
         if (!isFinite(x) || !isFinite(y) || !isFinite(margin) || x < 0 || y < 0 || margin < 0)
             return false
-        if (nestingHeight.checked) {
+        if (sizingMode === "height") {
             var height = parseFloat(nestingHeightValue.text)
             return isFinite(height) && height > 0
         }
-        if (nestingQuantity.checked) {
+        if (sizingMode === "quantity") {
             var quantity = parseInt(nestingQuantityValue.text)
             return isFinite(quantity) && quantity > 0 && String(quantity) === nestingQuantityValue.text.trim()
         }
@@ -68,9 +71,9 @@ Flickable {
                     parseFloat(nestingY.text),
                     parseFloat(nestingMargin.text),
                     nestingMirror.checked,
-                    nestingHeight.checked,
+                    root.sizingMode === "height",
                     parseFloat(nestingHeightValue.text),
-                    nestingQuantity.checked,
+                    root.sizingMode === "quantity",
                     parseInt(nestingQuantityValue.text)
                 )
             }
@@ -113,10 +116,71 @@ Flickable {
                 }
                 RowLayout {
                     Layout.fillWidth: true
-                    ToggleField { id: nestingHeight; Layout.preferredWidth: 150; th: root.th; valueText: checked ? "指定高度" : "默认高度"; enabled: !nestingQuantity.checked; onToggled: if (checked) nestingQuantity.checked = false }
-                    InputField { id: nestingHeightValue; Layout.preferredWidth: 120; th: root.th; text: "100"; visible: nestingHeight.checked; enabled: nestingHeight.checked }
-                    ToggleField { id: nestingQuantity; Layout.preferredWidth: 150; th: root.th; valueText: checked ? "指定数量" : "默认数量"; enabled: !nestingHeight.checked; onToggled: if (checked) nestingHeight.checked = false }
-                    InputField { id: nestingQuantityValue; Layout.preferredWidth: 120; th: root.th; text: "10"; visible: nestingQuantity.checked; enabled: nestingQuantity.checked }
+                    spacing: root.th.gapM
+
+                    // 三态互斥分段选择器：自动排布 / 指定高度 / 指定数量
+                    Rectangle {
+                        Layout.preferredHeight: 36
+                        Layout.preferredWidth: sizingSegmentRow.implicitWidth + 8
+                        radius: root.th.radiusControl
+                        color: root.th.surfaceSubtle
+                        border.width: 1
+                        border.color: root.th.border
+
+                        RowLayout {
+                            id: sizingSegmentRow
+                            anchors.centerIn: parent
+                            spacing: root.th.gapXs
+
+                            Repeater {
+                                model: [
+                                    { key: "auto", label: "默认拼满" },
+                                    { key: "height", label: "指定高度" },
+                                    { key: "quantity", label: "指定数量" }
+                                ]
+                                delegate: Rectangle {
+                                    readonly property bool selected: root.sizingMode === modelData.key
+                                    implicitWidth: segLabel.implicitWidth + 20
+                                    implicitHeight: 28
+                                    radius: root.th.radiusControl - 2
+                                    color: selected ? root.th.brandSoft : (segMouse.containsMouse ? root.th.surfaceHover : "transparent")
+                                    border.width: selected ? 1 : 0
+                                    border.color: root.th.brandLine
+
+                                    Text {
+                                        id: segLabel
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        color: selected ? root.th.brandStrong : root.th.textSecondary
+                                        font.family: root.th.fontFamily
+                                        font.pixelSize: root.th.fsBodySmall
+                                        font.bold: selected
+                                    }
+
+                                    MouseArea {
+                                        id: segMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.sizingMode = modelData.key
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        visible: root.sizingMode === "height"
+                        spacing: root.th.gapS
+                        InputField { id: nestingHeightValue; Layout.preferredWidth: 112; th: root.th; text: "100"; enabled: root.sizingMode === "height" }
+                        Text { text: "mm"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
+                    }
+                    RowLayout {
+                        visible: root.sizingMode === "quantity"
+                        spacing: root.th.gapS
+                        InputField { id: nestingQuantityValue; Layout.preferredWidth: 112; th: root.th; text: "10"; enabled: root.sizingMode === "quantity" }
+                        Text { text: "个"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
+                    }
                     Item { Layout.fillWidth: true }
                 }
                 Text {

@@ -8,6 +8,7 @@ Drawer {
     id: root
     property QtObject th
     property var api
+    property var checkData: null
     property real hostWidth: 1360
     property real hostHeight: 860
     property bool darkBackground: true
@@ -35,7 +36,7 @@ Drawer {
     readonly property bool hasAnyPreview: (vectorAvailable && drawerVectorCanvas.hasScene) || (!vectorAvailable && drawerSource !== "")
 
     function syncToCurrent() {
-        if (!api || api.currentStatusKind !== "bad") {
+        if (!api || (api.currentStatusKind !== "bad" && api.currentStatusKind !== "warn")) {
             requested = false
             close()
             return
@@ -84,11 +85,6 @@ Drawer {
                 font.pixelSize: root.th.fsSection
                 font.bold: true
             }
-            AppButton {
-                th: root.th
-                text: root.darkBackground ? "浅色背景" : "深色背景"
-                onClicked: root.toggleBackground()
-            }
             AppButton { th: root.th; text: "关闭"; onClicked: root.close() }
         }
 
@@ -99,6 +95,61 @@ Drawer {
             font.family: root.th.fontFamily
             font.pixelSize: root.th.fsBodySmall
             elide: Text.ElideMiddle
+        }
+
+        // 同屏展示当前文件的异常 / 待复核检查项原因，看图无需折返列表
+        Rectangle {
+            id: issueSummaryBox
+            readonly property bool isBad: !!root.api && root.api.currentStatusKind === "bad"
+            Layout.fillWidth: true
+            implicitHeight: issueSummaryCol.implicitHeight + root.th.gapM
+            visible: issueSummaryCol.implicitHeight > 0
+            radius: root.th.radiusControl
+            color: isBad ? root.th.badBg : root.th.warnBg
+            border.width: 1
+            border.color: isBad
+                          ? Qt.rgba(root.th.badFg.r, root.th.badFg.g, root.th.badFg.b, 0.45)
+                          : Qt.rgba(root.th.warnFg.r, root.th.warnFg.g, root.th.warnFg.b, 0.45)
+
+            ColumnLayout {
+                id: issueSummaryCol
+                anchors {
+                    left: parent.left; right: parent.right
+                    verticalCenter: parent.verticalCenter
+                    leftMargin: root.th.gapM; rightMargin: root.th.gapM
+                }
+                spacing: root.th.gapXs
+
+                Repeater {
+                    model: root.checkData
+                    delegate: RowLayout {
+                        readonly property bool isAbnormal: verdictKind === "bad" || verdictKind === "warn"
+                        visible: isAbnormal
+                        Layout.fillWidth: true
+                        Layout.maximumHeight: isAbnormal ? 48 : 0
+                        spacing: root.th.gapS
+
+                        Text {
+                            text: name + "："
+                            color: root.th.fg(verdictKind)
+                            font.family: root.th.fontFamily
+                            font.pixelSize: root.th.fsCaption
+                            font.bold: true
+                            Layout.alignment: Qt.AlignTop
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: evidence || verdict
+                            color: root.th.textPrimary
+                            font.family: root.th.fontFamily
+                            font.pixelSize: root.th.fsCaption
+                            wrapMode: Text.WordWrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+            }
         }
 
         Rectangle {
@@ -225,6 +276,7 @@ Drawer {
                             { label: "−", action: "out" },
                             { label: "+", action: "in" },
                             { label: "复位", action: "reset" },
+                            { label: root.darkBackground ? "浅底" : "深底", action: "bg" },
                             { label: "全屏", action: "full" }
                         ]
                         delegate: Rectangle {
@@ -252,6 +304,8 @@ Drawer {
                                         drawerVectorCanvas.zoomAtCenter(1.25)
                                     else if (modelData.action === "reset")
                                         drawerVectorCanvas.resetView()
+                                    else if (modelData.action === "bg")
+                                        root.toggleBackground()
                                     else if (modelData.action === "full" && root.api)
                                         root.requestVectorFullscreen("preview", root.vectorRevision)
                                 }

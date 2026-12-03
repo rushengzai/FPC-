@@ -15,9 +15,14 @@ Item {
     property var listView: null
     property var fileData: null
     property int currentIndex: -1
+    property string statusFilter: ""
     property bool enabled: true
     property int maxLayers: 3
     property int scrollBarReserve: 14
+    property int colPartW: 104
+    property int colVerW: 42
+    property int colStatusMinW: 84
+    property int colCheckW: 116
 
     signal cardActivated(int rowIndex)
     signal scrollTopRequested()
@@ -261,33 +266,60 @@ Item {
         if (baseCount >= listView.count)
             progress = 0.0
 
-        var effectiveTotal = baseCount + (progress >= 0.5 ? 1 : 0)
-        if (baseCount === 0 && progress <= 0.03) {
+        // 计算 4 个槽位对应的行索引（兼容按 statusFilter 筛选）
+        var effBaseCount = baseCount
+        var nextIndices = [-1, -1, -1, -1]
+        if (statusFilter === "") {
+            nextIndices = [
+                baseCount - 3,
+                baseCount - 2,
+                baseCount - 1,
+                (progress > 0.03 && baseCount < listView.count) ? baseCount : -1
+            ]
+        } else {
+            var matched = []
+            for (var mi = 0; mi < baseCount; mi++) {
+                var md = _rowDataSafe(mi)
+                if (md && md.statusKind === statusFilter)
+                    matched.push(mi)
+            }
+            effBaseCount = matched.length
+            var transIdx = -1
+            if (progress > 0.03 && baseCount < listView.count) {
+                var td = _rowDataSafe(baseCount)
+                if (td && td.statusKind === statusFilter)
+                    transIdx = baseCount
+                else
+                    progress = 0.0
+            }
+            nextIndices = [
+                effBaseCount >= 3 ? matched[effBaseCount - 3] : -1,
+                effBaseCount >= 2 ? matched[effBaseCount - 2] : -1,
+                effBaseCount >= 1 ? matched[effBaseCount - 1] : -1,
+                transIdx
+            ]
+            if (effBaseCount === 0 && transIdx < 0) {
+                if (stackActive || passedCount !== 0)
+                    resetState()
+                return
+            }
+        }
+
+        var effectiveTotal = effBaseCount + (progress >= 0.5 ? 1 : 0)
+        if (effBaseCount === 0 && progress <= 0.03) {
             if (stackActive || passedCount !== 0)
                 resetState()
             return
         }
 
         // 快滚 / 拖动滚动条 / 翻页跳跃检测：跨越 >= 2 行时触发一帧轻阻尼落位，不排队放逐张动画
-        var jumpDelta = Math.abs(baseCount - _lastBaseCount)
+        var jumpDelta = Math.abs(effBaseCount - _lastBaseCount)
         if (jumpDelta >= 2 && !_jumping) {
             settleAnim.stop()
-            deckContainer.settleOffset = baseCount > _lastBaseCount ? 5.0 : -5.0
+            deckContainer.settleOffset = effBaseCount > _lastBaseCount ? 5.0 : -5.0
             settleAnim.start()
         }
-        _lastBaseCount = baseCount
-
-        // 计算 4 个槽位对应的行索引：
-        // slot 0: baseCount - 3 (退场底层)
-        // slot 1: baseCount - 2 (第 3/2 层)
-        // slot 2: baseCount - 1 (第 2/1 层)
-        // slot 3: baseCount     (正在压入的新最前卡)
-        var nextIndices = [
-            baseCount - 3,
-            baseCount - 2,
-            baseCount - 1,
-            (progress > 0.03 && baseCount < listView.count) ? baseCount : -1
-        ]
+        _lastBaseCount = effBaseCount
 
         var changed = false
         for (var s = 0; s < 4; s++) {
@@ -308,20 +340,20 @@ Item {
         }
 
         // 连续层数高度（1 层 -> 56, 2 层 -> 64, 3+ 层 -> 70）
-        var depthFloat = _clamp(baseCount + progress, 0.0, maxLayers)
+        var depthFloat = _clamp(effBaseCount + progress, 0.0, maxLayers)
         var extraBack = 0.0
         if (depthFloat > 1.0)
             extraBack += Math.min(1.0, depthFloat - 1.0) * stepBack1
         if (depthFloat > 2.0)
             extraBack += Math.min(1.0, depthFloat - 2.0) * stepBack2
 
-        var openFactor = (baseCount === 0) ? _smoothstep(0.03, 0.55, progress) : 1.0
+        var openFactor = (effBaseCount === 0) ? _smoothstep(0.03, 0.55, progress) : 1.0
         currentDeckHeight = topPad + extraBack + cardHeight
         backdropOpacity = openFactor
 
-        passedCount = baseCount
+        passedCount = effBaseCount
         transitionProgress = progress
-        totalStackedCount = Math.max(effectiveTotal, baseCount > 0 ? baseCount : 1)
+        totalStackedCount = Math.max(effectiveTotal, effBaseCount > 0 ? effBaseCount : 1)
         visibleLayerCount = Math.min(maxLayers, totalStackedCount)
         hiddenCount = Math.max(0, totalStackedCount - maxLayers)
         stackActive = true
@@ -355,6 +387,11 @@ Item {
             syncFromList()
     }
 
+    onStatusFilterChanged: {
+        _slotIndices = [-2, -2, -2, -2]
+        syncFromList()
+    }
+
     // 顶部柔和托底遮罩：遮住卡堆圆角缝隙后的滚动文字，底沿 12px 渐隐自然衔接列表
     Item {
         anchors.fill: parent
@@ -364,7 +401,7 @@ Item {
             anchors { left: parent.left; right: parent.right; top: parent.top }
             height: Math.max(0, root.currentDeckHeight)
             color: root.th ? root.th.surface : "#FEFEFE"
-            opacity: root.stackActive ? (0.96 * root.backdropOpacity) : 0
+            opacity: root.stackActive ? root.backdropOpacity : 0
         }
 
         Rectangle {
@@ -538,19 +575,19 @@ Item {
                         opacity: cardSlot.isCurrent ? 1.0 : 0.72
                     }
 
-                    // 卡片内容行（与原列表列序保持一致）
+                    // 卡片内容行（与表头、列表行共享同一列宽栅格，视觉垂直对齐）
                     RowLayout {
                         anchors {
                             left: parent.left
                             right: parent.right
                             verticalCenter: parent.verticalCenter
                             leftMargin: root.th ? root.th.gapM : 12
-                            rightMargin: (cardSlot.isTopFront && root.hiddenCount > 0) ? 96 : (root.th ? root.th.gapM : 12)
+                            rightMargin: (cardSlot.isTopFront && root.hiddenCount > 0) ? 92 : (root.th ? root.th.gapM : 12)
                         }
                         spacing: root.th ? root.th.gapM : 12
 
                         Text {
-                            Layout.preferredWidth: 100
+                            Layout.preferredWidth: root.colPartW
                             text: cardSlot.hasRow ? (cardSlot.rowObj.partNo || "") : ""
                             color: root.th ? root.th.textPrimary : "#151515"
                             font.family: root.th ? root.th.fontFamily : "Microsoft YaHei UI"
@@ -559,7 +596,7 @@ Item {
                             elide: Text.ElideRight
                         }
                         Text {
-                            Layout.preferredWidth: 38
+                            Layout.preferredWidth: root.colVerW
                             text: cardSlot.hasRow ? (cardSlot.rowObj.version || "") : ""
                             color: root.th ? root.th.textSecondary : "#66666A"
                             font.family: root.th ? root.th.fontFamily : "Microsoft YaHei UI"
@@ -576,13 +613,13 @@ Item {
                             elide: Text.ElideMiddle
                         }
                         Pill {
-                            Layout.preferredWidth: 70
+                            Layout.minimumWidth: root.colStatusMinW
                             th: root.th
                             kind: cardSlot.kind
                             label: cardSlot.hasRow ? (cardSlot.rowObj.statusText || "") : ""
                         }
                         Text {
-                            Layout.preferredWidth: 88
+                            Layout.preferredWidth: root.colCheckW
                             visible: deckContainer.width >= 520
                             text: {
                                 if (!cardSlot.hasRow) return ""

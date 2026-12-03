@@ -33,6 +33,51 @@ ApplicationWindow {
     property bool conditionDirty: false
     property bool scanProgressHolding: false
     property var expandedRows: ({})
+    property string statusFilter: ""
+
+    // 统一驱动文件复核页整体右避让（避免抽屉截断顶部筛选卡）
+    property real reviewPreviewReserve: previewDrawer.requested ? previewDrawer.width + th.gapL : 0
+    Behavior on reviewPreviewReserve {
+        NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+    }
+
+    function toggleStatusFilter(kind) {
+        statusFilter = (statusFilter === kind) ? "" : kind
+        fileList.positionViewAtBeginning()
+        Qt.callLater(function() { reviewCardStack.syncFromList() })
+    }
+
+    function nextVisibleRow(fromIndex, delta) {
+        if (!fileData || fileList.count <= 0)
+            return -1
+        var idx = fromIndex
+        for (var step = 0; step < fileList.count; step++) {
+            idx += delta
+            if (idx < 0 || idx >= fileList.count)
+                return fromIndex
+            if (statusFilter === "")
+                return idx
+            var d = fileData.row_data(idx)
+            if (d && d.statusKind === statusFilter)
+                return idx
+        }
+        return fromIndex
+    }
+
+    function reviewSummaryText() {
+        if (!api)
+            return ""
+        if (api.scanning)
+            return "正在扫描文件…"
+        if (api.totalFiles <= 0)
+            return api.summary
+        var text = "共扫描 " + api.totalFiles + " 个文件，合格 " + api.countOk + " 个，不合格 " + api.countBad + " 个"
+        if (api.countWarn > 0)
+            text += "，待复核 " + api.countWarn + " 个"
+        if (api.countNa > 0)
+            text += "，不适用 " + api.countNa + " 个"
+        return text
+    }
 
     readonly property real scanVisualProgress: (api && api.scanProgress !== undefined) ? api.scanProgress : 0
     readonly property bool scanVisualIndeterminate: (api && api.scanIndeterminate !== undefined) ? api.scanIndeterminate : (!!api && api.scanning)
@@ -98,6 +143,7 @@ ApplicationWindow {
         target: fileData
         function onModelReset() {
             win.expandedRows = ({})
+            win.statusFilter = ""
             reviewCardStack.resetState()
         }
     }
@@ -233,7 +279,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 76
                         Layout.leftMargin: th.gapL
-                        Layout.rightMargin: th.gapL
+                        Layout.rightMargin: th.gapL + win.reviewPreviewReserve
                         spacing: th.gapL
 
                         Column {
@@ -283,7 +329,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 92
                         Layout.leftMargin: th.gapL
-                        Layout.rightMargin: th.gapL
+                        Layout.rightMargin: th.gapL + win.reviewPreviewReserve
                         Layout.topMargin: th.gapM
                         Layout.bottomMargin: th.gapM
 
@@ -331,10 +377,8 @@ ApplicationWindow {
                                     valueText: checked ? "连片出货" : "单 PCS 出货"
                                     onToggled: {
                                         api.shippingMode = checked ? "panel" : "single"
-                                        if (api.totalFiles > 0) {
+                                        if (api.totalFiles > 0)
                                             win.conditionDirty = true
-                                            toast.show("条件已更改，请重新扫描")
-                                        }
                                     }
                                 }
                             }
@@ -349,10 +393,8 @@ ApplicationWindow {
                                     valueText: checked ? "250 mm" : "260 mm"
                                     onToggled: {
                                         api.boardWidth = checked ? 250 : 260
-                                        if (api.totalFiles > 0) {
+                                        if (api.totalFiles > 0)
                                             win.conditionDirty = true
-                                            toast.show("条件已更改，请重新扫描")
-                                        }
                                     }
                                 }
                             }
@@ -363,7 +405,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 32
                         Layout.leftMargin: th.gapL
-                        Layout.rightMargin: th.gapL
+                        Layout.rightMargin: th.gapL + win.reviewPreviewReserve
                         Layout.bottomMargin: th.gapM
                         radius: th.radiusControl
                         color: win.conditionDirty ? th.warnBg : th.surfaceSubtle
@@ -386,18 +428,19 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         id: resultsRow
-                        property real previewReserve: previewDrawer.requested ? previewDrawer.width + th.gapL : 0
                         Layout.leftMargin: th.gapL
-                        Layout.rightMargin: th.gapL + previewReserve
+                        Layout.rightMargin: th.gapL + win.reviewPreviewReserve
                         Layout.bottomMargin: th.gapM
                         spacing: th.gapL
-                        Behavior on previewReserve {
-                            NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
-                        }
 
                         Card {
                             id: fileCard
                             th: win.theme
+                            readonly property int colPartW: 104
+                            readonly property int colVerW: 42
+                            readonly property int colStatusMinW: 84
+                            readonly property int colCheckW: 116
+                            readonly property int colActionW: 40
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             Layout.preferredWidth: 620
@@ -417,10 +460,12 @@ ApplicationWindow {
                                         Text { text: "文件清单"; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsSection; font.bold: true }
                                         Text { text: api.currentBreadcrumb || "尚未选择文件"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption }
                                     }
-                                    Column {
-                                        spacing: th.gapXs
-                                        Text { text: api.scannedAt ? "本轮扫描 " + api.scannedAt : "尚未扫描"; color: th.textTertiary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; horizontalAlignment: Text.AlignRight }
-                                        Text { visible: api.scanning; text: win.scanVisualStage || "扫描中…"; color: th.brand; font.family: th.fontFamily; font.pixelSize: th.fsCaption; horizontalAlignment: Text.AlignRight }
+                                    Text {
+                                        text: api.scannedAt ? "本轮扫描 " + api.scannedAt : (api.scanning ? "正在扫描" : "尚未扫描")
+                                        color: api.scanning ? th.brand : th.textTertiary
+                                        font.family: th.fontFamily
+                                        font.pixelSize: th.fsCaption
+                                        horizontalAlignment: Text.AlignRight
                                     }
                                 }
 
@@ -432,15 +477,52 @@ ApplicationWindow {
 
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: 42
+                                    Layout.preferredHeight: 44
                                     Layout.leftMargin: th.gapL
                                     Layout.rightMargin: th.gapL
                                     spacing: th.gapS
-                                    Pill { th: win.theme; kind: "ok"; label: api.countOk + " 合格" }
-                                    Pill { th: win.theme; kind: "bad"; label: api.countBad + " 不合格" }
-                                    Pill { th: win.theme; kind: "warn"; label: api.countWarn + " 待复核"; visible: api.countWarn > 0 }
-                                    Pill { th: win.theme; kind: "na"; label: api.countNa + " 不适用"; visible: api.countNa > 0 }
+                                    Pill {
+                                        th: win.theme; kind: "ok"; label: api.countOk + " 合格"
+                                        interactive: api.totalFiles > 0 && !api.scanning
+                                        active: win.statusFilter === "ok"
+                                        onClicked: win.toggleStatusFilter("ok")
+                                    }
+                                    Pill {
+                                        th: win.theme; kind: "bad"; label: api.countBad + " 不合格"
+                                        interactive: api.totalFiles > 0 && !api.scanning
+                                        active: win.statusFilter === "bad"
+                                        onClicked: win.toggleStatusFilter("bad")
+                                    }
+                                    Pill {
+                                        th: win.theme; kind: "warn"; label: api.countWarn + " 待复核"
+                                        visible: api.countWarn > 0
+                                        interactive: api.totalFiles > 0 && !api.scanning
+                                        active: win.statusFilter === "warn"
+                                        onClicked: win.toggleStatusFilter("warn")
+                                    }
+                                    Pill {
+                                        th: win.theme; kind: "na"; label: api.countNa + " 不适用"
+                                        visible: api.countNa > 0
+                                        interactive: api.totalFiles > 0 && !api.scanning
+                                        active: win.statusFilter === "na"
+                                        onClicked: win.toggleStatusFilter("na")
+                                    }
                                     Item { Layout.fillWidth: true }
+                                    Text {
+                                        visible: win.statusFilter !== ""
+                                        text: "显示全部"
+                                        color: clearFilterMouse.containsMouse ? th.brand : th.textSecondary
+                                        font.family: th.fontFamily
+                                        font.pixelSize: th.fsCaption
+                                        font.underline: clearFilterMouse.containsMouse
+                                        MouseArea {
+                                            id: clearFilterMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: win.toggleStatusFilter("")
+                                        }
+                                    }
                                 }
 
                                 // 所有场景（含空列表首次扫描与已有结果重扫）统一在文件清单栏展开花枝进度条
@@ -487,13 +569,20 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: 34
                                     color: th.surfaceSubtle
-                                    Text {
-                                        anchors { left: parent.left; leftMargin: th.gapL; verticalCenter: parent.verticalCenter }
-                                        text: "料号 · 版本 · 文件名 · 状态 · 检查项"
-                                        color: th.textSecondary
-                                        font.family: th.fontFamily
-                                        font.pixelSize: th.fsCaption
-                                        font.bold: true
+                                    RowLayout {
+                                        anchors {
+                                            left: parent.left; right: parent.right
+                                            verticalCenter: parent.verticalCenter
+                                            leftMargin: th.gapL
+                                            rightMargin: th.gapL + 14
+                                        }
+                                        spacing: th.gapM
+                                        Text { Layout.preferredWidth: fileCard.colPartW; text: "料号"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
+                                        Text { Layout.preferredWidth: fileCard.colVerW; text: "版本"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
+                                        Text { Layout.fillWidth: true; text: "文件名"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true }
+                                        Text { Layout.preferredWidth: fileCard.colStatusMinW; text: "状态"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true; horizontalAlignment: Text.AlignHCenter }
+                                        Text { Layout.preferredWidth: fileCard.colCheckW; visible: fileCard.width >= 580; text: "检查项"; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsCaption; font.bold: true; horizontalAlignment: Text.AlignRight }
+                                        Item { Layout.preferredWidth: fileCard.colActionW }
                                     }
                                 }
 
@@ -518,14 +607,18 @@ ApplicationWindow {
                                         var maxScroll = Math.max(0, fileList.contentHeight - fileList.height)
                                         var pageStep = Math.max(64, fileList.height - (reviewCardStack.stackActive ? reviewCardStack.currentDeckHeight : 0) - 32)
                                         if (event.key === Qt.Key_Up) {
-                                            var prevIdx = api.currentIndex > 0 ? (api.currentIndex - 1) : 0
-                                            api.selectRow(prevIdx)
-                                            reviewCardStack.ensureRowVisible(prevIdx)
+                                            var prevIdx = api.currentIndex > 0 ? win.nextVisibleRow(api.currentIndex, -1) : 0
+                                            if (prevIdx >= 0) {
+                                                api.selectRow(prevIdx)
+                                                reviewCardStack.ensureRowVisible(prevIdx)
+                                            }
                                             event.accepted = true
                                         } else if (event.key === Qt.Key_Down) {
-                                            var nextIdx = api.currentIndex < 0 ? 0 : Math.min(fileList.count - 1, api.currentIndex + 1)
-                                            api.selectRow(nextIdx)
-                                            reviewCardStack.ensureRowVisible(nextIdx)
+                                            var nextIdx = api.currentIndex < 0 ? win.nextVisibleRow(-1, 1) : win.nextVisibleRow(api.currentIndex, 1)
+                                            if (nextIdx >= 0) {
+                                                api.selectRow(nextIdx)
+                                                reviewCardStack.ensureRowVisible(nextIdx)
+                                            }
                                             event.accepted = true
                                         } else if (event.key === Qt.Key_PageUp) {
                                             fileList.contentY = Math.max(origin, fileList.contentY - pageStep)
@@ -554,15 +647,20 @@ ApplicationWindow {
                                     delegate: Rectangle {
                                         id: fileRow
                                         width: fileList.width
+                                        readonly property bool rowMatched: win.statusFilter === "" || statusKind === win.statusFilter
                                         property bool expanded: win.isRowExpanded(path)
                                         property int baseHeight: 64
                                         property int detailGap: expanded && checkTotal > 0 ? th.gapS : 0
                                         property int detailHeight: expanded ? detailsViewport.implicitHeight + detailGap : 0
-                                        height: baseHeight + detailHeight
+                                        visible: rowMatched
+                                        height: rowMatched ? (baseHeight + detailHeight) : 0
                                         color: index === api.currentIndex ? th.brandSoft : (rowMouse.containsMouse ? th.surfaceHover : "transparent")
                                         focus: index === api.currentIndex
                                         clip: true
-                                        Behavior on height { NumberAnimation { duration: 190; easing.type: Easing.InOutCubic } }
+                                        Behavior on height {
+                                            enabled: fileRow.rowMatched
+                                            NumberAnimation { duration: 190; easing.type: Easing.InOutCubic }
+                                        }
 
                                         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: th.border }
                                         Rectangle { visible: index === api.currentIndex; width: 3; height: parent.height; color: statusKind === "bad" ? th.badFg : th.brand }
@@ -572,24 +670,26 @@ ApplicationWindow {
                                             anchors { left: parent.left; right: parent.right; top: parent.top }
                                             height: fileRow.baseHeight
                                             anchors.leftMargin: th.gapL
-                                            anchors.rightMargin: th.gapL
+                                            anchors.rightMargin: th.gapL + 14
                                             spacing: th.gapM
-                                            Text { Layout.preferredWidth: 106; text: partNo; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; elide: Text.ElideRight }
-                                            Text { Layout.preferredWidth: 42; text: version; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall }
-                                            Text { Layout.preferredWidth: 170; text: fileName; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; elide: Text.ElideMiddle }
-                                            Pill { Layout.preferredWidth: 74; th: win.theme; kind: statusKind; label: statusText }
+                                            Text { Layout.preferredWidth: fileCard.colPartW; text: partNo; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; elide: Text.ElideRight }
+                                            Text { Layout.preferredWidth: fileCard.colVerW; text: version; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall }
+                                            Text { Layout.fillWidth: true; text: fileName; color: th.textPrimary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; elide: Text.ElideMiddle }
+                                            Pill { Layout.minimumWidth: fileCard.colStatusMinW; th: win.theme; kind: statusKind; label: statusText }
                                             Text {
-                                                Layout.fillWidth: true
+                                                Layout.preferredWidth: fileCard.colCheckW
+                                                visible: fileCard.width >= 580
                                                 text: "共 " + checkTotal + " 项 / 异常 " + issueTotal + " 项"
                                                 color: index === api.currentIndex ? th.textPrimary : th.textSecondary
                                                 font.family: th.fontFamily
                                                 font.pixelSize: th.fsCaption
+                                                horizontalAlignment: Text.AlignRight
                                                 elide: Text.ElideRight
                                             }
                                             Item {
                                                 id: toggleButton
                                                 z: 10
-                                                Layout.preferredWidth: checkTotal > 0 ? 40 : 0
+                                                Layout.preferredWidth: fileCard.colActionW
                                                 Layout.minimumWidth: 0
                                                 Layout.preferredHeight: checkTotal > 0 ? 40 : 0
                                                 visible: checkTotal > 0
@@ -670,7 +770,7 @@ ApplicationWindow {
                                             onClicked: {
                                                 fileList.forceActiveFocus()
                                                 api.selectRow(index)
-                                                if (statusKind === "bad") {
+                                                if (statusKind === "bad" || statusKind === "warn") {
                                                     previewDrawer.syncToCurrent()
                                                 } else {
                                                     previewDrawer.close()
@@ -692,20 +792,20 @@ ApplicationWindow {
                                         }
                                         Keys.onReturnPressed: {
                                             api.selectRow(index)
-                                            if (statusKind === "bad") previewDrawer.syncToCurrent()
+                                            if (statusKind === "bad" || statusKind === "warn") previewDrawer.syncToCurrent()
                                             else previewDrawer.close()
                                         }
                                         Keys.onSpacePressed: {
                                             api.selectRow(index)
-                                            if (statusKind === "bad") previewDrawer.syncToCurrent()
+                                            if (statusKind === "bad" || statusKind === "warn") previewDrawer.syncToCurrent()
                                             else previewDrawer.close()
                                         }
                                     }
 
                                     Text {
                                         anchors.centerIn: parent
-                                        visible: fileList.count === 0
-                                        text: api.scanning ? "正在扫描…" : "尚未扫描"
+                                        visible: fileList.count === 0 && !win.showScanProgress
+                                        text: "尚未扫描"
                                         color: th.textTertiary
                                         font.family: th.fontFamily
                                         font.pixelSize: th.fsBody
@@ -720,6 +820,11 @@ ApplicationWindow {
                                         listView: fileList
                                         fileData: win.fileData
                                         currentIndex: api ? api.currentIndex : -1
+                                        statusFilter: win.statusFilter
+                                        colPartW: fileCard.colPartW
+                                        colVerW: fileCard.colVerW
+                                        colStatusMinW: fileCard.colStatusMinW
+                                        colCheckW: fileCard.colCheckW
                                         enabled: win.activePage === 0 && !win.showScanProgress && (!api || !api.scanning)
                                         onCardActivated: {
                                             if (api)
@@ -737,7 +842,7 @@ ApplicationWindow {
                                     Layout.preferredHeight: 48
                                     Layout.leftMargin: th.gapL
                                     Layout.rightMargin: th.gapL
-                                    Text { Layout.fillWidth: true; text: api.summary; color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; elide: Text.ElideRight }
+                                    Text { Layout.fillWidth: true; text: win.reviewSummaryText(); color: th.textSecondary; font.family: th.fontFamily; font.pixelSize: th.fsBodySmall; elide: Text.ElideRight }
                                 }
                             }
                         }
@@ -782,6 +887,7 @@ ApplicationWindow {
         id: previewDrawer
         th: win.theme
         api: win.api
+        checkData: win.checkData
         hostWidth: win.width
         hostHeight: win.height
         darkBackground: userSettings.previewDarkBackground

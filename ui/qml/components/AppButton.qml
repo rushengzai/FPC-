@@ -17,7 +17,8 @@ Button {
 
     contentItem: Text {
         text: root.text
-        color: root.primary ? root.th.surface : root.th.textSecondary
+        color: !root.enabled ? root.th.textSecondary
+             : (root.primary ? root.th.surface : root.th.textSecondary)
         font: root.font
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
@@ -25,13 +26,13 @@ Button {
 
     background: Rectangle {
         radius: root.th ? root.th.radiusControl : 10
-        color: !root.enabled ? root.th.naBg
+        color: !root.enabled ? root.th.surfaceSubtle
              : root.primary ? (root.pressed ? root.th.brand : root.th.brandStrong)
              : (root.pressed ? root.th.brandSoft : "transparent")
-        border.width: root.primary ? 0 : 1
+        border.width: (root.primary && root.enabled) ? 0 : 1
         border.color: !root.enabled ? root.th.border
                       : (root.hovered || root.activeFocus ? root.th.brand : root.th.borderStrong)
-        opacity: root.enabled ? 1.0 : 0.72
+        opacity: root.enabled ? 1.0 : 0.88
     }
 
     Keys.onReturnPressed: clicked()
