@@ -33,10 +33,6 @@ ApplicationWindow {
     property bool conditionDirty: false
     property bool scanProgressHolding: false
     property var expandedRows: ({})
-    property var stackRows: []
-    property int stackFirstIndex: 0
-    property int stackHiddenCount: 0
-    ListModel { id: stackModel }
 
     readonly property real scanVisualProgress: (api && api.scanProgress !== undefined) ? api.scanProgress : 0
     readonly property bool scanVisualIndeterminate: (api && api.scanIndeterminate !== undefined) ? api.scanIndeterminate : (!!api && api.scanning)
@@ -89,46 +85,7 @@ ApplicationWindow {
         expandedRows = next
         if (next[key])
             fileList.positionViewAtIndex(rowIndex, ListView.Contain)
-    }
-
-    function updateStackRows() {
-        // 只维护当前可视行之前的短窗口，避免长列表滚动时复制整个模型。
-        if (!fileData || !fileList || fileList.count === 0) {
-            stackRows = []
-            stackModel.clear()
-            stackFirstIndex = 0
-            stackHiddenCount = 0
-            return
-        }
-        var first = fileList.indexAt(2, 2)
-        if (first < 0)
-            first = 0
-        var start = Math.max(0, first - 4)
-        var rows = []
-        for (var row = start; row < first; row++)
-            rows.push(fileData.row_data(row))
-        var oldFirst = stackFirstIndex
-        var oldRows = stackRows
-        if (oldRows.length === 0 || Math.abs(first - oldFirst) > 1 || rows.length === 0) {
-            stackModel.clear()
-            for (var initial = 0; initial < rows.length; initial++)
-                stackModel.append(rows[initial])
-        } else if (first > oldFirst) {
-            var drop = Math.min(first - oldFirst, stackModel.count)
-            for (var down = 0; down < drop; down++)
-                stackModel.remove(0)
-            for (var appendIndex = stackModel.count; appendIndex < rows.length; appendIndex++)
-                stackModel.append(rows[appendIndex])
-        } else if (first < oldFirst) {
-            var add = Math.min(oldFirst - first, rows.length)
-            for (var up = add - 1; up >= 0; up--)
-                stackModel.insert(0, rows[up])
-            while (stackModel.count > rows.length)
-                stackModel.remove(stackModel.count - 1)
-        }
-        stackRows = rows
-        stackFirstIndex = first
-        stackHiddenCount = start
+        Qt.callLater(function() { reviewCardStack.syncFromList() })
     }
 
     Component.onCompleted: {
@@ -141,14 +98,8 @@ ApplicationWindow {
         target: fileData
         function onModelReset() {
             win.expandedRows = ({})
-            stackMeasureTimer.restart()
+            reviewCardStack.resetState()
         }
-    }
-
-    Timer {
-        id: stackMeasureTimer
-        interval: 40
-        onTriggered: win.updateStackRows()
     }
 
     Timer {
@@ -559,9 +510,41 @@ ApplicationWindow {
                                     model: fileData
                                     currentIndex: api.currentIndex
                                     boundsBehavior: Flickable.StopAtBounds
-                                    onContentYChanged: stackMeasureTimer.restart()
-                                    onHeightChanged: stackMeasureTimer.restart()
-                                    onCountChanged: stackMeasureTimer.restart()
+                                    activeFocusOnTab: true
+                                    Keys.onPressed: {
+                                        if (fileList.count <= 0)
+                                            return
+                                        var origin = fileList.originY
+                                        var maxScroll = Math.max(0, fileList.contentHeight - fileList.height)
+                                        var pageStep = Math.max(64, fileList.height - (reviewCardStack.stackActive ? reviewCardStack.currentDeckHeight : 0) - 32)
+                                        if (event.key === Qt.Key_Up) {
+                                            var prevIdx = api.currentIndex > 0 ? (api.currentIndex - 1) : 0
+                                            api.selectRow(prevIdx)
+                                            reviewCardStack.ensureRowVisible(prevIdx)
+                                            event.accepted = true
+                                        } else if (event.key === Qt.Key_Down) {
+                                            var nextIdx = api.currentIndex < 0 ? 0 : Math.min(fileList.count - 1, api.currentIndex + 1)
+                                            api.selectRow(nextIdx)
+                                            reviewCardStack.ensureRowVisible(nextIdx)
+                                            event.accepted = true
+                                        } else if (event.key === Qt.Key_PageUp) {
+                                            fileList.contentY = Math.max(origin, fileList.contentY - pageStep)
+                                            event.accepted = true
+                                        } else if (event.key === Qt.Key_PageDown) {
+                                            fileList.contentY = Math.min(origin + maxScroll, fileList.contentY + pageStep)
+                                            event.accepted = true
+                                        } else if (event.key === Qt.Key_Home) {
+                                            fileList.positionViewAtBeginning()
+                                            api.selectRow(0)
+                                            reviewCardStack.syncFromList()
+                                            event.accepted = true
+                                        } else if (event.key === Qt.Key_End) {
+                                            fileList.positionViewAtEnd()
+                                            api.selectRow(fileList.count - 1)
+                                            reviewCardStack.syncFromList()
+                                            event.accepted = true
+                                        }
+                                    }
                                     ScrollBar.vertical: ScrollBar {
                                         policy: ScrollBar.AsNeeded
                                         background: Rectangle { color: th.surfaceSubtle; radius: width / 2 }
@@ -685,6 +668,7 @@ ApplicationWindow {
                                             hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
+                                                fileList.forceActiveFocus()
                                                 api.selectRow(index)
                                                 if (statusKind === "bad") {
                                                     previewDrawer.syncToCurrent()
@@ -728,64 +712,22 @@ ApplicationWindow {
                                     }
                                 }
 
-                                    Rectangle {
-                                        id: stackOverlay
+                                    ReviewCardStack {
+                                        id: reviewCardStack
                                         anchors { left: parent.left; right: parent.right; top: parent.top }
-                                        height: stackRows.length > 0 ? 58 : 0
-                                        visible: stackRows.length > 0
                                         z: 5
-                                        color: th.surface
-                                        border.width: 1
-                                        border.color: th.borderStrong
-                                        clip: true
-                                        Behavior on height { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                                        Item {
-                                            anchors.fill: parent
-                                            anchors.margins: th.gapS
-                                            Repeater {
-                                                model: stackModel
-                                                delegate: Rectangle {
-                                                    property int targetIndex: win.stackFirstIndex - stackRows.length + index
-                                                    width: Math.max(156, stackOverlay.width - th.gapS * 2 - (stackRows.length - 1) * 14)
-                                                    height: parent.height
-                                                    x: index * 14
-                                                    z: index
-                                                    radius: th.radiusControl
-                                                    color: modelData.statusKind === "bad" ? th.badBg : th.surfaceSubtle
-                                                    border.width: targetIndex === api.currentIndex ? 2 : 1
-                                                    border.color: targetIndex === api.currentIndex ? th.brand : (modelData.statusKind === "bad" ? th.badFg : th.border)
-                                                    Behavior on x { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
-                                                    Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-                                                    Text {
-                                                        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: th.gapS; rightMargin: th.gapS }
-                                                        text: modelData.fileName + " · " + modelData.statusText
-                                                        color: th.textPrimary
-                                                        font.family: th.fontFamily
-                                                        font.pixelSize: th.fsCaption
-                                                        elide: Text.ElideMiddle
-                                                    }
-                                                    MouseArea {
-                                                        anchors.fill: parent
-                                                        cursorShape: Qt.PointingHandCursor
-                                                        onClicked: {
-                                                            fileList.positionViewAtIndex(targetIndex, ListView.Beginning)
-                                                            api.selectRow(targetIndex)
-                                                            if (modelData.statusKind === "bad")
-                                                                previewDrawer.syncToCurrent()
-                                                            else
-                                                                previewDrawer.close()
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            Text {
-                                                visible: stackHiddenCount > 0
-                                                text: "+" + stackHiddenCount
-                                                color: th.textTertiary
-                                                font.family: th.fontFamily
-                                                font.pixelSize: th.fsCaption
-                                                anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-                                            }
+                                        th: win.theme
+                                        listView: fileList
+                                        fileData: win.fileData
+                                        currentIndex: api ? api.currentIndex : -1
+                                        enabled: win.activePage === 0 && !win.showScanProgress && (!api || !api.scanning)
+                                        onCardActivated: {
+                                            if (api)
+                                                api.selectRow(rowIndex)
+                                            fileList.forceActiveFocus()
+                                        }
+                                        onScrollTopRequested: {
+                                            fileList.forceActiveFocus()
                                         }
                                     }
                                 }
