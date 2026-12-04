@@ -12,6 +12,7 @@ from typing import Tuple
 from ezdxf.math import Matrix44
 
 from . import checks
+from .checks.geom import UnionFind
 
 
 class NestingError(ValueError):
@@ -37,17 +38,14 @@ class NestingPlan:
 def _read_source(path: Path):
     if not path.exists() or path.suffix.lower() != ".dxf":
         raise NestingError("请选择存在的 DXF 图形文件")
-    try:
-        import ezdxf
-        doc = ezdxf.readfile(str(path))
-    except Exception as exc:
-        raise NestingError("DXF 解析失败：%s" % exc)
+    doc, error = checks.load_dxf(path)
+    if error is not None:
+        raise NestingError("DXF 解析失败：%s" % error) from error
     if any(str(layer.dxf.name).upper() == "FRAME" for layer in doc.layers):
         raise NestingError("文件已经包含 FRAME 层，请选择未拼版的单件图形")
     entities = list(checks._iter_entities(doc))
     if not entities:
         raise NestingError("文件中没有可识别的图形")
-    _reject_multiple_shapes(entities)
     return doc, entities
 
 
@@ -65,24 +63,11 @@ def _entity_boxes(entities):
     return result
 
 
-def _reject_multiple_shapes(entities):
+def _reject_multiple_shapes(boxes):
     """拒绝同一文件中并列的多个外部图形，保留外框内部的孔和细节。"""
-    boxes = _entity_boxes(entities)
     if len(boxes) < 2:
         return
-    parent = list(range(len(boxes)))
-
-    def find(value):
-        while parent[value] != value:
-            parent[value] = parent[parent[value]]
-            value = parent[value]
-        return value
-
-    def union(left, right):
-        left, right = find(left), find(right)
-        if left != right:
-            parent[right] = left
-
+    groups_index = UnionFind(len(boxes))
     tolerance = 0.25
     for left, first in enumerate(boxes):
         for right in range(left + 1, len(boxes)):
@@ -91,10 +76,10 @@ def _reject_multiple_shapes(entities):
                     second[0] <= first[2] + tolerance and
                     first[1] <= second[3] + tolerance and
                     second[1] <= first[3] + tolerance):
-                union(left, right)
+                groups_index.union(left, right)
     groups = {}
     for index, box in enumerate(boxes):
-        root = find(index)
+        root = groups_index.find(index)
         current = groups.setdefault(root, [box[0], box[1], box[2], box[3]])
         current[0] = min(current[0], box[0])
         current[1] = min(current[1], box[1])
@@ -118,6 +103,7 @@ def inspect_source(path: Path) -> tuple[float, float, object, list]:
     doc, entities = _read_source(Path(path))
     # 多实体图形的总边界只取可解析实体，和多图形拒绝逻辑使用同一口径。
     extents = _entity_boxes(entities)
+    _reject_multiple_shapes(extents)
     if not extents:
         raise NestingError("没有可识别的图形边界")
     xmin = min(item[0] for item in extents)
@@ -134,10 +120,10 @@ def inspect_source(path: Path) -> tuple[float, float, object, list]:
 def make_plan(path: Path, spacing_x: float = 2.0, spacing_y: float = 2.0,
               margin: float = 10.0, mirrored: bool = False,
               target_height: float | None = None,
-              target_quantity: int | None = None) -> NestingPlan:
+              target_quantity: int | None = None, source_data=None) -> NestingPlan:
     if spacing_x < 0 or spacing_y < 0 or margin < 0:
         raise NestingError("间距和余量不能为负数")
-    width, height, _source, _extents = inspect_source(Path(path))
+    width, height, _source, _extents = source_data if source_data is not None else inspect_source(Path(path))
     usable_width = 250.0 - margin * 2
     if usable_width <= 0 or width > usable_width + 1e-6:
         raise NestingError("图形宽度超过可用宽度，无法排一行")
@@ -261,6 +247,7 @@ def _add_frame(msp, height, mirrored):
     # FRAME 与定位孔一起生成，导出校验依赖这里固定的 1 个框和 5 个孔。
     points = [(0, 0), (250, 0), (250, height), (0, height)]
     msp.add_lwpolyline(points, close=True, dxfattribs={"layer": "FRAME"})
+    # (237, 5) 是防呆孔。模板孔半径为 1.5mm，检测成品四角定位孔采用约 1.0mm。
     holes = [(5, 5), (245, 5), (5, height - 5), (245, height - 5), (237, 5)]
     if mirrored:
         holes = [(250 - x, y) for x, y in holes]
@@ -268,9 +255,9 @@ def _add_frame(msp, height, mirrored):
         msp.add_circle((x, y), 1.5, dxfattribs={"layer": "FRAME"})
 
 
-def build_document(plan: NestingPlan):
+def build_document(plan: NestingPlan, source_data=None):
     import ezdxf
-    width, height, source, _extents = inspect_source(plan.source)
+    width, height, source, _extents = source_data if source_data is not None else inspect_source(plan.source)
     source_doc, entities, xmin, ymin = source
     doc = ezdxf.new("R2010")
     if not doc.layers.has_entry("FRAME"):
@@ -307,6 +294,7 @@ def plan_and_build_scene(
     target_quantity,
 ) -> Tuple[NestingPlan, object, "VectorScene"]:
     """Build the in-memory nesting document and its vector scene."""
+    source_data = inspect_source(Path(source))
     plan = make_plan(
         Path(source),
         float(spacing_x),
@@ -315,15 +303,16 @@ def plan_and_build_scene(
         bool(mirrored),
         target_height,
         target_quantity,
+        source_data=source_data,
     )
-    doc = build_document(plan)
+    doc = build_document(plan, source_data)
     from .vector_scene import extract_vector_scene
     scene = extract_vector_scene(doc)
     return plan, doc, scene
 
 
-def write_preview(plan: NestingPlan, out_path: Path) -> Path:
-    doc = build_document(plan)
+def write_preview(plan: NestingPlan, out_path: Path, source_data=None) -> Path:
+    doc = build_document(plan, source_data)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     doc.saveas(str(out_path))
     return out_path
@@ -342,6 +331,7 @@ def plan_and_render_preview(
     renderer=None,
 ):
     """生成拼版方案并输出预览文件，返回 (plan, preferred_preview_path, png_path)。"""
+    source_data = inspect_source(Path(source))
     plan = make_plan(
         Path(source),
         float(spacing_x),
@@ -350,11 +340,12 @@ def plan_and_render_preview(
         bool(mirrored),
         target_height,
         target_quantity,
+        source_data=source_data,
     )
     preview_dir = Path(preview_dir)
     # 每次生成使用新文件名，避免 Qt ImageProvider 按 URL 缓存旧位图。
     dxf_path = preview_dir / ("nesting-preview-%d.dxf" % int(revision))
-    write_preview(plan, dxf_path)
+    write_preview(plan, dxf_path, source_data)
     png_path = preview_dir / ("nesting-preview-%d.png" % int(revision))
     if renderer is None:
         from .render import render_dxf as renderer
@@ -367,7 +358,7 @@ def plan_and_render_preview(
     return plan, preferred, rendered
 
 
-def _validate_export(path: Path, plan: NestingPlan):
+def _validate_export(path: Path, plan: NestingPlan, expected_entity_count=None):
     import ezdxf
     try:
         doc = ezdxf.readfile(str(path))
@@ -391,10 +382,10 @@ def _validate_export(path: Path, plan: NestingPlan):
     frame_height = float(frame_box.extmax.y - frame_box.extmin.y)
     if abs(frame_width - plan.board_width) > 1e-5 or abs(frame_height - plan.board_height) > 1e-5:
         raise NestingError("导出校验失败：框尺寸与排版结果不一致")
-    _width, _height, source, _extents = inspect_source(plan.source)
-    source_entities = source[1]
-    expected = len(source_entities) * plan.quantity
-    if len(content_entities) != expected:
+    if expected_entity_count is None:
+        source = inspect_source(plan.source)[2]
+        expected_entity_count = len(source[1]) * plan.quantity
+    if len(content_entities) != expected_entity_count:
         raise NestingError("导出校验失败：图形数量与排版结果不一致")
 
 
@@ -402,7 +393,8 @@ def export_plan(plan: NestingPlan, destination: Path) -> Path:
     destination = Path(destination)
     if destination.suffix.lower() != ".dxf":
         raise NestingError("导出路径必须是 DXF")
-    doc = build_document(plan)
+    source_data = inspect_source(plan.source)
+    doc = build_document(plan, source_data)
     destination.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".fpc-nesting-", suffix=".dxf",
                                      dir=str(destination.parent))
@@ -410,7 +402,7 @@ def export_plan(plan: NestingPlan, destination: Path) -> Path:
     tmp_path = Path(tmp_name)
     try:
         doc.saveas(str(tmp_path))
-        _validate_export(tmp_path, plan)
+        _validate_export(tmp_path, plan, len(source_data[2][1]) * plan.quantity)
         os.replace(str(tmp_path), str(destination))
     except Exception as exc:
         try:

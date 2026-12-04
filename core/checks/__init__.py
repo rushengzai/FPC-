@@ -1,6 +1,6 @@
 """工程检查规则子包。
 
-按领域拆分为 6 个模块（dxf_io、mirror_text、board_array、gerber_drill、connector、duplicates），
+各领域模块共享 geom 中的几何算法。
 本文件重导出全部公开与兼容符号，保持 `core.checks.*` 导入与测试 monkeypatch 行为不变。
 """
 from __future__ import annotations
@@ -10,9 +10,9 @@ import types
 
 import config
 from ..models import Issue
-from . import board_array, connector, duplicates, dxf_io, gerber_drill, mirror_text
+from . import board_array, connector, duplicates, dxf_io, geom, gerber_drill, mirror_text
 
-_SUBMODULES = (dxf_io, mirror_text, board_array, gerber_drill, connector, duplicates)
+_SUBMODULES = (geom, dxf_io, mirror_text, board_array, gerber_drill, connector, duplicates)
 
 for _mod in _SUBMODULES:
     for _name, _value in vars(_mod).items():

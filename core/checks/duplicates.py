@@ -6,6 +6,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from ..models import Issue
+from .geom import iter_grid_pairs
 from .dxf_io import (
     _is_wcs_normal,
     _iter_entities,
@@ -281,33 +282,22 @@ def _dup_find_segments(segments):
 
 def _dup_find_arcs(arcs):
     """圆/弧跨实体重叠：圆心按网格分桶，只查 3×3 邻域，复杂度 O(n + 候选数)。"""
-    grid = defaultdict(list)
-    for idx, arc in enumerate(arcs):
-        key = (int(math.floor(arc[0] / DUP_CENTER_CELL)),
-               int(math.floor(arc[1] / DUP_CENTER_CELL)))
-        grid[key].append(idx)
     pairs = set()
     points = []
-    for idx, arc in enumerate(arcs):
-        gx = int(math.floor(arc[0] / DUP_CENTER_CELL))
-        gy = int(math.floor(arc[1] / DUP_CENTER_CELL))
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for jdx in grid.get((gx + dx, gy + dy), ()):
-                    if jdx <= idx:
-                        continue
-                    other = arcs[jdx]
-                    if arc[5] == other[5]:
-                        continue
-                    pair = ((arc[5], other[5]) if arc[5] < other[5]
-                            else (other[5], arc[5]))
-                    if pair in pairs:
-                        continue
-                    point = _dup_arc_overlap_point(arc, other)
-                    if point is None:
-                        continue
-                    pairs.add(pair)
-                    points.append((pair, point))
+    for idx, jdx in iter_grid_pairs(arcs, DUP_CENTER_CELL):
+        arc = arcs[idx]
+        other = arcs[jdx]
+        if arc[5] == other[5]:
+            continue
+        pair = ((arc[5], other[5]) if arc[5] < other[5]
+                else (other[5], arc[5]))
+        if pair in pairs:
+            continue
+        point = _dup_arc_overlap_point(arc, other)
+        if point is None:
+            continue
+        pairs.add(pair)
+        points.append((pair, point))
     return pairs, points
 
 

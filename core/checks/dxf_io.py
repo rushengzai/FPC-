@@ -161,7 +161,7 @@ def _entity_hidden(doc, e, insert_layer):
     return _layer_hidden(doc, _effective_layer(e, insert_layer))
 
 
-def _iter_entities(doc, unsupported=None, include_hidden=False):
+def _iter_entities(doc, unsupported=None, include_hidden=False, visit_all=None):
     """遍历可见几何：从模型空间出发，遇到 INSERT 递归展开块内实体。
 
     块内实体经 ezdxf 的 virtual_entities() 应用插入点、旋转、x/y/z 缩放、
@@ -173,17 +173,22 @@ def _iter_entities(doc, unsupported=None, include_hidden=False):
     不可见时整块不展开；被过滤的实体不计入 unsupported，也不产生 Issue。
     include_hidden=True 时完全不过滤，供整板检查对比全实体宽度。
     """
+    # 整板尺寸按可见实体计算，定位孔需包含隐藏层；旁路收集可省下一次块展开。
     yield from _iter_entities_in(doc, doc.modelspace(), unsupported, 0, (), None,
-                                 include_hidden)
+                                 include_hidden, visit_all)
 
 
 def _iter_entities_in(doc, entities, unsupported, depth, block_stack,
-                      insert_layer=None, include_hidden=False):
+                      insert_layer=None, include_hidden=False, visit_all=None, parent_hidden=False):
     for e in entities:
-        if not include_hidden and _entity_hidden(doc, e, insert_layer):
+        hidden = parent_hidden or (not include_hidden and _entity_hidden(doc, e, insert_layer))
+        if hidden and visit_all is None:
             continue
         if e.dxftype() != "INSERT":
-            yield e
+            if visit_all is not None:
+                visit_all(e)
+            if not hidden:
+                yield e
             continue
         layer = _effective_layer(e, insert_layer)
         name = ""
@@ -192,17 +197,17 @@ def _iter_entities_in(doc, entities, unsupported, depth, block_stack,
         except Exception:
             pass
         if depth >= _MAX_BLOCK_DEPTH or name in block_stack:
-            _note_unsupported(unsupported, "INSERT(循环引用或嵌套过深)")
+            _note_unsupported(None if hidden else unsupported, "INSERT(循环引用或嵌套过深)")
             continue
         try:
             children = list(e.virtual_entities())
         except Exception:
-            _note_unsupported(unsupported, f"INSERT({name or '?'}无法展开)")
+            _note_unsupported(None if hidden else unsupported, f"INSERT({name or '?'}无法展开)")
             continue
         if not children:
             continue
         yield from _iter_entities_in(doc, children, unsupported, depth + 1,
-                                     block_stack + (name,), layer, include_hidden)
+                                     block_stack + (name,), layer, include_hidden, visit_all, hidden)
 
 
 def _bbox_points(e):
@@ -368,7 +373,7 @@ def _entity_points(e):
     return _vertices_points(e)
 
 
-def _visible_points(doc, unsupported=None, include_hidden=False, seen=None):
+def _visible_points(doc, unsupported=None, include_hidden=False, seen=None, visit_all=None):
     """可见实体的边界点；无法提取边界的几何实体记入 unsupported。
 
     include_hidden=True 时遍历全部实体（不看图层/实体可见性），供整板检查
@@ -376,7 +381,7 @@ def _visible_points(doc, unsupported=None, include_hidden=False, seen=None):
     “空文件”与“图形全部位于关闭/冻结图层”。
     """
     points = []
-    for e in _iter_entities(doc, unsupported, include_hidden=include_hidden):
+    for e in _iter_entities(doc, unsupported, include_hidden=include_hidden, visit_all=visit_all):
         if seen is not None:
             seen["entities"] += 1
         pts = _entity_points(e)
@@ -412,27 +417,6 @@ def load_dxf(path: Path):
         return _read_dxf(path), None
     except Exception as exc:
         return None, _as_transient(exc)
-
-
-def _iter_all_entities(doc):
-    """展开 INSERT 后的实体（块内定位孔也要参与识别）。"""
-    def walk(entities, depth=0):
-        if depth > 8:
-            return
-        for e in entities:
-            if e.dxftype() == "INSERT":
-                try:
-                    children = list(e.virtual_entities())
-                except Exception:
-                    continue
-                yield from walk(children, depth + 1)
-            else:
-                yield e
-
-    try:
-        yield from walk(doc.modelspace())
-    except Exception:
-        return
 
 
 def sibling_dxf_names(parent: Path, cache: dict | None = None) -> tuple:

@@ -4,15 +4,16 @@ from __future__ import annotations
 import math
 from collections import Counter, defaultdict
 from pathlib import Path
+from dataclasses import dataclass
 
 import config
 from ..models import Issue
+from .geom import PointGrid, UnionFind, iter_grid_pairs, pca_project
 from .dxf_io import (
     FILL_TYPES,
     _GEOMETRY_TYPES,
     _bbox,
     _entity_points,
-    _iter_all_entities,
     _iter_entities,
     _note_unsupported,
     _ocs_point,
@@ -55,13 +56,13 @@ def check_solid(path: Path) -> list[Issue]:
 
 
 # ------------------------------------------------------------------ 2 底层镜像
-def _mirror_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
+def _mirror_from_doc(doc, dxf_error=None, visible_points=None) -> tuple[list[Issue], str]:
     if doc is None:
         return _parse_error(dxf_error), ""
     xs = []
     ys = []
     try:
-        for x, y in _visible_points(doc):
+        for x, y in (_visible_points(doc) if visible_points is None else visible_points):
             xs.append(x)
             ys.append(y)
     except Exception as exc:
@@ -82,11 +83,11 @@ def check_mirror(path: Path) -> list[Issue]:
 
 
 # ------------------------------------------------------------------ 2b CT 位置镜像
-def _ct_mirror_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
+def _ct_mirror_from_doc(doc, dxf_error=None, visible_points=None) -> tuple[list[Issue], str]:
     if doc is None:
         return _parse_error(dxf_error), ""
     try:
-        points = _visible_points(doc)
+        points = _visible_points(doc) if visible_points is None else visible_points
     except Exception as exc:
         return [Issue("error", f"读取实体失败：{exc}")], ""
     if not points:
@@ -140,32 +141,27 @@ def _marker_circles_by_radius(doc):
     return buckets
 
 
-def _text_marker_xs(doc):
+def _text_marker_xs(doc, geometry=None):
     """返回最优字带与全部圆心的 x 坐标，供顶/底层文字镜像复用。"""
     if doc is None:
         return [], []
-    all_xs = []
-    for e in _iter_entities(doc):
-        if e.dxftype() != "CIRCLE":
-            continue
-        try:
-            all_xs.append(float(e.dxf.center.x))
-        except Exception:
-            continue
-    bands = _find_text_bands(doc)
+    if geometry is None:
+        geometry = _text_geometry(doc)
+    all_xs = geometry.circle_xs
+    bands = geometry.bands
     if not bands:
         # 兼容旧版块引用夹具中的单个 0.2mm 文字标记，同时不把新增范围内
         # 的孤立大圆当作文字标记。
         legacy_xs = []
-        for entries in _marker_circles_by_radius(doc).values():
+        for entries in geometry.buckets.values():
             legacy_xs.extend(x for x, _y, radius in entries if radius <= 0.22)
         return (legacy_xs, all_xs) if 0 < len(legacy_xs) <= 3 else ([], all_xs)
     return [point[0] for point in bands[0]["points"]], all_xs
 
 
-def _ct_text_mirror_from_doc(doc) -> tuple[list[Issue], str]:
+def _ct_text_mirror_from_doc(doc, geometry=None) -> tuple[list[Issue], str]:
     """顶层文字标记（0.2mm 小圆拼接的料号字）正常位于图形右侧；跑到左侧说明整图被镜像。"""
-    text_xs, all_xs = _text_marker_xs(doc)
+    text_xs, all_xs = _text_marker_xs(doc, geometry)
     if not text_xs:
         return [], "文字标记缺失，仅按位置判定"
     bbox_center = (min(all_xs) + max(all_xs)) / 2
@@ -185,9 +181,9 @@ def check_ct_text_mirror(path: Path) -> list[Issue]:
 
 
 # ------------------------------------------------------------------ 2d 底层文字镜像
-def _bottom_text_mirror_from_doc(doc) -> tuple[list[Issue], str]:
+def _bottom_text_mirror_from_doc(doc, geometry=None) -> tuple[list[Issue], str]:
     """底层文字标记（0.2mm 小圆拼接的料号字）正常位于图形左侧；跑到右侧说明整图没镜像。"""
-    text_xs, all_xs = _text_marker_xs(doc)
+    text_xs, all_xs = _text_marker_xs(doc, geometry)
     if not text_xs:
         return [], "文字标记缺失，仅按位置判定"
     bbox_center = (min(all_xs) + max(all_xs)) / 2
@@ -218,17 +214,8 @@ def _cloud_reflected(ref_pts, test_pts):
         return None
 
     def normalize(pts):
-        n = len(pts)
-        cx = sum(p[0] for p in pts) / n
-        cy = sum(p[1] for p in pts) / n
-        centered = [(p[0] - cx, p[1] - cy) for p in pts]
-        sxx = sum(p[0] * p[0] for p in centered)
-        syy = sum(p[1] * p[1] for p in centered)
-        sxy = sum(p[0] * p[1] for p in centered)
-        theta = 0.5 * math.atan2(2 * sxy, sxx - syy)
-        cos_t, sin_t = math.cos(-theta), math.sin(-theta)
-        return [(p[0] * cos_t - p[1] * sin_t, p[0] * sin_t + p[1] * cos_t)
-                for p in centered]
+        along, cross, _theta = pca_project(pts)
+        return list(zip(along, cross))
 
     def dist(a, b):
         return sum(min(math.hypot(q[0] - p[0], q[1] - p[1]) for q in b)
@@ -247,23 +234,18 @@ def _cloud_reflected(ref_pts, test_pts):
     return mirrored < same
 
 
-def _has_glyph_band(doc):
-    """可见图形里是否识别到点阵字带（只用于明细措辞，不参与判定）。"""
-    return bool(_find_text_bands(doc))
-
-
 BOARD_ORIENT_MIN_FEATURES = 3
 BOARD_ORIENT_MIN_HITS = 0.6
 BOARD_ORIENT_MARGIN = 0.15
 
 
-def _circle_features(doc):
+def _circle_features(doc, text_bands=None):
     """非文字圆特征：[(radius_rounded, x, y)]（含 INSERT 块内圆）。"""
     text_points = set()
-    for band in _find_text_bands(doc):
+    for band in (_find_text_bands(doc) if text_bands is None else text_bands):
         text_points.update((round(x, 6), round(y, 6)) for x, y in band["points"])
     feats = []
-    for e in _iter_all_entities(doc):
+    for e in _iter_entities(doc, include_hidden=True):
         if e.dxftype() != "CIRCLE":
             continue
         try:
@@ -299,7 +281,7 @@ def _bbox_center(pts):
 
 
 def _aligned_coverage(src, dst):
-    """bbox 中心对齐后的双向覆盖率。"""
+    """bbox 中心对齐后的单向覆盖率。"""
     if not src or not dst:
         return 0.0
     sx, sy = _bbox_center(src)
@@ -557,6 +539,7 @@ def _classify_glyph_orientation(points):
     # 允许一个很小但稳定的胜差，纯对称串仍因 margin=0 回退人工复核。
     min_margin = (0.02 if win["avg_f1"] >= 0.95 and win["exact_ratio"] >= 0.90
                   else 0.10)
+    # 两个轴各需至少两个非对称字符，避免把旋转 180° 的正字当作单轴镜像。
     if (win["avg_f1"] < 0.84 or margin < min_margin
             or win["chiral_x_hits"] < 2 or win["chiral_y_hits"] < 2):
         return None
@@ -569,7 +552,7 @@ def _classify_glyph_orientation(points):
     }
 
 
-def _board_orientation_from_doc(doc, ref_feats):
+def _board_orientation_from_doc(doc, ref_feats, text_bands=None):
     """用共有非文字圆判断本图相对基准 GKO 的板向。
 
     返回 (kind, evidence)：kind 为 "同向" / "镜像" / None（无法定向）。
@@ -577,7 +560,7 @@ def _board_orientation_from_doc(doc, ref_feats):
     """
     if doc is None or not ref_feats:
         return None, ""
-    feats = _circle_features(doc)
+    feats = _circle_features(doc, text_bands)
     by_radius = defaultdict(list)
     for r, x, y in feats:
         by_radius[r].append((x, y))
@@ -614,9 +597,9 @@ def _board_orientation_from_doc(doc, ref_feats):
     return "同向", f"板向相对基准同向（r={radius:g}mm 共有孔匹配 {same:.0%}）"
 
 
-def _x_region_label(doc):
+def _x_region_label(doc, visible_points=None):
     """可见图形的 X 坐标区：正区 / 负区 / 跨零，附实测范围。"""
-    points = _visible_points(doc)
+    points = _visible_points(doc) if visible_points is None else visible_points
     if not points:
         return "整板 X 范围无法确定"
     xs = [p[0] for p in points]
@@ -636,37 +619,20 @@ def _match_ratio(source, target, tol=0.01):
     if not source or not target:
         return 0.0
     cell = max(tol * 2, 1e-3)
-    grid = defaultdict(list)
-    for p in target:
-        grid[(math.floor(p[0] / cell), math.floor(p[1] / cell))].append(p)
-    hit = 0
-    for p in source:
-        gx = math.floor(p[0] / cell)
-        gy = math.floor(p[1] / cell)
-        ok = False
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for q in grid.get((gx + dx, gy + dy), ()):
-                    if math.hypot(q[0] - p[0], q[1] - p[1]) <= tol:
-                        ok = True
-                        break
-                if ok:
-                    break
-            if ok:
-                break
-        if ok:
-            hit += 1
-    return hit / len(source)
+    grid = PointGrid(target, cell)
+    hits = sum(any(math.hypot(target[i][0] - x, target[i][1] - y) <= tol
+                   for i in grid.nearby(x, y)) for x, y in source)
+    return hits / len(source)
 
 
-def _bottom_glyph_mirror_from_doc(doc, reference=None, label="底层"):
+def _bottom_glyph_mirror_from_doc(doc, reference=None, label="底层", visible_points=None, text_bands=None):
     """按单图手性、配对参考、人工复核三级链判定字形镜像。"""
     if doc is None:
         return None
-    points = _visible_points(doc)
+    points = _visible_points(doc) if visible_points is None else visible_points
     if not points:
         return None
-    bands = _find_text_bands(doc, _bbox(points))
+    bands = _find_text_bands(doc, _bbox(points)) if text_bands is None else text_bands
     if not bands:
         return None
     best_band = max(bands, key=lambda b: len(b["points"]))
@@ -707,6 +673,10 @@ def _bottom_glyph_mirror_from_doc(doc, reference=None, label="底层"):
             return [Issue("error",
                           "字形点阵无法可靠配准，无法确认字形是否镜像，需人工复核",
                           [band_center])], ""
+        if label == "顶层":
+            if flag:
+                return [], "顶层字形正常（与底层参考字形互为镜像，匹配 100%）"
+            return [Issue("ct_text_mirror", "顶层字形被镜像（与底层参考字形同向）", [band_center])], ""
         if flag:
             return [], "字形已镜像（与参考字形比对一致，配对参考字形匹配 100%）"
         return [Issue("bottom_text_mirror",
@@ -737,6 +707,11 @@ def _bottom_glyph_mirror_from_doc(doc, reference=None, label="底层"):
         return [Issue("error",
                       "同向与镜像的匹配率接近，无法确认字形朝向，需人工复核",
                       [band_center])], ""
+    if label == "顶层":
+        if mirror > same:
+            return [], f"顶层字形正常（与底层参考字形互为镜像，匹配 {mirror:.0%}）"
+        return [Issue("ct_text_mirror", f"顶层字形被镜像（与底层参考字形同向匹配 {same:.0%}）",
+                      [band_center])], ""
     if mirror > same:
         return [], f"字形已镜像（与配对参考字形匹配 {mirror:.0%}）"
     return [Issue("bottom_text_mirror",
@@ -757,28 +732,16 @@ def _text_insert_point(e):
 
 def _cluster_points(points, cell):
     """网格连通聚类：返回 [[(x, y), ...], ...]。"""
-    grid = defaultdict(list)
-    for i, (x, y) in enumerate(points):
-        grid[(math.floor(x / cell), math.floor(y / cell))].append(i)
-    seen = set()
-    clusters = []
-    for key in grid:
-        if key in seen:
-            continue
-        stack = [key]
-        seen.add(key)
-        idxs = []
-        while stack:
-            k = stack.pop()
-            idxs.extend(grid[k])
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    nk = (k[0] + dx, k[1] + dy)
-                    if nk in grid and nk not in seen:
-                        seen.add(nk)
-                        stack.append(nk)
-        clusters.append([points[i] for i in idxs])
-    return clusters
+    # 只合并相邻的占用桶，密集孔阵也无需枚举同桶内的所有点对。
+    grid = PointGrid(points, cell)
+    buckets = list(grid.buckets)
+    groups = UnionFind(len(buckets))
+    for i, j in iter_grid_pairs(buckets, 1.0):
+        groups.union(i, j)
+    clusters = defaultdict(list)
+    for i, bucket in enumerate(buckets):
+        clusters[groups.find(i)].extend(points[j] for j in grid.buckets[bucket])
+    return list(clusters.values())
 
 
 def _band_coverage(pts, vertical, radius=None):
@@ -804,19 +767,7 @@ def _band_coverage(pts, vertical, radius=None):
     return covered / total
 
 
-def _is_single_line(centers):
-    """整组小圆是否退化成一条直线（长 ≥ 20mm、另一个方向几乎为零）。"""
-    if not centers:
-        return False
-    xs = [p[0] for p in centers]
-    ys = [p[1] for p in centers]
-    w = max(xs) - min(xs)
-    h = max(ys) - min(ys)
-    return ((w < EDGE_BAND_MIN_THICK and h >= EDGE_BAND_MIN_LEN)
-            or (h < EDGE_BAND_MIN_THICK and w >= EDGE_BAND_MIN_LEN))
-
-
-def _band_has_glyph_structure(pts):
+def _band_has_glyph_structure(pts, projection=None):
     """字带要有字符结构：垂直方向有厚度，且沿主轴的字符间隙明显大于字内间距。
 
     先把点云按协方差主轴旋转到轴对齐，再用去重量化后的投影值计算间距，
@@ -825,20 +776,7 @@ def _band_has_glyph_structure(pts):
     """
     if len(pts) < 3:
         return False
-    n = len(pts)
-    cx = sum(p[0] for p in pts) / n
-    cy = sum(p[1] for p in pts) / n
-    sxx = sum((p[0] - cx) ** 2 for p in pts)
-    syy = sum((p[1] - cy) ** 2 for p in pts)
-    sxy = sum((p[0] - cx) * (p[1] - cy) for p in pts)
-    theta = 0.5 * math.atan2(2 * sxy, sxx - syy)
-    cos_t, sin_t = math.cos(theta), math.sin(theta)
-    u = [(p[0] - cx) * cos_t + (p[1] - cy) * sin_t for p in pts]
-    v = [-(p[0] - cx) * sin_t + (p[1] - cy) * cos_t for p in pts]
-    if max(u) - min(u) >= max(v) - min(v):
-        along, cross = u, v
-    else:
-        along, cross = v, u
+    along, cross, _theta = pca_project(pts) if projection is None else projection
     if max(cross) - min(cross) < EDGE_BAND_MIN_THICK:
         return False
     quant = EDGE_PROJECT_QUANT
@@ -866,24 +804,6 @@ def _nearest_neighbor_median(pts):
     return (distances[middle - 1] + distances[middle]) / 2.0
 
 
-def _pca_spans(pts):
-    """返回点云主轴跨度、次轴跨度和主轴方向。"""
-    n = len(pts)
-    cx = sum(p[0] for p in pts) / n
-    cy = sum(p[1] for p in pts) / n
-    sxx = sum((p[0] - cx) ** 2 for p in pts)
-    syy = sum((p[1] - cy) ** 2 for p in pts)
-    sxy = sum((p[0] - cx) * (p[1] - cy) for p in pts)
-    theta = 0.5 * math.atan2(2 * sxy, sxx - syy)
-    cos_t, sin_t = math.cos(theta), math.sin(theta)
-    along = [(p[0] - cx) * cos_t + (p[1] - cy) * sin_t for p in pts]
-    cross = [-(p[0] - cx) * sin_t + (p[1] - cy) * cos_t for p in pts]
-    if max(along) - min(along) < max(cross) - min(cross):
-        along, cross = cross, along
-        theta += math.pi / 2.0
-    return max(along) - min(along), max(cross) - min(cross), theta
-
-
 def _band_side(x0, y0, x1, y1, board):
     """按字带 bbox 到板各边的距离判断所在边。"""
     options = (((x0 - board[0]), "left"), ((board[2] - x1), "right"),
@@ -891,48 +811,43 @@ def _band_side(x0, y0, x1, y1, board):
     return min(options)[1]
 
 
-def _cluster_has_glyph_geometry(points, radius):
+def _glyph_geometry(points, radius):
     if len(points) < TEXT_CIRCLE_MIN:
-        return False
-    xs = [p[0] for p in points]
-    ys = [p[1] for p in points]
-    width = max(xs) - min(xs)
-    height = max(ys) - min(ys)
+        return None
+    box = _bbox(points)
+    width, height = box[2] - box[0], box[3] - box[1]
     min_thick = max(EDGE_BAND_MIN_THICK, 4.0 * radius)
-    axis_ok = ((width >= EDGE_BAND_MIN_LEN and min_thick <= height <= EDGE_BAND_MAX_THICK
-                and width / max(height, 1e-6) >= EDGE_BAND_MIN_ASPECT) or
-               (height >= EDGE_BAND_MIN_LEN and min_thick <= width <= EDGE_BAND_MAX_THICK
-                and height / max(width, 1e-6) >= EDGE_BAND_MIN_ASPECT))
-    if not axis_ok:
-        along, cross, _theta = _pca_spans(points)
-        axis_ok = (along >= EDGE_BAND_MIN_LEN and min_thick <= cross <= EDGE_BAND_MAX_THICK
-                   and along / max(cross, 1e-6) >= EDGE_BAND_MIN_ASPECT)
-    return (axis_ok and _nearest_neighbor_median(points) <= max(1.2, 6.0 * radius)
-            and _band_coverage(points, height >= width, radius) >= EDGE_BAND_MIN_COVERAGE
-            and _band_has_glyph_structure(points))
+
+    def fits(length, thickness):
+        return (length >= EDGE_BAND_MIN_LEN and min_thick <= thickness <= EDGE_BAND_MAX_THICK
+                and length >= thickness * EDGE_BAND_MIN_ASPECT)
+
+    horizontal = fits(width, height)
+    vertical = fits(height, width)
+    projection = pca_project(points)
+    along, cross, theta = projection
+    tilted = fits(max(along) - min(along), max(cross) - min(cross))
+    if not (horizontal or vertical or tilted):
+        return None
+    if (_band_coverage(points, height >= width, radius) < EDGE_BAND_MIN_COVERAGE
+            or not _band_has_glyph_structure(points, projection)
+            or _nearest_neighbor_median(points) > max(1.2, 6.0 * radius)):
+        return None
+    return box, horizontal, vertical, tilted, theta
+
+
+def _cluster_has_glyph_geometry(points, radius):
+    return _glyph_geometry(points, radius) is not None
 
 
 def _band_candidate(points, radius, board):
-    if len(points) < TEXT_CIRCLE_MIN:
+    geometry = _glyph_geometry(points, radius)
+    if geometry is None:
         return None
-    xs = [p[0] for p in points]
-    ys = [p[1] for p in points]
-    gx0, gy0, gx1, gy1 = min(xs), min(ys), max(xs), max(ys)
-    width = gx1 - gx0
-    height = gy1 - gy0
-    min_thick = max(EDGE_BAND_MIN_THICK, 4.0 * radius)
-    horizontal = (width >= EDGE_BAND_MIN_LEN and min_thick <= height <= EDGE_BAND_MAX_THICK
-                  and width / max(height, 1e-6) >= EDGE_BAND_MIN_ASPECT)
-    vertical = (height >= EDGE_BAND_MIN_LEN and min_thick <= width <= EDGE_BAND_MAX_THICK
-                and height / max(width, 1e-6) >= EDGE_BAND_MIN_ASPECT)
+    (gx0, gy0, gx1, gy1), horizontal, vertical, pca_valid, theta = geometry
     side = _band_side(gx0, gy0, gx1, gy1, board)
-    if side not in ("top", "bottom"):
-        horizontal = False
-    if side not in ("left", "right"):
-        vertical = False
-    along_span, cross_span, theta = _pca_spans(points)
-    pca_valid = (along_span >= EDGE_BAND_MIN_LEN and min_thick <= cross_span <= EDGE_BAND_MAX_THICK
-                 and along_span / max(cross_span, 1e-6) >= EDGE_BAND_MIN_ASPECT)
+    horizontal = horizontal and side in ("top", "bottom")
+    vertical = vertical and side in ("left", "right")
     if not (horizontal or vertical or pca_valid):
         return None
     distances = {
@@ -949,8 +864,6 @@ def _band_candidate(points, radius, board):
         if ((orientation == "horizontal" and side not in ("top", "bottom")) or
                 (orientation == "vertical" and side not in ("left", "right"))):
             return None
-    if not _cluster_has_glyph_geometry(points, radius):
-        return None
     return {
         "radius": radius,
         "orientation": orientation,
@@ -985,75 +898,62 @@ def _find_text_bands(doc, board=None):
     return _find_text_bands_from_buckets(_marker_circles_by_radius(doc), board)
 
 
-def _edge_glyph_groups(centers, board, radius=None):
-    """把板边点阵小圆按字距聚成字带（不再依赖逐字符分割）。
-
-    board 为全部可见图形的包围盒 (x0, y0, x1, y1)，用于判断字带是否贴板边。
-    返回 [{orientation, side, points, bbox}]：只保留沿字串方向足够长、
-    垂直于字串方向足够窄、靠近板边且沿长轴覆盖足够密的组，
-    以排除规则排列的工艺孔和散点。
-    """
-    if not centers:
-        return []
-    bucket = {TEXT_MARKER_R_MAX if radius is None else float(radius):
-              [(point[0], point[1], TEXT_MARKER_R_MAX if radius is None else float(radius))
-               for point in centers]}
-    return _find_text_bands_from_buckets(bucket, board)
+@dataclass
+class _TextGeometry:
+    points: list
+    buckets: dict
+    circle_xs: list
+    text_found: bool
+    text_points: list
+    unsupported: Counter
+    bands: list
 
 
-def _edge_text_band(centers, board):
-    """识别板边横排/竖排点阵字带；返回证据字符串或 None。"""
-    groups = _edge_glyph_groups(centers, board)
-    if not groups:
-        return None
-    best = max(groups, key=lambda g: len(g["points"]))
-    circles = len(best["points"])
-    side_cn = {"left": "左侧", "right": "右侧", "top": "顶部", "bottom": "底部"}[best["side"]]
-    orient_cn = "竖排" if best["orientation"] == "vertical" else "横排"
-    x0, y0, x1, y1 = best["bbox"]
-    return (f"{side_cn}{orient_cn}料号字由 {circles} 个 r={best['radius']:g}mm 空心小圆组成"
-            f"（区域 X {x0:.1f}~{x1:.1f}、Y {y0:.1f}~{y1:.1f}）")
-
-
-def _text_break_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
-    """按统一四边字带识别器判断文字是否已打散。"""
-    if doc is None:
-        return _parse_error(dxf_error), ""
+def _text_geometry(doc, visit_all=None):
+    points = []
+    buckets = defaultdict(list)
+    circle_xs = []
     text_found = False
     text_points = []
     unsupported = Counter()
-    all_points = []
-    buckets = defaultdict(list)
-    try:
-        for e in _iter_entities(doc, unsupported):
-            kind = e.dxftype()
-            if kind in ("TEXT", "MTEXT"):
-                text_found = True
-                point = _text_insert_point(e)
-                if point is not None:
-                    text_points.append(point)
-                continue
-            points = _entity_points(e)
-            if not points:
-                if kind in _GEOMETRY_TYPES:
-                    _note_unsupported(unsupported, f"{kind}(无边界)")
-                continue
-            all_points.extend(points)
-            if kind == "CIRCLE":
-                try:
-                    radius = float(e.dxf.radius)
-                    if TEXT_MARKER_R_MIN <= radius <= TEXT_MARKER_R_MAX:
-                        center = e.dxf.center
-                        buckets[round(radius, 2)].append((float(center.x), float(center.y), radius))
-                except Exception:
-                    pass
-    except Exception as exc:
-        return [Issue("error", f"读取实体失败：{exc}")], ""
-    if text_found:
+    for entity in _iter_entities(doc, unsupported, visit_all=visit_all):
+        kind = entity.dxftype()
+        if kind in ("TEXT", "MTEXT"):
+            text_found = True
+            insertion = _text_insert_point(entity)
+            if insertion is not None:
+                text_points.append(insertion)
+        boundary = _entity_points(entity)
+        if boundary:
+            points.extend(boundary)
+        elif kind in _GEOMETRY_TYPES:
+            _note_unsupported(unsupported, f"{kind}(无边界)")
+        if kind == "CIRCLE":
+            radius = float(entity.dxf.radius)
+            center = entity.dxf.center
+            circle_xs.append(float(center.x))
+            if TEXT_MARKER_R_MIN <= radius <= TEXT_MARKER_R_MAX:
+                buckets[round(radius, 2)].append((float(center.x), float(center.y), radius))
+    bands = _find_text_bands_from_buckets(buckets, _bbox(points)) if points else []
+    return _TextGeometry(points, buckets, circle_xs, text_found, text_points, unsupported, bands)
+
+
+def _text_break_from_doc(doc, dxf_error=None, geometry=None) -> tuple[list[Issue], str]:
+    """按统一四边字带识别器判断文字是否已打散。"""
+    if doc is None:
+        return _parse_error(dxf_error), ""
+    if geometry is None:
+        try:
+            geometry = _text_geometry(doc)
+        except Exception as exc:
+            return [Issue("error", f"读取实体失败：{exc}")], ""
+    all_points, buckets = geometry.points, geometry.buckets
+    unsupported = geometry.unsupported
+    if geometry.text_found:
         return [Issue("text_break",
                       "字体未打散（DXF 中存在文字实体 TEXT/MTEXT），"
                       "请在 Genesis 打散字体后重新导出",
-                      text_points)], ""
+                      geometry.text_points)], ""
     if unsupported:
         detail = _unsupported_detail(unsupported)
         return [Issue("error",
@@ -1061,7 +961,7 @@ def _text_break_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
     if not all_points:
         return [Issue("error", "文件里没有可识别的图形")], ""
     board = _bbox(all_points)
-    bands = _find_text_bands_from_buckets(buckets, board)
+    bands = geometry.bands
     if bands:
         best = bands[0]
         circles = len(best["points"])

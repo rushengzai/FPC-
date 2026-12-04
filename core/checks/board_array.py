@@ -7,10 +7,10 @@ from pathlib import Path
 
 import config
 from ..models import Issue
+from .geom import PointGrid
 from .dxf_io import (
     _bbox,
     _entity_points,
-    _iter_all_entities,
     _iter_entities,
     _parse_error,
     _unsupported_detail,
@@ -20,51 +20,10 @@ from .dxf_io import (
 
 
 # ------------------------------------------------------------------ 3 整板（DXF）
-ARRAY_MIN_POINTS = 9
 BOARD_PIN_RADIUS_MIN = 0.95
 BOARD_PIN_RADIUS_MAX = 1.05
 BOARD_PIN_EDGE = 2.5
 BOARD_WIDTH_SUSPECT = 300.0
-ARRAY_MATCH_TOL = 0.15
-POLYLINE_ARRAY_MIN = 12
-POLYLINE_ARRAY_TOL = 0.25
-
-
-def _grid_axis(values, tol=ARRAY_MATCH_TOL):
-    """合并近似相同的坐标值，返回 (唯一坐标列表, 中位间距)。
-
-    只保留至少两个点支持的坐标，过滤板外样板或零星图形造成的离群行/列。
-    """
-    merged = []
-    for v in sorted(values):
-        if merged and v - merged[-1] <= tol:
-            continue
-        merged.append(v)
-    counts = [sum(1 for v in values if abs(v - m) <= tol) for m in merged]
-    merged = [m for m, c in zip(merged, counts) if c >= 2]
-    diffs = sorted(b - a for a, b in zip(merged, merged[1:]) if b - a > tol)
-    gap = diffs[len(diffs) // 2] if diffs else 0.0
-    return merged, gap
-
-
-def _largest_cluster(values, gap):
-    """按间距把坐标值聚成连续簇，返回最大簇的 (起, 止)。"""
-    if not values:
-        return None
-    runs = []
-    start = prev = values[0]
-    count = 1
-    for v in values[1:]:
-        if gap > 0 and v - prev <= gap * 1.5:
-            count += 1
-        else:
-            runs.append((count, start, prev))
-            start = v
-            count = 1
-        prev = v
-    runs.append((count, start, prev))
-    best = max(runs, key=lambda r: r[0])
-    return best[1], best[2]
 
 
 def _cluster_axis_1d(values, tol=0.45, require_support=True):
@@ -111,6 +70,7 @@ def _assign_grid(items, cols, rows, tol=0.45):
 
 
 def _candidate_2d(key, items, tol=0.45):
+    # 0.45mm 内的坐标归入同行列。整体占有率达 0.85、缺位行列覆盖各达 0.75，才有足够邻件支持缺图判断。
     if len(items) < 6:
         return None
     cols = _prune_sparse_axis(items, 0, tol)
@@ -163,6 +123,7 @@ def _candidate_2d(key, items, tol=0.45):
 
 
 def _candidate_1d(key, items, tol=0.45):
+    # 单排缺位缺少另一轴的佐证，先按节距提出候选，再由其它特征组投票。
     if len(items) < 4:
         return None
     cols, _ = _cluster_axis_1d([item[0] for item in items], tol, False)
@@ -225,16 +186,8 @@ def _candidate_1d(key, items, tol=0.45):
     }
 
 
-def _detect_2d_array_gaps(key, items, tol=0.45):
-    return _candidate_2d(key, items, tol)
-
-
-def _detect_1d_array_gaps(key, items, tol=0.45):
-    return _candidate_1d(key, items, tol)
-
-
-def _collect_array_feature_groups(doc):
-    edge_pins = _board_edge_pin_points(doc)
+def _collect_array_feature_groups(doc, pins=None):
+    edge_pins = _board_edge_pin_points(doc, pins)
     visible_points = []
     groups = defaultdict(list)
     for entity in _iter_entities(doc):
@@ -302,9 +255,9 @@ def _collect_array_feature_groups(doc):
 def _detect_array_candidates(groups):
     candidates = []
     for key, items in groups.items():
-        candidate = _detect_2d_array_gaps(key, items)
+        candidate = _candidate_2d(key, items)
         if candidate is None:
-            candidate = _detect_1d_array_gaps(key, items)
+            candidate = _candidate_1d(key, items)
         if candidate is not None:
             candidates.append(candidate)
     return candidates
@@ -330,6 +283,7 @@ def _candidate_vote_count(candidate, candidates):
 
 
 def _select_primary_gap_issue(candidates):
+    # 板边容易出现非重复工艺特征，须有多组投票；单组仅放行跨度 ≥10mm、占有率 ≥0.90 且行列完整的缺位。
     confirmed = []
     for candidate in candidates:
         vote_count = _candidate_vote_count(candidate, candidates)
@@ -385,27 +339,25 @@ def _select_primary_gap_issue(candidates):
     return Issue("board", message, points)
 
 
-def _array_gap_from_doc(doc):
+def _array_gap_from_doc(doc, pins=None):
     """Detect missing cells in repeated geometry without orientation assumptions."""
     if doc is None:
         return None
-    groups = _collect_array_feature_groups(doc)
+    groups = _collect_array_feature_groups(doc, pins)
     return _select_primary_gap_issue(_detect_array_candidates(groups))
 
 
+def _collect_pin(entity, pins):
+    if entity.dxftype() == "CIRCLE" and BOARD_PIN_RADIUS_MIN <= entity.dxf.radius <= BOARD_PIN_RADIUS_MAX:
+        center = entity.dxf.center
+        pins.append((center.x, center.y))
+
+
 def _pins_from_doc(doc):
-    """半径约 1.0mm 的定位孔圆心（含块内孔）。"""
+    """半径约 1.0mm 的定位孔圆心（含隐藏层、块内孔）。"""
     pins = []
-    for e in _iter_all_entities(doc):
-        if e.dxftype() != "CIRCLE":
-            continue
-        try:
-            r = float(e.dxf.radius)
-            c = e.dxf.center
-        except Exception:
-            continue
-        if BOARD_PIN_RADIUS_MIN <= r <= BOARD_PIN_RADIUS_MAX:
-            pins.append((c.x, c.y))
+    for entity in _iter_entities(doc, include_hidden=True):
+        _collect_pin(entity, pins)
     return pins
 
 
@@ -431,115 +383,52 @@ def _convex_hull_points(points, tol=0.02):
     return lower[:-1] + upper[:-1]
 
 
-def _find_pin_rectangles(pins, max_span=400.0, tol=0.02):
-    """从候选圆中找四角定位孔矩形：返回 [(跨度, 排内方向孔数)]。
-
-    以任意两个孔为一条边的两端，要求存在一条平行的第二排（对边两端都有孔），
-    并统计该排两孔之间是否还有其他同排孔（方向孔）。额外同半径孔只能成为
-    新的候选边，不能直接扩大已确认边的跨度。
-    """
+def _find_pin_rectangle_records(pins, min_span=100.0, max_span=400.0, tol=0.02):
+    """枚举凸包上的定位孔矩形；内部同径过孔只参与方向孔计数。"""
     hull = _convex_hull_points(pins, tol)
+    cell = max(2 * tol, 0.05)
+    hull_grid = PointGrid(hull, cell)
 
-    def on_hull(p):
-        return any(abs(p[0] - h[0]) <= tol and abs(p[1] - h[1]) <= tol for h in hull)
+    def nearby(points, grid, x, y):
+        return any(abs(points[i][0] - x) <= tol and abs(points[i][1] - y) <= tol
+                   for i in grid.nearby(x, y))
 
-    results = set()
-    total = len(pins)
-    for i in range(total):
-        if not on_hull(pins[i]):
-            continue
-        for j in range(i + 1, total):
-            if not on_hull(pins[j]):
-                continue
-            ax, ay = pins[i]
-            bx, by = pins[j]
-            dx = bx - ax
-            dy = by - ay
-            span = math.hypot(dx, dy)
-            if span < 100.0 or span > max_span:
-                continue
-            ux, uy = dx / span, dy / span
-            guides = 0
-            for k in range(total):
-                if k in (i, j):
-                    continue
-                px = pins[k][0] - ax
-                py = pins[k][1] - ay
-                cross = abs(px * uy - py * ux)
-                proj = px * ux + py * uy
-                if cross <= tol and 0.5 < proj < span - 0.5:
-                    guides += 1
-            for k in range(total):
-                if k in (i, j):
-                    continue
-                vx = pins[k][0] - ax
-                vy = pins[k][1] - ay
-                if abs(vx * ux + vy * uy) > 0.5:
-                    continue
-                vlen = math.hypot(vx, vy)
-                if vlen < 1.0:
-                    continue
-                cx, cy = ax + vx, ay + vy
-                ex, ey = bx + vx, by + vy
-                has_c = any(abs(p[0] - cx) <= tol and abs(p[1] - cy) <= tol for p in pins)
-                has_d = any(abs(p[0] - ex) <= tol and abs(p[1] - ey) <= tol for p in pins)
-                if not (has_c and has_d):
-                    continue
-                if not (on_hull((cx, cy)) and on_hull((ex, ey))):
-                    continue
-                results.add((round(span, 3), guides))
-    return sorted(results)
-
-
-def _board_edge_pin_points(doc):
-    """返回可靠板边定位孔组，供阵列检查排除工艺边孔。"""
-    pins = _pins_from_doc(doc)
-    if len(pins) < 4:
-        return set()
-    hull = _convex_hull_points(pins, 0.05)
-
-    def on_hull(point):
-        return any(abs(point[0] - h[0]) <= 0.05 and abs(point[1] - h[1]) <= 0.05
-                   for h in hull)
-
-    candidates = []
-    total = len(pins)
-    for i in range(total):
-        if not on_hull(pins[i]):
-            continue
-        for j in range(i + 1, total):
-            if not on_hull(pins[j]):
-                continue
-            ax, ay = pins[i]
-            bx, by = pins[j]
+    corners = [p for p in pins if nearby(hull, hull_grid, *p)]
+    pin_grid = PointGrid(pins, cell)
+    records = []
+    for i, (ax, ay) in enumerate(corners):
+        for bx, by in corners[i + 1:]:
             dx, dy = bx - ax, by - ay
             span = math.hypot(dx, dy)
-            if span < 225.0 or span > 400.0:
+            if not min_span <= span <= max_span:
                 continue
             ux, uy = dx / span, dy / span
-            for k in range(total):
-                if k in (i, j):
+            guides = None
+            for cx, cy in corners:
+                vx, vy = cx - ax, cy - ay
+                if abs(vx * ux + vy * uy) > 0.5 or math.hypot(vx, vy) < 1.0:
                     continue
-                vx, vy = pins[k][0] - ax, pins[k][1] - ay
-                if abs(vx * ux + vy * uy) > 0.5:
-                    continue
-                height = math.hypot(vx, vy)
-                if height < 1.0:
-                    continue
-                cx, cy = ax + vx, ay + vy
                 ex, ey = bx + vx, by + vy
-                has_c = any(abs(p[0] - cx) <= 0.05 and abs(p[1] - cy) <= 0.05
-                            for p in pins)
-                has_d = any(abs(p[0] - ex) <= 0.05 and abs(p[1] - ey) <= 0.05
-                            for p in pins)
-                if not (has_c and has_d and on_hull((cx, cy)) and on_hull((ex, ey))):
+                if not (nearby(hull, hull_grid, ex, ey) and nearby(pins, pin_grid, ex, ey)):
                     continue
-                guides = sum(
-                    1 for p in pins
-                    if abs((p[0] - ax) * uy - (p[1] - ay) * ux) <= 0.05
-                    and 0.5 < (p[0] - ax) * ux + (p[1] - ay) * uy < span - 0.5
-                )
-                candidates.append((span, guides, (ax, ay), (bx, by), (cx, cy), (ex, ey)))
+                if guides is None:
+                    guides = sum(1 for x, y in pins
+                                 if abs((x - ax) * uy - (y - ay) * ux) <= tol
+                                 and 0.5 < (x - ax) * ux + (y - ay) * uy < span - 0.5)
+                records.append((span, guides, (ax, ay), (bx, by), (cx, cy), (ex, ey)))
+    return records
+
+
+def _find_pin_rectangles(pins, max_span=400.0, tol=0.02):
+    records = _find_pin_rectangle_records(pins, max_span=max_span, tol=tol)
+    return sorted({(round(span, 3), guides) for span, guides, *_ in records})
+
+
+def _board_edge_pin_points(doc, pins=None):
+    """返回可靠板边定位孔组，供阵列检查排除工艺边孔。"""
+    if pins is None:
+        pins = _pins_from_doc(doc)
+    candidates = _find_pin_rectangle_records(pins, min_span=225.0, tol=0.05)
     if not candidates:
         return set()
     _span, _guides, a, b, c, _d = max(candidates, key=lambda item: (item[0], item[1]))
@@ -576,14 +465,15 @@ def _board_edge_pin_points(doc):
     return excluded
 
 
-def _board_width_from_pins(doc):
+def _board_width_from_pins(doc, pins=None):
     """用上下两排定位孔（半径约 1.0mm）的中心距还原板宽。
 
     先按共线关系分排，再要求存在一条平行的第二排且两排跨度一致；这样
     旋转后不打乱判定，同一排孔也不能同时充当上、下两排。返回
     (width, evidence, state)，state 为 ok / absent / inconsistent。
     """
-    pins = _pins_from_doc(doc)
+    if pins is None:
+        pins = _pins_from_doc(doc)
     if len(pins) < 4:
         return None, "", "absent"
     rects = [r for r in _find_pin_rectangles(pins) if r[0] >= 225.0]
@@ -604,8 +494,8 @@ def _board_width_from_pins(doc):
                    f"（四角孔距 {span:.2f}mm，孔径约 1.0mm，边距 {BOARD_PIN_EDGE:.2f}mm）"), "ok"
 
 
-def _board_from_doc(doc, dxf_error=None,
-                  board_width=None) -> tuple[list[Issue], str]:
+def _board_from_doc(doc, dxf_error=None, board_width=None,
+                    geometry=None, pins=None) -> tuple[list[Issue], str]:
     """整板判定：只算可见图形，隐藏图层上另有超宽图形时转人工确认。
 
     三档口径（阈值 config.BOARD_MIN_WIDTH）：
@@ -617,8 +507,13 @@ def _board_from_doc(doc, dxf_error=None,
     """
     if doc is None:
         return _parse_error(dxf_error), ""
-    unsupported = Counter()
-    points = _visible_points(doc, unsupported)
+    if geometry is None:
+        unsupported = Counter()
+        if pins is None:
+            pins = []
+        points = _visible_points(doc, unsupported, visit_all=lambda entity: _collect_pin(entity, pins))
+    else:
+        points, unsupported = geometry.points, geometry.unsupported
     if unsupported:
         detail = _unsupported_detail(unsupported)
         return [Issue("error", f"无法判定：图形覆盖不足（{detail}），无法提取真实范围，需人工确认")], ""
@@ -631,12 +526,12 @@ def _board_from_doc(doc, dxf_error=None,
     xmin, ymin, xmax, ymax = _bbox(points)
     width = xmax - xmin
     min_width = config.BOARD_MIN_WIDTH
-    pin_width, pin_evidence, pin_state = _board_width_from_pins(doc)
+    pin_width, pin_evidence, pin_state = _board_width_from_pins(doc, pins)
     if pin_state == "inconsistent" and board_width is not None:
         return [Issue("board", pin_evidence)], ""
     if pin_width is not None:
         if board_width is None:
-            array_issue = _array_gap_from_doc(doc)
+            array_issue = _array_gap_from_doc(doc, pins)
             if array_issue is not None:
                 return [array_issue], ""
             return [], pin_evidence
@@ -645,7 +540,7 @@ def _board_from_doc(doc, dxf_error=None,
             return [Issue("board",
                           f"板宽不符：要求 {board_width:.2f}mm，实测 {pin_width:.2f}mm，"
                           f"偏差 {deviation:+.2f}mm；{pin_evidence}")], ""
-        array_issue = _array_gap_from_doc(doc)
+        array_issue = _array_gap_from_doc(doc, pins)
         if array_issue is not None:
             array_issue.message = (array_issue.message + f"；{pin_evidence}；"
                                    f"要求 {board_width:.2f}mm，实测 {pin_width:.2f}mm，"
@@ -660,7 +555,7 @@ def _board_from_doc(doc, dxf_error=None,
         return [Issue("board",
                       "无可靠定位孔且可见范围异常超宽，板宽无法从本图确认")], ""
     if width >= min_width:
-        array_issue = _array_gap_from_doc(doc)
+        array_issue = _array_gap_from_doc(doc, pins)
         if array_issue is not None:
             return [array_issue], ""
         return [], f"宽度 {width:.1f}mm，满足整板 {min_width:.0f}mm 要求"

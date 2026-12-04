@@ -10,7 +10,7 @@ from pathlib import Path
 from . import checks
 from .models import CHECK_NAMES, CheckDetail, FileResult, Issue
 from .render import PREVIEW_DPI, render_dxf
-from .scanner import collect_models
+from .scanner import collect_models, is_gko_name as _is_gko, layer_tokens as _layer_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -29,31 +29,8 @@ def _is_top(name: str) -> bool:
     return _has_layer_token(name, {"ct", "ym1", "emi-top", "emi1"})
 
 
-def _layer_tokens(name: str) -> set[str]:
-    """提取 JG 文件名中的层别 token，避免把 contact 等普通单词误判成 CT。"""
-    stem = Path(name).stem.lower()
-    parts = [part for part in re.split(r"[^a-z0-9]+", stem) if part]
-    tokens = set(parts)
-    for part in parts:
-        if part in {"sct", "scb", "sym1", "sym2"}:
-            tokens.add(part[1:])
-    for index, part in enumerate(parts[:-1]):
-        if part in {"ym", "sym"} and parts[index + 1] in {"1", "2"}:
-            tokens.add("ym" + parts[index + 1])
-        if part == "emi" and parts[index + 1] in {"top", "bottom", "t", "b"}:
-            side = parts[index + 1]
-            tokens.add("emi-" + ("top" if side in {"top", "t"} else "bottom"))
-    return tokens
-
-
 def _has_layer_token(name: str, expected: set[str]) -> bool:
     return bool(_layer_tokens(name) & expected)
-
-
-def _is_gko(name: str) -> bool:
-    """GKO 文件 token，可接受 gko、gko1、gko2 等编号变体。"""
-    return any(token == "gko" or re.fullmatch(r"gko\d+", token)
-               for token in _layer_tokens(name))
 
 
 def _jg_full_scope(path: Path) -> bool:
@@ -79,7 +56,7 @@ def _is_connector_target(path: Path, siblings: tuple | None = None) -> bool:
         return True
     if "gko1" in _layer_tokens(stem):
         names = checks.sibling_dxf_names(path.parent) if siblings is None else siblings
-        return not any("gko2" in n.lower() for n in names)
+        return not any("gko2" in _layer_tokens(n) for n in names)
     return True
 
 
@@ -166,64 +143,70 @@ def _parse_failure_checks(dxf_error, kind: str, path: Path | None = None) -> lis
     return details
 
 
-_pair_ref_cache: dict = {}
+_pair_ref_cache = OrderedDict()
+_board_ref_cache = OrderedDict()
+_PAIR_LAYER = re.compile(r"(?<![a-z0-9])(ym-?2|ym-?1|cb|ct)(?![a-z0-9])", re.I)
+_PAIR_NAMES = {"ct": "cb", "cb": "ct", "ym1": "ym2", "ym2": "ym1",
+               "ym-1": "ym-2", "ym-2": "ym-1"}
 
 
-def _paired_glyph_reference(path: Path):
+def _reference_get(cache, key):
+    if key in cache:
+        cache.move_to_end(key)
+        return cache[key]
+    return None
+
+
+def _reference_put(cache, key, value):
+    cache[key] = value
+    cache.move_to_end(key)
+    if len(cache) > 128:
+        cache.popitem(last=False)
+
+
+def _paired_glyph_reference(path: Path, load=None):
     """底层文件找同目录同料号的顶层配对文件，返回 (参考点云, 缓存键)。
 
     配对规则：ym-2 -> ym-1，cb -> ct，文件名大小写不敏感；只接受可解析、
     且含足够 0.2mm 文字小圆的配对文件。参考点云缓存按文件指纹失效。
     """
     stem = path.stem
-    low = stem.lower()
-    candidates = []
-    if "ym-2" in low:
-        idx = low.index("ym-2")
-        candidates.append(stem[:idx] + "ym-1" + stem[idx + 4:])
-    elif "ym-1" in low:
-        idx = low.index("ym-1")
-        candidates.append(stem[:idx] + "ym-2" + stem[idx + 4:])
-    if "cb" in low:
-        idx = low.index("cb")
-        candidates.append(stem[:idx] + "ct" + stem[idx + 2:])
-    elif "ct" in low:
-        idx = low.index("ct")
-        candidates.append(stem[:idx] + "cb" + stem[idx + 2:])
+    candidates = [stem[:m.start()] + _PAIR_NAMES[m.group().lower()] + stem[m.end():]
+                  for m in _PAIR_LAYER.finditer(stem)]
     for cand in candidates:
         cand_path = None
         try:
             for p in path.parent.iterdir():
-                if p.is_file() and p.stem.lower() == cand.lower()                         and p.suffix.lower() == path.suffix.lower():
+                if p.is_file() and p.stem.lower() == cand.lower() and p.suffix.lower() == path.suffix.lower():
                     cand_path = p
                     break
-        except OSError:
+        except OSError as exc:
+            logger.warning("无法枚举字形参考目录 %s：%s", path.parent, exc)
             continue
         if cand_path is None:
             continue
         try:
             st = cand_path.stat()
-        except OSError:
+        except OSError as exc:
+            logger.warning("无法读取字形参考状态 %s：%s", cand_path, exc)
             continue
         cache_key = (str(cand_path), st.st_mtime_ns, st.st_size)
-        cached = _pair_ref_cache.get(cache_key)
+        cached = _reference_get(_pair_ref_cache, cache_key)
         if cached is not None:
             return cached, ("pair",) + cache_key
-        doc, error = checks.load_dxf(cand_path)
+        doc, error = (load or checks.load_dxf)(cand_path)
         if error is not None or doc is None:
+            logger.warning("无法解析字形参考 %s：%s", cand_path, error)
             continue
         pts = checks._marker_centers(doc)
         if len(pts) < checks.TEXT_CIRCLE_MIN:
             continue
-        _pair_ref_cache[cache_key] = pts
+        _reference_put(_pair_ref_cache, cache_key, pts)
         return pts, ("pair",) + cache_key
     return None, None
 
 
-_board_ref_cache: dict = {}
-
-
-def _board_reference(path: Path):
+def _board_reference(path: Path, load=None):
     """同目录同料号唯一 GKO 的非文字圆特征。
 
     返回 (features, cache_key, reason)；找不到唯一基准时 features 为 None，
@@ -237,7 +220,7 @@ def _board_reference(path: Path):
             if not p.is_file() or p.suffix.lower() != ".dxf":
                 continue
             name = p.name.lower()
-            if "gko" in name and model and model in name:
+            if _is_gko(p.stem) and model and model in name:
                 gkos.append(p)
     except OSError:
         return None, None, "同目录不可读，板向无法定向"
@@ -251,9 +234,9 @@ def _board_reference(path: Path):
     except OSError:
         return None, None, "GKO 状态不可读，板向无法定向"
     cache_key = (str(gko), st.st_mtime_ns, st.st_size)
-    cached = _board_ref_cache.get(cache_key)
+    cached = _reference_get(_board_ref_cache, cache_key)
     if cached is None:
-        doc, error = checks.load_dxf(gko)
+        doc, error = (load or checks.load_dxf)(gko)
         if error is not None or doc is None:
             return None, None, "GKO 无法解析，板向无法定向"
         visible = checks._visible_points(doc)
@@ -263,26 +246,31 @@ def _board_reference(path: Path):
             width = max(xs) - min(xs)
         if width < checks.config.BOARD_MIN_WIDTH:
             return None, None, "GKO 为单 PCS（宽度不足整板），板向不参与判定"
-        cached = checks._circle_features(doc)
-        _board_ref_cache[cache_key] = cached
+        cached = checks._circle_features(doc, checks._find_text_bands(doc, checks._bbox(visible)))
+        _reference_put(_board_ref_cache, cache_key, cached)
     return cached, ("board",) + cache_key, ""
 
 
 def _jg_checks(doc, path, connector_mode: bool,
               connector_target: bool | None = None,
               glyph_reference=None, board_ref=None,
-              board_reason="", board_width=None) -> tuple[list[Issue], list[CheckDetail]]:
+              board_reason="", board_width=None, pins=None) -> tuple[list[Issue], list[CheckDetail]]:
     """DXF 的检查项明细：按触发条件执行，不执行的项写明原因。"""
     issues: list[Issue] = []
     details: list[CheckDetail] = []
     full_scope = _jg_full_scope(path)
+    geometry = None
+    if pins is None:
+        pins = []
+    if full_scope and _is_text_target(path.name):
+        geometry = checks._text_geometry(doc, visit_all=lambda entity: checks._collect_pin(entity, pins))
 
     if full_scope:
         solid_issues, solid_ev = checks._solid_from_doc(doc)
         issues += solid_issues
         details.append(_detail(CHECK_NAMES["solid"], solid_issues, solid_ev))
 
-        board_issues, board_ev = checks._board_from_doc(doc, None, board_width)
+        board_issues, board_ev = checks._board_from_doc(doc, None, board_width, geometry, pins)
         issues += board_issues
         details.append(_detail(CHECK_NAMES["board"], board_issues, board_ev))
     else:
@@ -297,9 +285,10 @@ def _jg_checks(doc, path, connector_mode: bool,
         details.append(_detail(CHECK_NAMES["dup"], dup_issues, dup_ev))
 
     if full_scope and _is_bottom(path.name):
-        pos, pos_ev = checks._mirror_from_doc(doc)
-        text, text_ev = checks._bottom_text_mirror_from_doc(doc)
-        glyph = checks._bottom_glyph_mirror_from_doc(doc, glyph_reference)
+        pos, pos_ev = checks._mirror_from_doc(doc, visible_points=geometry.points)
+        text, text_ev = checks._bottom_text_mirror_from_doc(doc, geometry=geometry)
+        glyph = checks._bottom_glyph_mirror_from_doc(
+            doc, glyph_reference, visible_points=geometry.points, text_bands=geometry.bands)
         combined = _combine_bottom_issues(pos, text, glyph)
         issues += combined
         if glyph is not None:
@@ -307,17 +296,17 @@ def _jg_checks(doc, path, connector_mode: bool,
             if glyph_issues:
                 evidence = ""
             else:
-                evidence = f"{glyph_ev}；{checks._x_region_label(doc)}"
+                evidence = f"{glyph_ev}；{checks._x_region_label(doc, visible_points=geometry.points)}"
         elif combined:
             evidence = ""
         elif text_ev.startswith("文字标记缺失"):
             evidence = f"{pos_ev}；{text_ev}"
-        elif checks._has_glyph_band(doc):
+        elif geometry.bands:
             evidence = f"{pos_ev}；{text_ev}"
         else:
             # 有图形但识别不出点阵字带时，不把位置判据描述成“文字方向正常”
             evidence = f"{pos_ev}；未识别到点阵字带，仅按位置判定"
-        board_kind, board_ev = (checks._board_orientation_from_doc(doc, board_ref)
+        board_kind, board_ev = (checks._board_orientation_from_doc(doc, board_ref, geometry.bands)
                                 if board_ref is not None else (None, board_reason))
         if board_ev:
             if combined:
@@ -335,18 +324,19 @@ def _jg_checks(doc, path, connector_mode: bool,
         details.append(_detail(CHECK_NAMES["mirror"], [], skip_reason="非底层文件，不检查底层镜像"))
 
     if full_scope and _is_top(path.stem):
-        pos, pos_ev = checks._ct_mirror_from_doc(doc)
-        text, text_ev = checks._ct_text_mirror_from_doc(doc)
-        glyph = checks._bottom_glyph_mirror_from_doc(doc, glyph_reference, "顶层")
+        pos, pos_ev = checks._ct_mirror_from_doc(doc, visible_points=geometry.points)
+        text, text_ev = checks._ct_text_mirror_from_doc(doc, geometry=geometry)
+        glyph = checks._bottom_glyph_mirror_from_doc(
+            doc, glyph_reference, "顶层", geometry.points, geometry.bands)
         if glyph is not None:
             glyph_issues, glyph_ev = glyph
             combined = glyph_issues
-            evidence = "" if combined else f"{glyph_ev}；{checks._x_region_label(doc)}"
+            evidence = "" if combined else f"{glyph_ev}；{checks._x_region_label(doc, visible_points=geometry.points)}"
         else:
             combined = _combine_ct_issues(pos, text)
             evidence = f"{pos_ev}；{text_ev}" if not combined else ""
         issues += combined
-        board_kind, board_ev = (checks._board_orientation_from_doc(doc, board_ref)
+        board_kind, board_ev = (checks._board_orientation_from_doc(doc, board_ref, geometry.bands)
                                 if board_ref is not None else (None, board_reason))
         if board_ev:
             if combined:
@@ -365,12 +355,9 @@ def _jg_checks(doc, path, connector_mode: bool,
                                skip_reason="非顶层文件（CT/YM-1），不检查顶层镜像"))
 
     if full_scope and _is_text_target(path.stem):
-        text_break, text_break_ev = checks._text_break_from_doc(doc)
+        text_break, text_break_ev = checks._text_break_from_doc(doc, geometry=geometry)
         issues += text_break
         details.append(_detail(CHECK_NAMES["text_break"], text_break, text_break_ev))
-    elif not full_scope:
-        details.append(_detail(CHECK_NAMES["text_break"], [],
-                               skip_reason="非 CT/CB/YM 文件，不检查文字打散"))
     else:
         details.append(_detail(CHECK_NAMES["text_break"], [],
                                skip_reason="非 CT/CB/YM 文件，不检查文字打散"))
@@ -469,21 +456,30 @@ _RESULT_CACHE_LIMIT = 256
 _result_cache = OrderedDict()
 
 
-def _dxf_board_size_for_model(jg_paths) -> tuple[float, float] | None:
+def _pin_board_size(pins):
+    spans = checks._pin_spans(pins)
+    if spans is not None and spans[0] >= 225.0:
+        return round(spans[0] + 5.0, 3), round(spans[1] + 5.0, 3)
+    return None
+
+
+def _dxf_board_size_for_model(jg_paths, load=None, sizes=None) -> tuple[float, float] | None:
     """从同料号 JG 的四角定位孔还原整板尺寸（孔距加 5mm）。"""
     for path in jg_paths or []:
         try:
-            doc, error = checks.load_dxf(path)
+            if sizes is not None and path in sizes:
+                if sizes[path] is not None:
+                    return sizes[path]
+                continue
+            doc, error = (load or checks.load_dxf)(path)
             if error is not None or doc is None:
                 logger.warning("无法读取 JG 基准尺寸：%s", path)
                 continue
-            pins = checks._pins_from_doc(doc)
-            spans = checks._pin_spans(pins)
-            if spans is None:
-                continue
-            width_span, height_span, _ = spans
-            if width_span >= 225.0:
-                return round(width_span + 5.0, 3), round(height_span + 5.0, 3)
+            size = _pin_board_size(checks._pins_from_doc(doc))
+            if sizes is not None:
+                sizes[path] = size
+            if size is not None:
+                return size
         except Exception as exc:
             logger.warning("读取 JG 基准尺寸失败：%s (%s)", path, exc)
     return None
@@ -585,15 +581,24 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
     # 还剩下多少次会用到这个 DXF：用到最后一次就释放文档，整批扫描内存只占当前需要的
     pending = Counter(p for _m, _v, p, kind, _d in items if kind == "jg")
     docs: dict = {}
+    def load_reference(path):
+        if pending[path]:
+            return _cached_doc(docs, path)
+        return checks.load_dxf(path)
+
     # 同批同目录的 DXF 文件名集合最多枚举一次（只有连片模式下的 gko 文件需要）
     sibling_cache: dict = {}
-    ref_board_cache: dict = {}
+    ref_board_cache = {}
+    pin_sizes = {}
+    reference_dirs = {parent.parent / "JG" for _, _, p, kind, _ in items
+                      if kind in ("gerber", "drl") for parent in p.parents
+                      if parent.name.upper() in {"GERBER", "DRL"}}
     for model, version, path, kind, all_drl in items:
         if cancel_check and cancel_check():
             raise ScanCancelledError("扫描已取消")
         connector_target = None
         # 只有 gko1 的判定依赖同目录 gko2；gko2、普通 gko 和单 PCS 都不枚举兄弟目录。
-        if kind == "jg" and connector_mode and "gko1" in path.stem.lower():
+        if kind == "jg" and connector_mode and "gko1" in _layer_tokens(path.stem):
             connector_target = _is_connector_target(
                 path, checks.sibling_dxf_names(path.parent, sibling_cache))
         board_ref = None
@@ -602,18 +607,20 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
             reference = glyph_reference
             glyph_key = tuple((round(p[0], 6), round(p[1], 6)) for p in glyph_reference)
         elif kind == "jg" and (_is_bottom(path.name) or _is_top(path.stem)):
-            reference, glyph_key = _paired_glyph_reference(path)
+            reference, glyph_key = _paired_glyph_reference(path, load_reference)
         else:
             reference = None
             glyph_key = None
         board_reason = ""
         if kind == "jg" and (_is_bottom(path.name) or _is_top(path.stem)):
-            board_ref, board_key, board_reason = _board_reference(path)
+            board_ref, board_key, board_reason = _board_reference(path, load_reference)
         ref_board_size = None
         if kind in ("gerber", "drl"):
-            if model not in ref_board_cache:
-                ref_board_cache[model] = _dxf_board_size_for_model(_related_jg_paths(path))
-            ref_board_size = ref_board_cache[model]
+            ref_key = (model, version, str(path.parent))
+            if ref_key not in ref_board_cache:
+                ref_board_cache[ref_key] = _dxf_board_size_for_model(
+                    _related_jg_paths(path), load_reference, pin_sizes)
+            ref_board_size = ref_board_cache[ref_key]
         key = (_result_cache_key(model, version, path, kind, connector_mode, preview_dir,
                                  connector_target, glyph_key, board_key, board_width,
                                  ref_board_size)
@@ -639,8 +646,14 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                     res.status = "error"
                     res.checks = _parse_failure_checks(dxf_error, "jg", path)
                 else:
+                    pins = []
                     issues, details = _jg_checks(doc, path, connector_mode, connector_target,
-                                                 reference, board_ref, board_reason, board_width)
+                                                 reference, board_ref, board_reason, board_width, pins)
+                    if path.parent in reference_dirs and path not in pin_sizes:
+                        # 只留下尺寸；完整 DXF 仍在最后一次 JG 检查后释放。
+                        if not _jg_full_scope(path):
+                            pins = checks._pins_from_doc(doc)
+                        pin_sizes[path] = _pin_board_size(pins)
                     res.issues = issues
                     res.status = _status(issues)
                     res.checks = details
