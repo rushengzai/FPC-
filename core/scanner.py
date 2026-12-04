@@ -43,6 +43,14 @@ def _has_data_dirs(p: Path) -> bool:
     return any((p / d).is_dir() for d in ("JG", "GERBER", "DRL"))
 
 
+def _is_excluded_gerber(path: Path) -> bool:
+    """GKO 外形叠加层不进入 Gerber 检查列表。"""
+    tokens = [part for part in re.split(r"[^a-z0-9]+", path.stem.lower()) if part]
+    has_gko = any(token == "gko" or re.fullmatch(r"gko\d+", token)
+                  for token in tokens)
+    return has_gko and ("gtl" in tokens or "gbl" in tokens)
+
+
 def _collect_one(model: str, ver_dir: Path) -> ModelFiles:
     mf = ModelFiles(model=model, version=ver_dir.name, root=ver_dir)
     jg_dir = ver_dir / "JG"
@@ -50,7 +58,12 @@ def _collect_one(model: str, ver_dir: Path) -> ModelFiles:
         mf.jg = sorted(p for p in jg_dir.glob("*") if p.suffix.lower() == config.JG_EXT and p.is_file())
     gerber_dir = ver_dir / "GERBER"
     if gerber_dir.is_dir():
-        mf.gerber = sorted(p for p in gerber_dir.rglob("*") if p.suffix.lower() == config.GERBER_EXT and p.is_file())
+        mf.gerber = sorted(
+            p for p in gerber_dir.rglob("*")
+            if p.suffix.lower() == config.GERBER_EXT
+            and p.is_file()
+            and not _is_excluded_gerber(p)
+        )
     drl_dir = ver_dir / "DRL"
     if drl_dir.is_dir():
         mf.drl = sorted(p for p in drl_dir.rglob("*") if p.suffix.lower() == config.DRILL_EXT and p.is_file())

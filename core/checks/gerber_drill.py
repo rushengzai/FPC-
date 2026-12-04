@@ -10,12 +10,16 @@ from pathlib import Path
 import config
 from ..models import Issue
 from .dxf_io import (
+    AXIS_RATIO_RE,
     RATIO_RE,
     _as_transient,
     _ensure_readable,
     _parse_error,
     _unsupported_detail,
 )
+
+GERBER_RATIO_TOL_10K = 0.25
+DRILL_RATIO_TOL_10K = 0.15
 
 
 # ------------------------------------------------------------------ 4 整板（Gerber）
@@ -114,7 +118,238 @@ def _gerber_fast_bbox(g):
             (MM.convert_from(unit, xmax), MM.convert_from(unit, ymax)))
 
 
-def check_board_gerber(path: Path) -> tuple[list[Issue], str]:
+def _mm(value, unit=None):
+    try:
+        from gerbonara.utils import MM
+        return float(MM.convert_from(unit, value))
+    except Exception:
+        return float(value)
+
+
+def _gerber_point(obj, x, y):
+    return _mm(x, getattr(obj, "unit", None)), _mm(y, getattr(obj, "unit", None))
+
+
+def _gerber_object_box(obj):
+    try:
+        box = obj.bounding_box(unit=__import__("gerbonara.utils", fromlist=["MM"]).MM)
+        if box is not None and box[0][0] is not None:
+            return tuple(tuple(float(v) for v in p) for p in box)
+    except Exception:
+        pass
+    kind = type(obj).__name__
+    if kind == "Line" and hasattr(obj, "x1"):
+        x1, y1 = _gerber_point(obj, obj.x1, obj.y1)
+        x2, y2 = _gerber_point(obj, obj.x2, obj.y2)
+        r = _mm(getattr(getattr(obj, "aperture", None), "diameter", 0.0), getattr(obj, "unit", None)) / 2.0
+        return ((min(x1, x2) - r, min(y1, y2) - r), (max(x1, x2) + r, max(y1, y2) + r))
+    if kind == "Flash" and hasattr(obj, "x"):
+        x, y = _gerber_point(obj, obj.x, obj.y)
+        ap = getattr(obj, "aperture", None)
+        if ap is not None and hasattr(ap, "diameter"):
+            r = _mm(ap.diameter, getattr(obj, "unit", None)) / 2.0
+            return ((x - r, y - r), (x + r, y + r))
+    return None
+
+
+def _gerber_full_box(g):
+    box = _gerber_fast_bbox(g)
+    if box is not None:
+        return box
+    from gerbonara.utils import MM
+    return g.bounding_box(unit=MM)
+
+
+def _analyze_gerber_corner_marks(g, full_box):
+    """识别四角各一水平、一垂直短臂，并返回剥离角标后的板框。"""
+    if not full_box:
+        return {"body_box": full_box, "has_marks": False, "arm_x": 0.0,
+                "arm_y": 0.0, "mark_w": 0.0, "mark_h": 0.0}
+    (xmin, ymin), (xmax, ymax) = full_box
+    corners = ((xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax))
+    found = {i: {"h": [], "v": []} for i in range(4)}
+    mark_ids = set()
+    for idx, obj in enumerate(getattr(g, "objects", ())):
+        if type(obj).__name__ != "Line" or not hasattr(obj, "x1"):
+            continue
+        x1, y1 = _gerber_point(obj, obj.x1, obj.y1)
+        x2, y2 = _gerber_point(obj, obj.x2, obj.y2)
+        dx, dy = abs(x2 - x1), abs(y2 - y1)
+        length = math.hypot(dx, dy)
+        if not (2.0 <= length <= 20.0):
+            continue
+        orient = "h" if dy <= 0.1 else "v" if dx <= 0.1 else None
+        if orient is None:
+            continue
+        for ci, (cx, cy) in enumerate(corners):
+            d = min(math.hypot(x1 - cx, y1 - cy), math.hypot(x2 - cx, y2 - cy))
+            if d <= 0.25:
+                found[ci][orient].append(length)
+                mark_ids.add(idx)
+                break
+    if not all(found[i]["h"] and found[i]["v"] for i in range(4)):
+        return {"body_box": full_box, "has_marks": False, "arm_x": 0.0,
+                "arm_y": 0.0, "mark_w": xmax - xmin, "mark_h": ymax - ymin}
+    rest = []
+    for idx, obj in enumerate(getattr(g, "objects", ())):
+        if idx in mark_ids:
+            continue
+        box = _gerber_object_box(obj)
+        if box:
+            rest.append(box)
+    if not rest:
+        return {"body_box": full_box, "has_marks": False, "arm_x": 0.0,
+                "arm_y": 0.0, "mark_w": xmax - xmin, "mark_h": ymax - ymin}
+    bx0 = min(b[0][0] for b in rest)
+    by0 = min(b[0][1] for b in rest)
+    bx1 = max(b[1][0] for b in rest)
+    by1 = max(b[1][1] for b in rest)
+    if xmax - xmin - (bx1 - bx0) < 6.0 or ymax - ymin - (by1 - by0) < 6.0:
+        return {"body_box": full_box, "has_marks": False, "arm_x": 0.0,
+                "arm_y": 0.0, "mark_w": xmax - xmin, "mark_h": ymax - ymin}
+    arm_x = sum(v for i in range(4) for v in found[i]["h"]) / sum(len(found[i]["h"]) for i in range(4))
+    arm_y = sum(v for i in range(4) for v in found[i]["v"]) / sum(len(found[i]["v"]) for i in range(4))
+    return {"body_box": ((bx0, by0), (bx1, by1)), "has_marks": True,
+            "arm_x": arm_x, "arm_y": arm_y, "mark_w": xmax - xmin,
+            "mark_h": ymax - ymin}
+
+
+def parse_drill_ratio(name: str):
+    """解析钻带文件名中的 X/Y 万分比声明。"""
+    hits = list(AXIS_RATIO_RE.finditer(Path(name).stem))
+    if not hits:
+        return None
+    dx = dy = 0.0
+    seen = set()
+    for hit in hits:
+        axis = hit.group(1).lower()
+        if axis in seen:
+            continue
+        seen.add(axis)
+        if axis == "x":
+            dx = float(hit.group(2))
+        else:
+            dy = float(hit.group(2))
+    if not seen:
+        return None
+    first, last = hits[0].start(), hits[-1].end()
+    return dx, dy, Path(name).stem[first:last]
+
+
+def parse_gerber_ratio(name: str):
+    stem = Path(name).stem
+    marker = re.search(r"(?:gto|gbo)", stem, re.IGNORECASE)
+    if marker:
+        tail = stem[marker.end():]
+        explicit_hits = list(re.finditer(r"(?<![a-z])([xy])([+-]\d+(?:\.\d+)?)", tail, re.IGNORECASE))
+        if not explicit_hits:
+            explicit_hits = list(re.finditer(r"(?<![a-z0-9])([xy])([+-]\d+(?:\.\d+)?)", tail, re.IGNORECASE))
+        if explicit_hits:
+            dx = dy = 0.0
+            for hit in explicit_hits:
+                if hit.group(1).lower() == "x":
+                    dx = float(hit.group(2))
+                else:
+                    dy = float(hit.group(2))
+            return dx, dy, tail[explicit_hits[0].start():explicit_hits[-1].end()]
+    explicit = parse_drill_ratio(stem)
+    if explicit is not None:
+        return explicit
+    compact = re.search(r"(?:gto|gbo)\s*([+-]\d+(?:\.\d+)?)\s*([+-]\d+(?:\.\d+)?)(?!\d)", stem, re.IGNORECASE)
+    if compact is None:
+        return None
+    return float(compact.group(1)), float(compact.group(2)), compact.group(1) + compact.group(2)
+
+
+def _gerber_array_gap(g, body_box):
+    """将 Gerber 几何投影成 board_array 兼容的重复特征组。"""
+    from . import board_array
+    groups = defaultdict(list)
+    if not body_box:
+        return None, 0
+    (bx0, by0), (bx1, by1) = body_box
+    bw, bh = bx1 - bx0, by1 - by0
+    for obj in getattr(g, "objects", ()):
+        if not getattr(obj, "polarity_dark", True):
+            continue
+        box = _gerber_object_box(obj)
+        if not box:
+            continue
+        cx = (box[0][0] + box[1][0]) / 2.0
+        cy = (box[0][1] + box[1][1]) / 2.0
+        if min(cx - bx0, bx1 - cx, cy - by0, by1 - cy) <= 5.5:
+            continue
+        kind = type(obj).__name__
+        ap = getattr(obj, "aperture", None)
+        if kind == "Flash" and ap is not None:
+            ak = type(ap).__name__
+            if ak == "CircleAperture":
+                d = _mm(getattr(ap, "diameter", 0.0), getattr(obj, "unit", None))
+                if 0.1 <= d < 50.0:
+                    groups[("FLASH", round(d, 1))].append((cx, cy, d, d))
+            elif ak in ("RectangleAperture", "ObroundAperture"):
+                w = _mm(getattr(ap, "w", getattr(ap, "width", 0.0)), getattr(obj, "unit", None))
+                h = _mm(getattr(ap, "h", getattr(ap, "height", 0.0)), getattr(obj, "unit", None))
+                if 0.1 <= max(w, h) < 50.0:
+                    groups[("FLASH", round(w, 1), round(h, 1))].append((cx, cy, w, h))
+        elif kind == "Region":
+            w, h = box[1][0] - box[0][0], box[1][1] - box[0][1]
+            if 0.4 <= max(w, h) < 180.0 and w < bw * 0.85 and h < bh * 0.85:
+                groups[("REG", round(w, 1), round(h, 1))].append((cx, cy, w, h))
+        elif kind == "Line":
+            x1, y1 = _gerber_point(obj, obj.x1, obj.y1)
+            x2, y2 = _gerber_point(obj, obj.x2, obj.y2)
+            dx, dy = abs(x2 - x1), abs(y2 - y1)
+            length = math.hypot(dx, dy)
+            if 0.5 <= length < 180.0 and dx < bw * 0.85 and dy < bh * 0.85:
+                groups[("LINE", round(dx, 1), round(dy, 1))].append((cx, cy, dx, dy))
+        elif kind == "Arc":
+            radius = _mm(math.hypot(getattr(obj, "cx", 0.0), getattr(obj, "cy", 0.0)), getattr(obj, "unit", None))
+            if 0.3 <= radius < 80.0:
+                groups[("ARC", round(radius, 2))].append((cx, cy, 2 * radius, 2 * radius))
+    groups = {key: items for key, items in groups.items() if 4 <= len(items) <= 2000}
+    if not groups:
+        return None, 0
+    return board_array._select_primary_gap_issue(board_array._detect_array_candidates(groups)), len(groups)
+
+
+def _gerber_pin_width_axis(g, body_box):
+    """从四个约 2mm 去铜定位孔的边距差异判断板宽轴。"""
+    if not body_box:
+        return None
+    points = []
+    for obj in getattr(g, "objects", ()):
+        if type(obj).__name__ != "Flash" or not hasattr(obj, "x"):
+            continue
+        ap = getattr(obj, "aperture", None)
+        if ap is None or not hasattr(ap, "diameter"):
+            continue
+        d = _mm(ap.diameter, getattr(obj, "unit", None))
+        if not (1.9 <= d <= 2.1):
+            continue
+        points.append(_gerber_point(obj, obj.x, obj.y))
+    if len(points) != 4:
+        return None
+    xs = sorted({round(p[0], 4) for p in points})
+    ys = sorted({round(p[1], 4) for p in points})
+    if len(xs) != 2 or len(ys) != 2:
+        return None
+    corners = {(x, y) for x in xs for y in ys}
+    if {(round(x, 4), round(y, 4)) for x, y in points} != corners:
+        return None
+    x0, x1 = xs[0], xs[-1]
+    y0, y1 = ys[0], ys[-1]
+    bx0, by0 = body_box[0]
+    bx1, by1 = body_box[1]
+    margin_x = ((x0 - bx0) + (bx1 - x1)) / 2.0
+    margin_y = ((y0 - by0) + (by1 - y1)) / 2.0
+    if abs(margin_x - margin_y) < 2.0:
+        return None
+    return "X" if margin_x > margin_y else "Y"
+
+
+def check_board_gerber(path: Path, board_width: float | None = None,
+                       ref_board_size: tuple[float, float] | None = None) -> tuple[list[Issue], str]:
     try:
         _ensure_readable(path)
     except OSError as exc:
@@ -130,14 +365,66 @@ def check_board_gerber(path: Path) -> tuple[list[Issue], str]:
         (xmin, _ymin), (xmax, _ymax) = box
     except Exception as exc:
         return _parse_error(_as_transient(exc), "无法解析 Gerber"), ""
-    width = xmax - xmin
-    if width >= config.BOARD_MIN_WIDTH:
-        return [], f"宽度 {width:.1f}mm，满足整板 {config.BOARD_MIN_WIDTH:.0f}mm 要求"
-    return [Issue("board", f"只导出了单个 PCS（宽度 {width:.1f}mm）")], ""
+    full_box = ((xmin, _ymin), (xmax, _ymax))
+    marks = _analyze_gerber_corner_marks(g, full_box)
+    body_box = marks["body_box"]
+    bw = body_box[1][0] - body_box[0][0]
+    bh = body_box[1][1] - body_box[0][1]
+    ratio_ev = ""
+    ratio = parse_gerber_ratio(path.name)
+    if ("gto" in path.stem.lower() or "gbo" in path.stem.lower()) and (board_width is not None or ratio is not None):
+        exp_dx, exp_dy, label = ratio or (0.0, 0.0, "1:1")
+        if not marks["has_marks"]:
+            if ratio is not None:
+                return [Issue("error", f"无法判定：字符菲林声明涨缩（{label}），但未识别到四角 L 形角标，需人工确认")], ""
+        else:
+            fx = marks["arm_x"] / 10.0
+            fy = marks["arm_y"] / 10.0
+            if ref_board_size:
+                candidates = [(ref_board_size[0] + 10.0, ref_board_size[1] + 10.0),
+                              (ref_board_size[1] + 10.0, ref_board_size[0] + 10.0)]
+                measured = (marks["mark_w"] / max(fx, 1e-9), marks["mark_h"] / max(fy, 1e-9))
+                base_mark = min(candidates, key=lambda p: abs(p[0] - measured[0]) + abs(p[1] - measured[1]))
+            else:
+                base_mark = (round(marks["mark_w"] / max(fx, 1e-9)), round(marks["mark_h"] / max(fy, 1e-9)))
+            actual_dx = (marks["mark_w"] / base_mark[0] - 1.0) * 10000.0
+            actual_dy = (marks["mark_h"] / base_mark[1] - 1.0) * 10000.0
+            if abs(actual_dx - exp_dx) > GERBER_RATIO_TOL_10K or abs(actual_dy - exp_dy) > GERBER_RATIO_TOL_10K:
+                return [Issue("ratio", f"字符菲林涨缩不符：声明 {label}（要求 X{exp_dx:+.1f}/Y{exp_dy:+.1f} 万分比），实测 X{actual_dx:+.2f}/Y{actual_dy:+.2f}（角标臂长 {marks['arm_x']:.3f}×{marks['arm_y']:.3f}mm，外框 {marks['mark_w']:.3f}×{marks['mark_h']:.3f}mm）")], ""
+            ratio_ev = f"涨缩核验一致（声明 {label}，实测 X{actual_dx:+.2f}/Y{actual_dy:+.2f} 万分比）"
+            bw, bh = base_mark[0] - 10.0, base_mark[1] - 10.0
+    if board_width is None:
+        if max(bw, bh) < config.BOARD_MIN_WIDTH:
+            return [Issue("board", f"只导出了单个 PCS（宽度 {bw:.1f}mm）")], ""
+        gap_issue, group_count = _gerber_array_gap(g, body_box)
+        if gap_issue is not None:
+            return [gap_issue], ""
+        return [], f"宽度 {bw:.1f}mm，满足整板 {config.BOARD_MIN_WIDTH:.0f}mm 要求"
+    target = float(board_width)
+    pin_axis = _gerber_pin_width_axis(g, body_box)
+    axis = (bw, "X") if pin_axis == "X" else (bh, "Y") if pin_axis == "Y" else max((bw, "X"), (bh, "Y"), key=lambda item: item[0])
+    valid = ((target - 8.0 <= axis[0] <= target + 1.0) if pin_axis else
+             (target - 8.0 <= bw <= target + 1.0) or
+             (target - 8.0 <= bh <= target + 1.0))
+    if not valid:
+        return [Issue("board", f"板宽不符：要求 {target:.1f}mm，实测 {bw:.1f}×{bh:.1f}mm")], ""
+    if pin_axis is None:
+        axis = (bw, "X") if target - 8.0 <= bw <= target + 1.0 else (bh, "Y")
+    gap_issue, group_count = _gerber_array_gap(g, body_box)
+    if gap_issue is not None:
+        gap_issue.message += (f"；板宽要求 {target:.1f}mm，实测 {axis[0]:.1f}mm" +
+                              (f"；{ratio_ev}" if ratio_ev else ""))
+        return [gap_issue], ""
+    summary = f"板宽 {axis[0]:.1f}mm，满足 {target:.1f}mm 要求"
+    if ratio_ev:
+        summary = ratio_ev + "；" + summary
+    if group_count:
+        summary += "；阵列完整无缺图"
+    return [], summary
 
 
 # ------------------------------------------------------------------ 5 钻带比例
-DRILL_HOLE_TOL = 0.02       # 逐孔比对：单孔允许偏差（mm），方案 A 由工艺确认
+DRILL_HOLE_TOL = 0.005      # 逐孔比对：单孔允许偏差（mm）
 DRILL_MATCH_RADIUS = 0.20   # 逐孔配对搜索半径（mm），超出即视为无法配对
 
 
@@ -179,19 +466,19 @@ def _drill_scan(path: Path):
 
 
 def _is_ratio_file(name: str) -> bool:
-    return bool(RATIO_RE.search(name))
+    return parse_drill_ratio(name) is not None
 
 
 def _drill_lot(name: str) -> str:
     """取料号：去掉比例标记后、第一个空格前的部分（大小写不敏感）。"""
-    stem = RATIO_RE.sub("", Path(name).stem).strip()
+    stem = re.sub(r"(?:(?<![a-z])|(?<=\d))[xy][+-]\d+(?:\.\d+)?", "", Path(name).stem, flags=re.IGNORECASE).strip()
     m = re.match(r"(\S+)", stem)
     return (m.group(1) if m else stem).upper()
 
 
 def _drill_base_stem(name: str) -> str:
     """去掉比例标记后的文件名主干，用于优先选择同名 1:1 文件。"""
-    return RATIO_RE.sub("", Path(name).stem).strip().lower()
+    return re.sub(r"(?:(?<![a-z])|(?<=\d))[xy][+-]\d+(?:\.\d+)?", "", Path(name).stem, flags=re.IGNORECASE).strip().lower()
 
 
 def _drl_root(path: Path) -> Path:
@@ -309,16 +596,72 @@ def _match_drill_holes(base_holes, ratio_holes, fx: float, fy: float):
 
 def drill_ratio_factors(name: str) -> tuple[float, float] | None:
     """文件名里的涨缩比例：X+2.0Y+5.0 表示万分比 2.0 / 5.0，即 ×1.0002 / ×1.0005。"""
-    m = RATIO_RE.search(name)
-    if not m:
+    parsed = parse_drill_ratio(name)
+    if parsed is None:
         return None
+    return 1.0 + parsed[0] / 10000.0, 1.0 + parsed[1] / 10000.0
+
+
+def _drill_pin_holes(path: Path):
+    """读取直径约 2.01mm 的定位孔，返回孔心坐标。"""
     try:
-        return 1.0 + float(m.group(1)) / 10000.0, 1.0 + float(m.group(2)) / 10000.0
-    except ValueError:
+        import gerbonara
+        from gerbonara.utils import MM
+        g = gerbonara.ExcellonFile.open(str(path))
+    except Exception:
+        return []
+    groups = defaultdict(list)
+    for obj in getattr(g, "objects", ()):
+        if type(obj).__name__ != "Flash" or not hasattr(obj, "x"):
+            continue
+        ap = getattr(obj, "aperture", None)
+        diameter = getattr(ap, "diameter", None)
+        if diameter is None:
+            continue
+        d = float(MM.convert_from(getattr(obj, "unit", None), diameter))
+        if 1.95 <= d <= 2.10:
+            x = float(MM.convert_from(getattr(obj, "unit", None), obj.x))
+            y = float(MM.convert_from(getattr(obj, "unit", None), obj.y))
+            groups[round(d, 2)].append((x, y))
+    choices = [(d, items) for d, items in groups.items() if len(items) >= 4]
+    if not choices:
+        return []
+    _diameter, selected = min(choices, key=lambda item: (abs(item[0] - 2.01), -len(item[1])))
+    return selected
+
+
+def _pin_spans(pins):
+    """返回四角定位孔矩形的宽边、高边及兼容的宽边字段。"""
+    from . import board_array
+
+    rects = board_array._find_pin_rectangles(pins)
+    if not rects:
         return None
 
+    all_spans = {span for span, _ in rects}
+    guided = {span for span, guides in rects if guides >= 1}
+    candidates = guided or all_spans
+    standard_spans = [span for span in candidates if 225.0 <= span <= 280.0]
+    select_width = max if guided else min
+    width_span = select_width(standard_spans or candidates)
+    other_spans = [span for span in all_spans if abs(span - width_span) > 0.05]
+    height_span = max(other_spans, default=width_span)
+    return width_span, height_span, width_span
 
-def check_drill(path: Path, all_drill: list[Path]) -> tuple[list[Issue], str]:
+
+def _linear_factor(base, actual, axis):
+    if len(base) < 2:
+        return 1.0
+    mean_b = sum(base) / len(base)
+    mean_a = sum(actual) / len(actual)
+    denom = sum((v - mean_b) ** 2 for v in base)
+    if denom <= 1e-12:
+        return 1.0
+    return sum((b - mean_b) * (a - mean_a) for b, a in zip(base, actual)) / denom
+
+
+def check_drill(path: Path, all_drill: list[Path], board_width: float | None = None,
+                ref_board_size: tuple[float, float] | None = None) -> tuple[list[Issue], str]:
     name = path.name
     if "FR4" in name.upper():
         return [], ""  # 局部补强钻带不查比例（明细里标记为不适用）
@@ -327,20 +670,33 @@ def check_drill(path: Path, all_drill: list[Path]) -> tuple[list[Issue], str]:
     except Exception as exc:
         return _parse_error(exc, "无法解析钻孔文件"), ""
 
-    m = RATIO_RE.search(name)
+    parsed = parse_drill_ratio(name)
     factors = drill_ratio_factors(name)
-    if m and factors is None:
-        return [Issue("error", f"无法判定：文件名里的涨缩比例无法解析（{m.group(0)}），需人工确认")], ""
-    if not m:
+    if parsed is None:
         # 1:1 文件保留原规则：x 跨度必须在 244~250mm
         if bbox is None:
             return [Issue("error", "无法判定：钻孔文件里没有可识别的图形")], ""
+        pins = _drill_pin_holes(path) if board_width is not None else []
+        spans = _pin_spans(pins)
+        if board_width is not None and spans:
+            expected = float(board_width) - 5.0
+            actual, other, _ = spans
+            if abs(actual - expected) > 0.008:
+                return [Issue("ratio", f"1:1 钻带板宽或比例异常：定位孔宽边跨度实测 {actual:.3f}mm，1:1 要求 {expected:.3f}mm（疑似误加涨缩或板宽不符）")], ""
+            if ref_board_size:
+                expected_h = float(ref_board_size[1]) - 5.0
+                if abs(other - expected_h) > 0.008 and abs(other - (float(ref_board_size[0]) - 5.0)) > 0.008:
+                    return [Issue("ratio", f"1:1 钻带高边定位孔跨度异常：实测 {other:.3f}mm，参考要求 {expected_h:.3f}mm")], ""
+            return [], f"1:1 定位孔宽边跨度 {actual:.3f}mm，满足 {expected:.3f}mm 要求"
         xmin, _ymin, xmax, _ymax = bbox
         w = xmax - xmin
-        lo, hi = config.DRILL_1TO1_RANGE
-        if lo <= w <= hi:
-            return [], f"x 跨度 {w:.1f}mm，在 {lo:.0f}~{hi:.0f}mm 范围内"
-        return [Issue("ratio", f"1:1 钻带比例不对（x 跨度 {w:.1f}mm，应在 {lo:.0f}~{hi:.0f}mm）")], ""
+        if board_width is None:
+            lo, hi = config.DRILL_1TO1_RANGE
+        else:
+            lo, hi = float(board_width) - 6.0, float(board_width)
+        if lo <= w <= hi or (bbox[3] - bbox[1] >= lo and bbox[3] - bbox[1] <= hi):
+            return [], f"钻带跨度 {max(w, bbox[3] - bbox[1]):.1f}mm，在 {lo:.0f}~{hi:.0f}mm 范围内"
+        return [Issue("ratio", f"1:1 钻带比例不对（跨度 {max(w, bbox[3] - bbox[1]):.1f}mm，应在 {lo:.0f}~{hi:.0f}mm）")], ""
 
     # 比例文件：逐孔比对，任何不能完成比对的情况都必须明确报“无法判定”
     if unsupported:
@@ -349,8 +705,26 @@ def check_drill(path: Path, all_drill: list[Path]) -> tuple[list[Issue], str]:
         return [Issue("error", "无法判定：比例文件里没有可提取的孔位，需人工确认")], ""
     base = _find_drill_base(path, all_drill)
     if base is None:
-        return [Issue("error",
-                      f"无法判定：找不到同料号（{_drill_lot(name)}）的 1:1 钻带作基准，需人工确认")], ""
+        pins = _drill_pin_holes(path)
+        spans = _pin_spans(pins)
+        if not spans:
+            return [Issue("error", f"无法判定：找不到同料号（{_drill_lot(name)}）的 1:1 钻带作基准，需人工确认")], ""
+        width_span, height_span, _ = spans
+        exp_dx, exp_dy, label = parsed
+        fx, fy = factors
+        if ref_board_size:
+            base_w, base_h = ref_board_size[0] - 5.0, ref_board_size[1] - 5.0
+        elif board_width is not None:
+            base_w = float(board_width) - 5.0
+            estimate = height_span / max(fy, 1e-9)
+            base_h = round(estimate) if abs(estimate - round(estimate)) <= 0.05 else estimate
+        else:
+            return [Issue("error", f"无法判定：找不到同料号（{_drill_lot(name)}）的 1:1 钻带作基准，需人工确认")], ""
+        actual_dx = (width_span / base_w - 1.0) * 10000.0
+        actual_dy = (height_span / base_h - 1.0) * 10000.0
+        if abs(actual_dx - exp_dx) > DRILL_RATIO_TOL_10K or abs(actual_dy - exp_dy) > DRILL_RATIO_TOL_10K:
+            return [Issue("ratio", f"钻带涨缩不符：声明 {label}，实测 X{actual_dx:+.2f}/Y{actual_dy:+.2f} 万分比")], ""
+        return [], f"符合 {label} 比例（无 1:1 钻带，按四角定位孔核验：实测 X{actual_dx:+.2f}/Y{actual_dy:+.2f} 万分比）"
     try:
         base_holes, _base_bbox, base_unsupported = _drill_scan(base)
     except Exception as exc:
@@ -374,17 +748,32 @@ def check_drill(path: Path, all_drill: list[Path]) -> tuple[list[Issue], str]:
                       f"需人工确认（示例坐标 {point[0]:.3f},{point[1]:.3f}）",
                       [point])], ""
 
-    ratio_text = f"符合 {m.group(0)} 比例（×{fx:.4f} / ×{fy:.4f}）"
+    exp_dx, exp_dy, label = parsed
+    ratio_text = f"符合 {label} 比例（要求 X{exp_dx:+.1f}/Y{exp_dy:+.1f}）"
     bad = [(bi, ri, d) for bi, ri, d in pairs if d > DRILL_HOLE_TOL]
-    if not bad:
-        return [], f"{ratio_text}，与全套钻带逐孔比对一致"
-    bi, ri, d = max(bad, key=lambda t: t[2])
+    base_x = [base_holes[bi][0] for bi, _ri, _d in pairs]
+    base_y = [base_holes[bi][1] for bi, _ri, _d in pairs]
+    actual_x = [holes[ri][0] for _bi, ri, _d in pairs]
+    actual_y = [holes[ri][1] for _bi, ri, _d in pairs]
+    actual_dx = (_linear_factor(base_x, actual_x, "x") - 1.0) * 10000.0
+    actual_dy = (_linear_factor(base_y, actual_y, "y") - 1.0) * 10000.0
+    x_span = max(base_x) - min(base_x) if base_x else 0.0
+    y_span = max(base_y) - min(base_y) if base_y else 0.0
+    coeff_bad = ((x_span >= 100.0 and abs(actual_dx - exp_dx) > DRILL_RATIO_TOL_10K) or
+                 (y_span >= 100.0 and abs(actual_dy - exp_dy) > DRILL_RATIO_TOL_10K))
+    max_d = max((d for _bi, _ri, d in pairs), default=0.0)
+    if not bad and not coeff_bad:
+        return [], f"{ratio_text}，实测 X{actual_dx:+.2f}/Y{actual_dy:+.2f} 万分比，最大单孔偏差 {max_d:.3f}mm，{len(pairs)} 孔逐孔比对一致"
+    if bad:
+        bi, ri, d = max(bad, key=lambda t: t[2])
+    else:
+        bi, ri, d = 0, 0, max_d
     bx, by = base_holes[bi]
-    ex, ey = bx * config.DRILL_X_FACTOR, by * config.DRILL_Y_FACTOR
+    ex, ey = bx * fx, by * fy
     rx, ry = holes[ri]
     return [Issue(
         "ratio",
-        f"{ratio_text}；比例错误：逐孔比对 {len(bad)} 个孔偏差超过 {DRILL_HOLE_TOL:.2f}mm"
-        f"（最大 {d:.3f}mm）；首个超差孔 基准({bx:.3f},{by:.3f}) "
+        f"比例错误：逐孔比对 {len(bad)} 个孔偏差超过 {DRILL_HOLE_TOL:.3f}mm"
+        f"（最大 {max_d:.3f}mm）；实测 X{actual_dx:+.2f}/Y{actual_dy:+.2f}，要求 X{exp_dx:+.1f}/Y{exp_dy:+.1f}；首个超差孔 基准({bx:.3f},{by:.3f}) "
         f"期望({ex:.3f},{ey:.3f}) 实际({rx:.3f},{ry:.3f})",
         [(rx, ry)])], ""

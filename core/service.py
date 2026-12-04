@@ -469,9 +469,41 @@ _RESULT_CACHE_LIMIT = 256
 _result_cache = OrderedDict()
 
 
+def _dxf_board_size_for_model(jg_paths) -> tuple[float, float] | None:
+    """从同料号 JG 的四角定位孔还原整板尺寸（孔距加 5mm）。"""
+    for path in jg_paths or []:
+        try:
+            doc, error = checks.load_dxf(path)
+            if error is not None or doc is None:
+                logger.warning("无法读取 JG 基准尺寸：%s", path)
+                continue
+            pins = checks._pins_from_doc(doc)
+            spans = checks._pin_spans(pins)
+            if spans is None:
+                continue
+            width_span, height_span, _ = spans
+            if width_span >= 225.0:
+                return round(width_span + 5.0, 3), round(height_span + 5.0, 3)
+        except Exception as exc:
+            logger.warning("读取 JG 基准尺寸失败：%s (%s)", path, exc)
+    return None
+
+
+def _related_jg_paths(path: Path) -> list[Path]:
+    """按 GERBER/DRL 目录位置寻找同版本 JG 文件。"""
+    for parent in path.parents:
+        if parent.name.upper() in {"GERBER", "DRL"}:
+            jg_dir = parent.parent / "JG"
+            if jg_dir.is_dir():
+                return sorted(p for p in jg_dir.iterdir()
+                              if p.is_file() and p.suffix.lower() == ".dxf")
+            break
+    return []
+
+
 def _result_cache_key(model, version, path, kind, connector_mode, preview_dir,
                       connector_target: bool | None = None, glyph_key=None,
-                      board_key=None, board_width=None):
+                      board_key=None, board_width=None, ref_board_size=None):
     """构造结果缓存键；stat 失败返回 None（不读不写缓存，走完整流程）。
 
     键必须覆盖所有能让 FileResult 变化的输入：
@@ -488,7 +520,11 @@ def _result_cache_key(model, version, path, kind, connector_mode, preview_dir,
     except OSError:
         return None
     if kind == "gerber":
-        return (str(path), st.st_mtime_ns, st.st_size, model, version)
+        ref_key = (None if ref_board_size is None else
+                   tuple(round(float(value), 3) for value in ref_board_size))
+        return (str(path), st.st_mtime_ns, st.st_size, model, version,
+                None if board_width is None else round(float(board_width), 3),
+                ref_key)
     return (str(path), st.st_mtime_ns, st.st_size, model, version, connector_mode,
             connector_target, glyph_key, board_key,
             None if board_width is None else round(float(board_width), 3), str(preview_dir),
@@ -551,6 +587,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
     docs: dict = {}
     # 同批同目录的 DXF 文件名集合最多枚举一次（只有连片模式下的 gko 文件需要）
     sibling_cache: dict = {}
+    ref_board_cache: dict = {}
     for model, version, path, kind, all_drl in items:
         if cancel_check and cancel_check():
             raise ScanCancelledError("扫描已取消")
@@ -572,8 +609,14 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
         board_reason = ""
         if kind == "jg" and (_is_bottom(path.name) or _is_top(path.stem)):
             board_ref, board_key, board_reason = _board_reference(path)
+        ref_board_size = None
+        if kind in ("gerber", "drl"):
+            if model not in ref_board_cache:
+                ref_board_cache[model] = _dxf_board_size_for_model(_related_jg_paths(path))
+            ref_board_size = ref_board_cache[model]
         key = (_result_cache_key(model, version, path, kind, connector_mode, preview_dir,
-                                 connector_target, glyph_key, board_key, board_width)
+                                 connector_target, glyph_key, board_key, board_width,
+                                 ref_board_size)
                if kind in ("jg", "gerber") else None)
         hit = _cached_result(key)
         if hit is not None:
@@ -603,7 +646,11 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                     res.checks = details
                     res.preview = _render_preview(model, path, issues, preview_dir, doc)
             elif kind == "gerber":
-                issues, evidence = checks.check_board_gerber(path)
+                if board_width is None and ref_board_size is None:
+                    issues, evidence = checks.check_board_gerber(path)
+                else:
+                    issues, evidence = checks.check_board_gerber(
+                        path, board_width=board_width, ref_board_size=ref_board_size)
                 res.issues = issues
                 res.status = _status(issues)
                 res.checks = [_detail(CHECK_NAMES["gerber"], issues, evidence)]
@@ -612,7 +659,12 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                     res.status = "ok"
                     res.checks = [CheckDetail(CHECK_NAMES["drill"], "skip", reason="局部补强钻带不查比例")]
                 else:
-                    issues, evidence = checks.check_drill(path, all_drl or [path])
+                    if board_width is None and ref_board_size is None:
+                        issues, evidence = checks.check_drill(path, all_drl or [path])
+                    else:
+                        issues, evidence = checks.check_drill(
+                            path, all_drl or [path], board_width=board_width,
+                            ref_board_size=ref_board_size)
                     res.issues = issues
                     res.status = _status(issues)
                     res.checks = [_detail(CHECK_NAMES["drill"], issues, evidence)]
