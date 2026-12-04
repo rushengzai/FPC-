@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import unittest
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -10,7 +12,9 @@ from PySide2.QtQml import QQmlApplicationEngine
 from PySide2.QtWidgets import QApplication
 
 from app_qml import create_engine
+from core.mi import MiStorage
 from ui.qml_bridge import AppBridge, MiBridge
+from ui.qml_bridge.mi_bridge import logger as bridge_logger
 
 
 _ADMIN_RECORDS = (
@@ -151,6 +155,46 @@ class TestMiBridge(unittest.TestCase):
             self.assertEqual(dialog.call_args.args[2], "M-1_MI流程卡.xlsx")
         with patch("ui.qml_bridge.mi_bridge.QFileDialog.getOpenFileName", return_value=("", "")):
             self.assertEqual(self._call("chooseAndInspectPack"), expected)
+
+    def test_explicit_readonly_database_returns_chinese_error_without_fallback(self):
+        path = self.root / "mi_data.db"
+        with closing(MiStorage(path)):
+            connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, isolation_level=None)
+        with patch("core.mi.storage._resolve_default_db_path") as resolve, \
+                patch("core.mi.storage.sqlite3.connect", return_value=connection) as connect:
+            self._ok("loginAdmin", "admin", "xytd1234")
+            with self.assertLogs(bridge_logger.name, level="ERROR"):
+                result = self._call("saveBoardFramework", json.dumps(_ADMIN_RECORDS[5][2]))
+        self.assertFalse(result["ok"])
+        self.assertIsNone(result["data"])
+        self.assertIn("MI 数据库无法写入", result["error"])
+        self.assertIn(str(path), result["error"])
+        self.assertNotIn("attempt to write a readonly database", result["error"])
+        connect.assert_called_once_with(str(path), isolation_level=None)
+        resolve.assert_not_called()
+
+    def test_locked_save_and_readonly_pack_import_show_chinese_errors(self):
+        self._ok("loginAdmin", "admin", "xytd1234")
+        self._ok("exportPackToPath", self.pack)
+        with patch.object(self.bridge._storage, "save_record",
+                          side_effect=sqlite3.OperationalError("database is locked")), \
+                self.assertLogs(bridge_logger.name, level="ERROR"):
+            result = self._call("saveBoardFramework", json.dumps(_ADMIN_RECORDS[5][2]))
+        self.assertEqual(result, {"ok": False, "error": "MI 数据库正被占用，请稍后重试", "data": None})
+        with patch.object(self.bridge._storage, "replace_official_library",
+                          side_effect=sqlite3.OperationalError("attempt to write a readonly database")), \
+                self.assertLogs(bridge_logger.name, level="ERROR"):
+            result = self._call("importPackFromPath", self.pack)
+        self.assertFalse(result["ok"])
+        self.assertIn("原有库未更新", result["error"])
+        self.assertIn("MI 数据库无法写入", result["error"])
+        self.assertNotIn("attempt to write a readonly database", result["error"])
+        with patch.object(self.bridge._storage, "_backup", side_effect=PermissionError("Access denied")), \
+                self.assertLogs("FPCInspect.core.mi.storage", level="WARNING"):
+            result = self._call("importPackFromPath", self.pack)
+        self.assertFalse(result["ok"])
+        self.assertIn("无法备份旧库", result["error"])
+        self.assertNotIn("Access denied", result["error"])
 
     def test_application_context_and_slot_metadata(self):
         db_path = self.root / "app_mi_data.db"

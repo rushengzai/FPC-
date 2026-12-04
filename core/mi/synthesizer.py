@@ -8,6 +8,9 @@ from .models import (
 )
 
 
+_RULE_FIELD_NAMES = {"description": "工艺说明栏", "extra_param": "附加参数栏", "remark": "备注栏"}
+
+
 def _material_counts(value, material_types):
     selected = mapping(value, "物料份数")
     for key in selected:
@@ -144,13 +147,13 @@ def _inject_materials(library, material_types, counts, modules, steps, log):
                 if index is None:
                     index = len(steps)
                 steps[index:index] = new_steps
-                log.append(f"物料 {material['name']}：插入 {module['name']}（未找到指定锚点）")
+                log.append(f"勾选「{material['name']}」自动加入「{module['name']}」，已使用备用插入位置")
             else:
                 _insert(steps, new_steps, index, binding["insert_position"], tails)
-                log.append(f"物料 {material['name']}：插入 {module['name']}")
+                log.append(f"勾选「{material['name']}」自动加入「{module['name']}」")
             lead = first_by_module[module_id] = new_steps[0]
         else:
-            log.append(f"物料 {material['name']}：复用 {module['name']}")
+            log.append(f"已勾选「{material['name']}」，继续使用流程中已有的「{module['name']}」")
         if count > 1:
             names = "、".join(_display_name(material, index, count) for index in range(1, count + 1))
             _append_note(lead, "remark", f"涉及：{names}")
@@ -164,8 +167,7 @@ def _apply_customer(library, customer_code, modules, steps, log):
         return
     tails = {}
     for rule in customer["rules"]:
-        anchor = rule["anchor_key"]
-        index = _anchor_index(steps, anchor)
+        index = _anchor_index(steps, rule["anchor_key"])
         action = rule["action"]
         label = f"客户 {customer['customer_code']}"
         if action == "insert_module":
@@ -173,21 +175,26 @@ def _apply_customer(library, customer_code, modules, steps, log):
             new_steps = _module_steps(module, highlight=True)
             if index is None:
                 steps.extend(new_steps)
-                log.append(f"{label}：未找到 {anchor}，已在末尾插入 {module['name']}")
+                log.append(f"{label} 指定的工序不在流程中，已在末尾插入「{module['name']}」")
             else:
-                _insert(steps, new_steps, index, rule["position"], tails)
-                log.append(f"{label}：在 {anchor} 插入 {module['name']}")
+                name = steps[index]["name"] or "指定工序"
+                position = rule["position"]
+                _insert(steps, new_steps, index, position, tails)
+                direction = "前" if position == "before" else "后"
+                log.append(f"{label} 在「{name}」{direction}插入「{module['name']}」")
         elif index is None:
-            log.append(f"{label}：未找到 {anchor}，已跳过")
+            log.append(f"{label} 指定的工序不在流程中，已跳过这条规则")
         else:
             step = steps[index]
             field = rule["target_field"]
+            name = step["name"] or "指定工序"
+            field_name = _RULE_FIELD_NAMES[field]
             if action == "append_note":
                 _append_note(step, field, rule["text_payload"])
-                log.append(f"{label}：已追加 {step['name']} 的说明")
+                log.append(f"{label} 在「{name}」{field_name}追加提醒")
             else:
                 step[field] = rule["text_payload"]
-                log.append(f"{label}：已覆盖 {step['name']} 的参数")
+                log.append(f"{label} 更新了「{name}」的{field_name}")
             step["is_customer_highlight"] = True
 
 
@@ -197,7 +204,9 @@ def _synthesize(library, board_type, material_types, counts, customer_code):
     fallback = framework is None
     if fallback:
         framework = next(row for row in frameworks.values() if row["is_default"])
-    log = [f"板类：{framework['display_name']}" + ("（通用兜底）" if fallback else "")]
+    board_name = framework["board_type"]
+    log = [f"未找到匹配的板类流程，已使用默认流程：{board_name}" if fallback
+           else f"使用板类默认流程：{board_name}"]
     modules = {row["id"]: row for row in library["process_modules"] if row["scope"] == "official"}
     steps = [step for key in framework["module_ids"] for step in _module_steps(modules[key])]
     _inject_materials(library, material_types, counts, modules, steps, log)

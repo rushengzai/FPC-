@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import sqlite3
+import stat
 import unittest
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from core.mi import MiError, MiStorage
+from core.mi import storage as mi_storage
 from core.mi.synthesizer import generate_draft
 
 
@@ -31,6 +34,108 @@ class TestMiStorage(unittest.TestCase):
         self.assertIn("PI-1.DXF", library["param_dicts"]["aux_files"])
         with closing(MiStorage(self.db_path)) as reopened:
             self.assertEqual(reopened.library_snapshot(), library)
+
+    def test_default_path_migrates_old_library_and_allows_writes(self):
+        saved = self.storage.save_document({"header": {"model_no": "迁移前的历史单据"}})
+        custom = self.storage.save_record("local_modules", {"name": "原有本地工序", "steps": [{}]})
+        fallback = self.db_path.parent / "workspace" / "mi_data.db"
+        open_temp = mi_storage.NamedTemporaryFile
+
+        def open_probe(**kwargs):
+            if Path(kwargs["dir"]) == self.db_path.parent:
+                raise PermissionError("primary directory does not allow journal creation")
+            return open_temp(**kwargs)
+
+        with patch("config.config_dir", return_value=self.db_path.parent), \
+                patch.object(mi_storage, "_fallback_db_paths", return_value=(fallback,)), \
+                patch.object(mi_storage, "NamedTemporaryFile", side_effect=open_probe), \
+                self.assertLogs(mi_storage.logger.name, level="WARNING") as logs:
+            with closing(MiStorage()) as migrated:
+                self.assertEqual(migrated.db_path, fallback)
+                self.assertEqual(migrated.load_document(saved["id"]), saved)
+                self.assertIn(custom, migrated.library_snapshot()["process_modules"])
+                self.assertEqual(migrated._db.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
+                new = migrated.save_record("customer_rules", {"customer_code": "NEW"})
+                self.assertIn(new, migrated.library_snapshot()["customer_rules"])
+        self.assertIn(str(self.db_path), logs.output[-1])
+        self.assertIn(str(fallback), logs.output[-1])
+        self.assertEqual(self.storage.load_document(saved["id"]), saved)
+        self.assertNotIn(new, self.storage.library_snapshot()["customer_rules"])
+
+    def test_default_path_preserves_an_existing_fallback(self):
+        fallback = self.db_path.parent / "workspace" / "mi_data.db"
+        with closing(MiStorage(fallback)) as original:
+            newer = original.save_document({"header": {"model_no": "备用库新增单据"}})
+
+        with patch("config.config_dir", return_value=self.db_path.parent), \
+                patch.object(mi_storage, "_fallback_db_paths", return_value=(fallback,)), \
+                patch.object(mi_storage, "_can_write_sqlite", side_effect=[False, True]), \
+                self.assertLogs(mi_storage.logger.name, level="WARNING"):
+            with closing(MiStorage()) as reopened:
+                self.assertEqual(reopened.db_path, fallback)
+                self.assertEqual(reopened.load_document(newer["id"]), newer)
+
+    def test_default_path_tries_temp_when_primary_mkdir_and_workspace_probe_fail(self):
+        root = self.db_path.parent
+        workspace = root / "app" / "mi_data" / "mi_data.db"
+        temp = root / "temp" / "FPCInspect" / "mi_data.db"
+        with patch("config.config_dir", side_effect=PermissionError("read-only")), \
+                patch.dict("os.environ", {"APPDATA": str(root / "appdata")}), \
+                patch.object(mi_storage, "__file__", str(root / "app" / "core" / "mi" / "storage.py")), \
+                patch.object(mi_storage, "gettempdir", return_value=str(root / "temp")), \
+                patch.object(mi_storage, "_can_write_sqlite", side_effect=[False, True]) as probe, \
+                self.assertLogs(mi_storage.logger.name, level="WARNING"):
+            with closing(MiStorage()) as storage:
+                self.assertEqual(storage.db_path, temp)
+                self.assertTrue(temp.is_file())
+        self.assertEqual([call.args[0] for call in probe.call_args_list], [workspace, temp])
+
+    def test_no_writable_db_path_reports_chinese_error(self):
+        fallback = self.db_path.parent / "workspace" / "mi_data.db"
+        with patch("config.config_dir", return_value=self.db_path.parent), \
+                patch.object(mi_storage, "_fallback_db_paths", return_value=(fallback,)), \
+                patch.object(mi_storage, "_can_write_sqlite", return_value=False):
+            with self.assertRaisesRegex(MiError, "找不到可写的 MI 数据库目录"):
+                MiStorage()
+        self.assertFalse(fallback.exists())
+
+    def test_default_probe_clears_readonly_and_preserves_db_contents(self):
+        original = self.storage.library_snapshot()
+        self.db_path.chmod(stat.S_IREAD)
+        self.addCleanup(self.db_path.chmod, stat.S_IREAD | stat.S_IWRITE)
+        with patch("config.config_dir", return_value=self.db_path.parent), \
+                patch.object(mi_storage, "_fallback_db_paths") as fallbacks:
+            with closing(MiStorage()) as reopened:
+                self.assertEqual(reopened.db_path, self.db_path)
+                self.assertEqual(reopened.library_snapshot(), original)
+        fallbacks.assert_not_called()
+        self.assertTrue(self.db_path.stat().st_mode & stat.S_IWRITE)
+
+    def test_migration_keeps_committed_wal_records(self):
+        self.assertEqual(self.storage._db.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+        saved = self.storage.save_document({"header": {"model_no": "未写回主库的单据"}})
+        self.assertTrue(self.db_path.with_suffix(".db-wal").is_file())
+        fallback = self.db_path.parent / "workspace" / "mi_data.db"
+        with patch("config.config_dir", return_value=self.db_path.parent), \
+                patch.object(mi_storage, "_fallback_db_paths", return_value=(fallback,)), \
+                patch.object(mi_storage, "_can_write_sqlite", side_effect=[False, True]), \
+                self.assertLogs(mi_storage.logger.name, level="WARNING"):
+            with closing(MiStorage()) as migrated:
+                self.assertEqual(migrated.load_document(saved["id"]), saved)
+
+    def test_saving_framework_adds_board_type_once_and_rolls_back_failed_saves(self):
+        new = {"board_type": "测试新板", "display_name": "测试新板框架", "module_ids": ["mod_cut"]}
+        original_options = self.storage.library_snapshot()["param_dicts"]["board_types"]
+        self.storage.save_record("board_frameworks", new)
+        self.storage.save_record("board_frameworks", {**new, "display_name": "改名框架"})
+        self.assertEqual(self.storage.library_snapshot()["param_dicts"]["board_types"],
+                         original_options + ["测试新板"])
+        with patch.object(self.storage, "_ensure_board_type", side_effect=sqlite3.OperationalError):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.storage.save_record("board_frameworks", {**new, "board_type": "失败的板类"})
+        snapshot = self.storage.library_snapshot()
+        self.assertNotIn("失败的板类", snapshot["param_dicts"]["board_types"])
+        self.assertNotIn("失败的板类", {row["board_type"] for row in snapshot["board_frameworks"]})
 
     def test_authentication_and_salted_password_change(self):
         self.assertTrue(self.storage.authenticate("admin", "xytd1234"))

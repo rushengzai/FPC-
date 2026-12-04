@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
+import shutil
 import sqlite3
+import stat
 from contextlib import closing, contextmanager
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, gettempdir
 
 import config
 
@@ -19,6 +22,9 @@ from .models import (
 
 _ADMIN_USER = "admin"
 _PASSWORD_ITERATIONS = 100_000
+_DB_NAME = "mi_data.db"
+_BUSY_TIMEOUT_MS = 5000
+logger = logging.getLogger(f"{config.APP_NAME}.{__name__}")
 _SUMMARY_FIELDS = (
     "id", "model_no", "board_type", "customer_code", "customer_name", "version",
     "bom_count", "step_count", "aux_count", "updated_at",
@@ -29,13 +35,114 @@ def _password_hash(password, salt):
     return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _PASSWORD_ITERATIONS)
 
 
+def _clear_readonly(path):
+    mode = path.stat().st_mode
+    if not mode & stat.S_IWRITE:
+        os.chmod(path, stat.S_IMODE(mode) | stat.S_IWRITE | stat.S_IREAD)
+
+
+def _can_write_sqlite(db_file):
+    try:
+        db_file.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=str(db_file.parent), suffix=".db", delete=False) as file:
+            probe = Path(file.name)
+        try:
+            database = db_file if db_file.exists() else probe
+            _clear_readonly(database)
+            with closing(sqlite3.connect(database.absolute().as_uri() + "?mode=rw",
+                                         uri=True, isolation_level=None)) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                # 写回相同值，实际触发回滚日志或 WAL 检查，同时保持库内容不变。
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+                conn.execute(f"PRAGMA user_version = {version}")
+                conn.rollback()
+        finally:
+            probe.unlink(missing_ok=True)
+    except sqlite3.OperationalError as exc:
+        reason = str(exc).lower()
+        if not any(text in reason for text in (
+            "readonly", "read-only", "unable to open", "disk i/o error", "disk is full",
+        )):
+            raise
+        logger.warning("MI 数据库写入探测失败：%s，%s", db_file, exc)
+        return False
+    except OSError as exc:
+        logger.warning("MI 数据库目录写入探测失败：%s，%s", db_file, exc)
+        return False
+    return True
+
+
+def _fallback_db_paths():
+    yield Path(__file__).resolve().parents[2] / "mi_data" / _DB_NAME
+    try:
+        yield Path(gettempdir()) / "FPCInspect" / _DB_NAME
+    except OSError as exc:
+        logger.warning("无法定位 MI 数据库的临时备用目录：%s", exc)
+
+
+def _migrate_db(source, target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=str(target.parent), suffix=".db", delete=False) as file:
+        staged = Path(file.name)
+    try:
+        with closing(sqlite3.connect(source.absolute().as_uri() + "?mode=ro", uri=True)) as original:
+            original.execute("BEGIN")
+            original.execute("PRAGMA schema_version").fetchone()
+            if original.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+                with closing(sqlite3.connect(str(staged))) as snapshot:
+                    original.backup(snapshot)
+            else:
+                shutil.copy2(source, staged)
+        _clear_readonly(staged)
+        try:
+            if os.name == "nt":
+                staged.rename(target)
+            else:
+                os.link(staged, target)
+        except FileExistsError:
+            # 并发启动时保留先完成迁移的数据库。
+            logger.warning("MI 数据库迁移目标已存在，保留该库：%s", target)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _resolve_default_db_path():
+    try:
+        preferred = config.config_dir() / _DB_NAME
+    except OSError as exc:
+        base = os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming"
+        preferred = Path(base) / config.APP_NAME / _DB_NAME
+        logger.warning("MI 数据库默认目录无法使用：%s，%s", preferred, exc)
+    else:
+        if _can_write_sqlite(preferred):
+            return preferred
+
+    migration_failed = False
+    for candidate in _fallback_db_paths():
+        if candidate == preferred or not _can_write_sqlite(candidate):
+            continue
+        try:
+            if preferred.exists() and not candidate.exists():
+                _migrate_db(preferred, candidate)
+        except (OSError, sqlite3.Error) as exc:
+            migration_failed = True
+            logger.warning("MI 数据库迁移失败：%s → %s，%s", preferred, candidate, exc)
+            continue
+        logger.warning("MI 数据库默认路径无法写入，已切换：%s → %s", preferred, candidate)
+        return candidate
+    if migration_failed:
+        raise MiError(f"MI 数据库无法迁移到备用目录，请检查旧库是否可读取（{preferred}）")
+    raise MiError("找不到可写的 MI 数据库目录，请检查目录权限或安全软件设置后重试")
+
+
 class MiStorage:
     def __init__(self, db_path=None):
-        self.db_path = Path(db_path) if db_path is not None else config.config_dir() / "mi_data.db"
+        self.db_path = Path(db_path) if db_path is not None else _resolve_default_db_path()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(self.db_path), isolation_level=None)
         self._db.row_factory = sqlite3.Row
         try:
+            self._db.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
             self._initialize()
         except BaseException:
             self.close()
@@ -182,8 +289,20 @@ class MiStorage:
         with self._transaction(write=True):
             self._put_record(catalog, row)
             if catalog in OFFICIAL_CATALOGS:
-                validate_library(self._official_records())
+                library = self._official_records()
+                validate_library(library)
+                if catalog == "board_frameworks":
+                    self._ensure_board_type(row["board_type"], library["param_dict_items"])
         return row
+
+    def _ensure_board_type(self, board_type, parameters):
+        board_types = [item for item in parameters if item["dict_key"] == "board_types"]
+        if not any(item["value"] == board_type for item in board_types):
+            self._put_record("param_dict_items", normalize_record("param_dict_items", {
+                "dict_key": "board_types", "value": board_type,
+                # 同排序值按插入顺序读取，因此新选项排在当前字典末尾。
+                "sort_order": board_types[-1]["sort_order"] if board_types else 1,
+            }))
 
     def _delete_record(self, catalog, key):
         table = CATALOGS[catalog][0]
@@ -239,7 +358,11 @@ class MiStorage:
     def replace_official_library(self, library, version):
         validate_library(library)
         with self._transaction(write=True):
-            self._backup()
+            try:
+                self._backup()
+            except OSError as exc:
+                logger.warning("MI 官方库导入前备份失败：%s，%s", self.db_path, exc)
+                raise MiError("官方数据包导入失败，无法备份旧库，请检查数据库目录权限") from exc
             for catalog in OFFICIAL_CATALOGS:
                 table = CATALOGS[catalog][0]
                 self._db.execute(f"DELETE FROM {table}")

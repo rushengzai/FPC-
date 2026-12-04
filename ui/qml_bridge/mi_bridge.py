@@ -8,6 +8,7 @@ from functools import wraps
 from PySide2.QtCore import QObject, Property, Signal, Slot
 from PySide2.QtWidgets import QFileDialog
 
+from config import APP_NAME
 from core.mi import MiError, MiStorage, pack_io, synthesizer
 from core.mi.models import (
     json_text, mapping, normalize_aux, normalize_bom_items, normalize_document,
@@ -15,8 +16,27 @@ from core.mi.models import (
 )
 
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger(f"{APP_NAME}.{__name__}")
 _CANCELLED = {"ok": False, "error": "", "data": {"cancelled": True}}
+
+
+def _sqlite_error_message(exc, path):
+    detail = str(exc).lower()
+    location = f"（路径：{path}）" if path is not None else ""
+    if "readonly" in detail or "read-only" in detail:
+        return (f"MI 数据库无法写入{location}。文件可能为只读或被安全软件拦截，"
+                "请检查文件和目录的权限后重试")
+    if "locked" in detail or "busy" in detail:
+        return "MI 数据库正被占用，请稍后重试"
+    if "unable to open" in detail:
+        return f"MI 数据库无法打开{location}，请检查文件和目录的权限后重试"
+    if "disk is full" in detail:
+        return f"MI 数据库所在磁盘空间不足{location}，请释放空间后重试"
+    if "disk i/o error" in detail:
+        return f"MI 数据库读写失败{location}，请检查磁盘和目录权限后重试"
+    if "malformed" in detail or "not a database" in detail:
+        return f"MI 数据库文件无法读取{location}，请检查文件是否损坏"
+    return f"MI 数据库操作失败{location}，请查看应用日志"
 
 
 def _action(method):
@@ -52,14 +72,19 @@ class MiBridge(QObject):
         self._document_filters = ("", "")
 
     def _report_error(self, exc):
-        if isinstance(exc, MiError):
+        sqlite_error = exc.__cause__ if isinstance(exc, MiError) else exc
+        if isinstance(sqlite_error, sqlite3.Error):
+            logger.exception("MI 数据库操作失败")
+            path = self._storage.db_path if self._storage is not None else self._db_path
+            message = _sqlite_error_message(sqlite_error, path)
+            if sqlite_error is not exc:
+                message = f"官方数据包导入失败，原有库未更新。{message}"
+        elif isinstance(exc, MiError):
             message = str(exc)
         else:
             logger.exception("MI 流程卡操作失败")
-            if isinstance(exc, sqlite3.Error):
-                message = f"MI 数据库操作失败：{exc}"
-            elif isinstance(exc, OSError):
-                message = f"MI 文件操作失败：{exc}"
+            if isinstance(exc, OSError):
+                message = "MI 文件操作失败，请检查文件和目录权限，或查看应用日志"
             else:
                 message = "MI 操作失败，请查看应用日志"
         self.errorOccurred.emit(message)

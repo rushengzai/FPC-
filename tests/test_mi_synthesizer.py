@@ -84,6 +84,30 @@ class TestMiSynthesizer(unittest.TestCase):
         self.assertFalse(any(step["is_customer_highlight"] for step in
                              self._preview("双面板", code="404")["process_steps"]))
 
+    def test_preview_log_uses_board_material_and_process_names(self):
+        self.storage.save_record("customer_rules", {
+            "customer_code": "206", "rules": [
+                {"action": "append_note", "anchor_key": "enig", "text_payload": "客户提醒"},
+                {"action": "override_param", "anchor_key": "drill", "target_field": "extra_param",
+                 "text_payload": "客户参数"},
+            ],
+        })
+        self.library = self.storage.library_snapshot()
+        applied = self._preview("双面板", {"pi_stiffener": 1}, "206")["applied_rules"]
+        self.assertEqual(applied, [
+            "使用板类默认流程：双面板",
+            "勾选「PI补强」自动加入「贴PI补强套装」",
+            "客户 206 在「沉镍金」备注栏追加提醒",
+            "客户 206 更新了「钻孔」的附加参数栏",
+        ])
+        inserted = self._preview("双面板", {"pi_stiffener": 1}, "028")["applied_rules"]
+        self.assertIn("客户 028 在「贴PI补强」后插入「清洁」", inserted)
+        missing = self._preview("不存在的板类", code="028")["applied_rules"]
+        self.assertIn("未找到匹配的板类流程，已使用默认流程：通用基础", missing)
+        self.assertIn("客户 028 指定的工序不在流程中，已在末尾插入「清洁」", missing)
+        for internal in ("append_note", "override_param", "insert_module", "drill", "enig", "pi_stiffener"):
+            self.assertNotIn(internal, "\n".join(applied + inserted + missing))
+
     def test_sync_keeps_user_edits_and_supports_multistep_fr4(self):
         draft = self._draft({"emi_film": 2, "fr4_stiffener": 1})
         first, second, fr4 = draft["aux_cards"]
