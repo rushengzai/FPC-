@@ -98,6 +98,171 @@ class TestMiExporter(unittest.TestCase):
                         self.assertNotIn("#REF!", str(cell.value))
                         self.assertNotIn("{{MODEL}}", str(cell.value))
 
+    def test_font_hierarchy_compact_rows_and_print_settings(self):
+        doc = self._document({"top_coverlay": 1})
+        doc["header"].update(customer_level="A类客户", delivery_date="2026.12.20")
+        doc["bom_items"][0].update(spec_type="卷料", thickness="0.1MM")
+        export_excel(doc, self.path)
+
+        with closing(load_workbook(self.path)) as book:
+            mi = book["MI"]
+            first_step = next(row[0].row for row in mi.iter_rows() if type(row[0].value) is int)
+            for address, size in (("A1", 22), ("A3", 20), ("M3", 22), ("C4", 22),
+                                  ("O5", 28), ("A9", 12), (f"B{first_step}", 12)):
+                with self.subTest(address=address):
+                    self.assertEqual(mi[address].font.sz, size)
+                    self.assertTrue(mi[address].font.bold)
+            self.assertEqual(mi["A3"].font.name, "黑体")
+            self.assertEqual(mi["C9"].font.sz, 9)
+            self.assertFalse(mi["C9"].font.bold)
+            self.assertEqual(mi["G9"].value, "卷料 0.1MM")
+            self.assertEqual(mi["L6"].value, "交货日期：2026.12.20")
+            self.assertIn("O5:O6", mi.merged_cells)
+            self.assertIn("L6:N6", mi.merged_cells)
+            self.assertEqual([mi.row_dimensions[row].height for row in (1, 2, 4, 5, 6, 7, 8)],
+                             [18.5, 18.5, 28.5, 21, 21, 20, 20])
+            self.assertEqual(mi.column_dimensions["I"].width, 13)
+            self.assertEqual(mi["A7"].fill.fgColor.rgb[-6:], "F2F2F2")
+            note = next(cell for (cell,) in mi.iter_rows(min_col=15, max_col=15)
+                        if cell.value == "206客户发鼎盛")
+            self.assertEqual(note.font.sz, 11)
+            self.assertTrue(note.font.bold)
+            self.assertEqual(note.font.color.rgb[-6:], "C00000")
+            self.assertEqual(note.fill.fgColor.rgb[-6:], "FFF2CC")
+
+            revisions = book["变更履历表"]
+            self.assertEqual(revisions["A1"].font.sz, 32)
+            self.assertTrue(revisions["A1"].font.bold)
+            self.assertEqual(revisions["A5"].font.sz, 18)
+            self.assertTrue(revisions["A5"].font.bold)
+            self.assertEqual(revisions.row_dimensions[1].height, 62)
+            self.assertEqual(revisions.row_dimensions[6].height, 34)
+            self.assertEqual(revisions.max_row, 18)
+
+            aux = book["辅料"]
+            self.assertEqual(aux["A1"].font.sz, 24)
+            self.assertTrue(aux["A1"].font.bold)
+            self.assertEqual(aux["D3"].font.sz, 14)
+            self.assertTrue(aux["D3"].font.bold)
+            self.assertEqual(aux["E11"].font.sz, 13)
+            self.assertTrue(aux["E11"].font.bold)
+            self.assertEqual(aux["E11"].font.color.rgb[-6:], "C00000")
+            self.assertEqual(aux.print_title_rows, "$1:$2")
+            self.assertEqual(aux.row_dimensions[14].height, 10)
+            self.assertEqual(aux.column_dimensions["N"].width, 13)
+
+            feedback = book["异常反馈单"]
+            self.assertEqual(feedback["A2"].font.sz, 24)
+            self.assertTrue(feedback["A2"].font.bold)
+            self.assertEqual(feedback["A4"].font.sz, 15)
+            self.assertTrue(feedback["A4"].font.bold)
+            self.assertIn("B3:C3", feedback.merged_cells)
+            self.assertEqual(feedback.row_dimensions[5].height, 38)
+            for sheet, scale, margins in (
+                (revisions, 59, (0.6, 0.6, 0.8, 0.8)), (mi, 59, (0.15,) * 4),
+                (aux, 66, (0.34, 0.20, 0.45, 0.45)), (feedback, 79, (0.6,) * 4),
+            ):
+                self.assertEqual(sheet.page_setup.scale, scale)
+                self.assertEqual(sheet.page_setup.paperSize, 9)
+                self.assertEqual(sheet.page_setup.orientation, "portrait")
+                self.assertEqual(tuple(getattr(sheet.page_margins, name) for name in
+                                       ("left", "right", "top", "bottom")), margins)
+
+    def test_merged_and_outer_borders_without_extra_vertical_lines(self):
+        export_excel(self._document({"top_coverlay": 1}), self.path)
+
+        def style(cell, side):
+            return getattr(getattr(cell.border, side), "style", None)
+
+        with closing(load_workbook(self.path)) as book:
+            mi = book["MI"]
+            process_start = next(cell.row for (cell,) in mi.iter_rows(max_col=1)
+                                 if str(cell.value).startswith("主件流程"))
+            process_end = mi.max_row - 1
+            for sheet, addresses in (
+                (mi, ("A1", "C4", "A5", f"N{mi.max_row}")),
+                (book["变更履历表"], ("A18", "D18")),
+                (book["辅料"], ("A1", "P2")),
+                (book["异常反馈单"], ("A2", "C3", "A18")),
+            ):
+                for address in addresses:
+                    self.assertTrue(all(style(sheet[address], side) is None
+                                        for side in ("top", "bottom", "left", "right")), address)
+            for row, side in ((process_start, "top"), (process_end, "bottom")):
+                self.assertEqual(style(mi.cell(row, 1), "left"), "medium")
+                self.assertEqual(style(mi.cell(row, 15), "right"), "medium")
+                self.assertEqual(style(mi.cell(row, 1), side), "medium")
+                self.assertEqual(style(mi.cell(row, 15), side), "medium")
+            for cell in (mi["F9"], mi.cell(process_start + 3, 7)):
+                self.assertEqual(style(cell, "right"), "thin")
+                self.assertEqual(style(cell, "bottom"), "thin")
+            self.assertEqual(style(mi["D9"], "bottom"), "thin")
+
+            drill_row = next(cell.row for (cell,) in mi.iter_rows(min_col=2, max_col=2)
+                             if cell.value == "钻孔")
+            for col, side in ((4, "right"), (5, "left"), (5, "right"), (6, "left"),
+                              (6, "right"), (7, "left")):
+                self.assertIsNone(style(mi.cell(drill_row, col), side))
+            self.assertEqual(style(mi.cell(drill_row, 7), "right"), "thin")
+            self.assertIsNone(style(mi.cell(drill_row + 1, 7), "top"))
+            self.assertEqual(style(mi.cell(drill_row + 1, 7), "bottom"), "thin")
+
+            aux = book["辅料"]
+            self.assertEqual(style(aux["P3"], "top"), "medium")
+            self.assertEqual(style(aux["A13"], "left"), "medium")
+            self.assertEqual(style(aux["P13"], "bottom"), "medium")
+            self.assertIsNone(style(aux["F11"], "right"))
+            self.assertIsNone(style(aux["H11"], "left"))
+            self.assertEqual(style(aux["H11"], "right"), "thin")
+
+    def test_blank_sub_rows_are_removed_and_text_sub_rows_remain(self):
+        doc = self._document({})
+        drill = next(step for step in doc["process_steps"] if step["anchor_key"] == "drill")
+        drill["sub_rows"] = [{}, {"description": "  ", "remark": "\t", "model_placeholder": True}]
+        ink = next(step for step in doc["process_steps"] if step["anchor_key"] == "silkscreen_ink_top")
+        ink["sub_rows"].insert(0, {"file_suffix": "  "})
+        export_excel(doc, self.path)
+
+        with closing(load_workbook(self.path)) as book:
+            mi = book["MI"]
+            drill_row = next(cell.row for (cell,) in mi.iter_rows(min_col=2, max_col=2)
+                             if cell.value == "钻孔")
+            self.assertEqual(mi.cell(drill_row + 1, 1).value, drill["seq_no"] + 1)
+            ink_row = next(cell.row for (cell,) in mi.iter_rows(min_col=3, max_col=3)
+                           if cell.value == ink["description"])
+            self.assertEqual(mi.cell(ink_row + 1, 3).value, ink["sub_rows"][1]["description"])
+            self.assertIn(f"A{ink_row}:A{ink_row + 1}", mi.merged_cells)
+
+    def test_coverlay_inherits_only_blank_fields_from_soft_board(self):
+        doc = self._document({"top_coverlay": 1, "bottom_coverlay": 1})
+        soft, top, bottom = doc["bom_items"]
+        soft.update(panel_size="250*300mm", unit_usage="216PCS/PNL")
+        top.update(panel_size="", unit_usage=" ")
+        bottom.update(panel_size="220*280mm", unit_usage="")
+        export_excel(doc, self.path)
+
+        self.assertEqual((top["panel_size"], top["unit_usage"]), ("", " "))
+        with closing(load_workbook(self.path)) as book:
+            mi, aux = book["MI"], book["辅料"]
+            self.assertEqual((mi["H10"].value, mi["J10"].value), ("250*300mm", "216PCS/PNL"))
+            self.assertEqual((mi["H11"].value, mi["J11"].value), ("220*280mm", "216PCS/PNL"))
+            self.assertEqual(aux["D4"].value, "216PCS/PNL")
+            self.assertEqual((aux["D10"].value, aux["G10"].value), ("开料尺寸：250*300mm", "216PCS/PNL"))
+            self.assertEqual((aux["D22"].value, aux["G22"].value), ("开料尺寸：220*280mm", "216PCS/PNL"))
+
+    def test_tall_lot_cards_break_before_three_cards(self):
+        doc = self._document({"emi_film": 3})
+        for card in doc["aux_cards"][:2]:
+            card["special_note"] = "复核" * 625
+        export_excel(doc, self.path)
+
+        with closing(load_workbook(self.path)) as book:
+            aux = book["辅料"]
+            ends = [cell.row for (cell,) in aux.iter_rows(max_col=1)
+                    if str(cell.value).startswith("其它特别注意事项")]
+            self.assertEqual(aux.row_breaks.brk[0].id, ends[0])
+            self.assertGreater(aux.row_dimensions[ends[0]].height, 300)
+
     def test_zero_cards_and_atomic_locked_file(self):
         doc = self._document({})
         self.path.write_bytes(b"existing")
