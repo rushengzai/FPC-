@@ -9,12 +9,12 @@ import config
 from ..models import Issue
 from .geom import PointGrid
 from .dxf_io import (
-    _bbox,
+    bbox,
     _entity_points,
-    _iter_entities,
-    _parse_error,
+    iter_entities,
+    parse_error,
     _unsupported_detail,
-    _visible_points,
+    visible_points,
     load_dxf,
 )
 
@@ -189,7 +189,7 @@ def _collect_array_feature_groups(doc, pins=None):
     edge_pins = _board_edge_pin_points(doc, pins)
     visible_points = []
     groups = defaultdict(list)
-    for entity in _iter_entities(doc):
+    for entity in iter_entities(doc):
         kind = entity.dxftype()
         try:
             entity_points = _entity_points(entity) or []
@@ -240,7 +240,7 @@ def _collect_array_feature_groups(doc, pins=None):
         except Exception:
             continue
     if visible_points:
-        xmin, ymin, xmax, ymax = _bbox(visible_points)
+        xmin, ymin, xmax, ymax = bbox(visible_points)
         board_w, board_h = xmax - xmin, ymax - ymin
         for key in list(groups):
             groups[key] = [item for item in groups[key]
@@ -346,17 +346,17 @@ def _array_gap_from_doc(doc, pins=None):
     return _select_primary_gap_issue(_detect_array_candidates(groups))
 
 
-def _collect_pin(entity, pins):
+def collect_pin(entity, pins):
     if entity.dxftype() == "CIRCLE" and BOARD_PIN_RADIUS_MIN <= entity.dxf.radius <= BOARD_PIN_RADIUS_MAX:
         center = entity.dxf.center
         pins.append((center.x, center.y))
 
 
-def _pins_from_doc(doc):
+def pins_from_doc(doc):
     """半径约 1.0mm 的定位孔圆心（含隐藏层、块内孔）。"""
     pins = []
-    for entity in _iter_entities(doc, include_hidden=True):
-        _collect_pin(entity, pins)
+    for entity in iter_entities(doc, include_hidden=True):
+        collect_pin(entity, pins)
     return pins
 
 
@@ -426,7 +426,7 @@ def _find_pin_rectangles(pins, max_span=400.0, tol=0.02):
 def _board_edge_pin_points(doc, pins=None):
     """返回可靠板边定位孔组，供阵列检查排除工艺边孔。"""
     if pins is None:
-        pins = _pins_from_doc(doc)
+        pins = pins_from_doc(doc)
     candidates = _find_pin_rectangle_records(pins, min_span=config.BOARD_PIN_MIN_SPAN, tol=0.05)
     if not candidates:
         return set()
@@ -444,7 +444,7 @@ def _board_edge_pin_points(doc, pins=None):
     edge_candidates = list(pins)
     # 工艺边孔的半径不一定是 1.0mm。阵列检查只需排除位于已确认板边带内的
     # 圆，不能把半径作为工艺孔的唯一判据。
-    for e in _iter_entities(doc):
+    for e in iter_entities(doc):
         if e.dxftype() != "CIRCLE":
             continue
         try:
@@ -472,7 +472,7 @@ def _board_width_from_pins(doc, pins=None):
     (width, evidence, state)，state 为 ok / absent / inconsistent。
     """
     if pins is None:
-        pins = _pins_from_doc(doc)
+        pins = pins_from_doc(doc)
     if len(pins) < 4:
         return None, "", "absent"
     rects = [r for r in _find_pin_rectangles(pins) if r[0] >= config.BOARD_PIN_MIN_SPAN]
@@ -493,7 +493,7 @@ def _board_width_from_pins(doc, pins=None):
                    f"（四角孔距 {span:.2f}mm，孔径约 1.0mm，边距 {config.BOARD_PIN_EDGE:.2f}mm）"), "ok"
 
 
-def _board_from_doc(doc, dxf_error=None, board_width=None,
+def check_board_doc(doc, dxf_error=None, board_width=None,
                     geometry=None, pins=None) -> tuple[list[Issue], str]:
     """整板判定：只算可见图形，隐藏图层上另有超宽图形时转人工确认。
 
@@ -505,12 +505,12 @@ def _board_from_doc(doc, dxf_error=None, board_width=None,
     遍历只用于宽度对比，不收集 unsupported，不产生额外诊断。
     """
     if doc is None:
-        return _parse_error(dxf_error), ""
+        return parse_error(dxf_error), ""
     if geometry is None:
         unsupported = Counter()
         if pins is None:
             pins = []
-        points = _visible_points(doc, unsupported, visit_all=lambda entity: _collect_pin(entity, pins))
+        points = visible_points(doc, unsupported, visit_all=lambda entity: collect_pin(entity, pins))
     else:
         points, unsupported = geometry.points, geometry.unsupported
     if unsupported:
@@ -518,11 +518,11 @@ def _board_from_doc(doc, dxf_error=None, board_width=None,
         return [Issue("error", f"无法判定：图形覆盖不足（{detail}），无法提取真实范围，需人工确认")], ""
     if not points:
         seen = Counter()
-        all_points = _visible_points(doc, None, include_hidden=True, seen=seen)
+        all_points = visible_points(doc, None, include_hidden=True, seen=seen)
         if all_points or seen["entities"]:
             return [Issue("error", "可见图层上没有可识别的图形（图形可能全部位于关闭/冻结图层），需人工确认")], ""
         return [Issue("error", "文件里没有可识别的图形")], ""
-    xmin, ymin, xmax, ymax = _bbox(points)
+    xmin, ymin, xmax, ymax = bbox(points)
     width = xmax - xmin
     min_width = config.BOARD_MIN_WIDTH
     pin_width, pin_evidence, pin_state = _board_width_from_pins(doc, pins)
@@ -558,9 +558,9 @@ def _board_from_doc(doc, dxf_error=None, board_width=None,
         if array_issue is not None:
             return [array_issue], ""
         return [], f"宽度 {width:.1f}mm，满足整板 {min_width:.0f}mm 要求"
-    all_points = _visible_points(doc, None, include_hidden=True)
+    all_points = visible_points(doc, None, include_hidden=True)
     if all_points:
-        axmin, _aymin, axmax, _aymax = _bbox(all_points)
+        axmin, _aymin, axmax, _aymax = bbox(all_points)
         all_width = axmax - axmin
         if all_width >= min_width:
             return [Issue("error",
@@ -572,4 +572,4 @@ def _board_from_doc(doc, dxf_error=None, board_width=None,
 
 def check_board_dxf(path: Path) -> list[Issue]:
     doc, exc = load_dxf(path)
-    return _board_from_doc(doc, exc)[0]
+    return check_board_doc(doc, exc)[0]

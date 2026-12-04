@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from core import checks
+from core.checks import board_array
 from helpers import make_dxf_doc
 
 
@@ -22,7 +23,7 @@ def _check(build):
         doc, error = checks.load_dxf(path)
         if error is not None:
             raise error
-        return checks._array_gap_from_doc(doc)
+        return board_array._array_gap_from_doc(doc)
 
 
 class TestBoardArrayMissing(unittest.TestCase):

@@ -3,14 +3,15 @@
 import unittest
 from unittest import mock
 
-from core.checks import mirror_text as checks
+from core import checks
+from core.checks import mirror_text
 
 
 def _glyph_points(text):
     points = []
     x_offset = 0.0
     for char in text:
-        pattern = checks._GENESIS_5X7.get(char)
+        pattern = mirror_text._GENESIS_5X7.get(char)
         if pattern is None:
             x_offset += 3.0
             continue
@@ -36,16 +37,16 @@ def _band(points):
 class TestGlyphChirality(unittest.TestCase):
     def _check(self, points, reference=None, label="底层"):
         document = object()
-        with mock.patch.object(checks, "_visible_points", return_value=points), \
-                mock.patch.object(checks, "_find_text_bands",
+        with mock.patch.object(mirror_text, "collect_visible_points", return_value=points), \
+                mock.patch.object(mirror_text, "find_text_bands",
                                   return_value=[_band(points)]):
-            return checks._bottom_glyph_mirror_from_doc(
+            return checks.check_glyph_mirror_doc(
                 document, reference=reference, label=label)
 
     def test_mirrored_bottom_is_recognized_after_rotation_and_translation(self):
         source = _glyph_points("1S43433A0CBFK")
         for rotation in (0, 90, 180, 270):
-            points = checks._transform_points(source, True, rotation)
+            points = mirror_text._transform_points(source, True, rotation)
             points = [(x + 120.0, y - 45.0) for x, y in points]
             issues, evidence = self._check(points)
             self.assertEqual(issues, [])
@@ -53,7 +54,7 @@ class TestGlyphChirality(unittest.TestCase):
 
     def test_mirrored_bottom_recognizes_the_genesis_six_variant(self):
         source = _glyph_points("2S43436A0-CB-FK")
-        points = checks._transform_points(source, True, 180)
+        points = mirror_text._transform_points(source, True, 180)
         issues, evidence = self._check(points)
         self.assertEqual(issues, [])
         self.assertIn("点阵自识别", evidence)
@@ -63,7 +64,7 @@ class TestGlyphChirality(unittest.TestCase):
         issues, _evidence = self._check(source, label="顶层")
         self.assertEqual(issues, [])
 
-        mirrored = checks._transform_points(source, True, 180)
+        mirrored = mirror_text._transform_points(source, True, 180)
         issues, evidence = self._check(mirrored, label="顶层")
         self.assertEqual([issue.rule for issue in issues], ["ct_text_mirror"])
         bbox = _band(mirrored)["bbox"]
@@ -88,7 +89,7 @@ class TestGlyphChirality(unittest.TestCase):
             (4, 3), (1, 4), (3, 4), (5, 4), (0, 5), (2, 5),
             (4, 5), (5, 6),
         ]
-        points = checks._transform_points(reference, True, 90)
+        points = mirror_text._transform_points(reference, True, 90)
         issues, evidence = self._check(points, reference=reference)
         self.assertEqual(issues, [])
         self.assertIn("参考字形", evidence)

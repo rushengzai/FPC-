@@ -66,8 +66,8 @@ class TestRealBoardOrientation(unittest.TestCase):
             with self.subTest(layer=layer):
                 gko_doc, _err = checks.load_dxf(BASE / gko)
                 doc, _err2 = checks.load_dxf(BASE / layer)
-                kind, evidence = checks._board_orientation_from_doc(
-                    doc, checks._circle_features(gko_doc))
+                kind, evidence = checks.check_board_orientation_doc(
+                    doc, checks.circle_features(gko_doc))
                 self.assertEqual(kind, expected, f"{layer}: {evidence}")
 
     @unittest.skipUnless(HAS_SAMPLES, "样本文件不存在")
@@ -77,8 +77,8 @@ class TestRealBoardOrientation(unittest.TestCase):
             with self.subTest(layer=layer):
                 gko_doc, _err = checks.load_dxf(BASE / gko)
                 doc, _err2 = checks.load_dxf(BASE / layer)
-                kind, evidence = checks._board_orientation_from_doc(
-                    doc, checks._circle_features(gko_doc))
+                kind, evidence = checks.check_board_orientation_doc(
+                    doc, checks.circle_features(gko_doc))
                 self.assertIsNone(kind)
                 self.assertIn("板向无法定向", evidence)
 
@@ -163,7 +163,7 @@ class TestT016Synthetic(unittest.TestCase):
     def _orientation(path, gko_path):
         doc, _err = checks.load_dxf(path)
         gko, _err2 = checks.load_dxf(gko_path)
-        return checks._board_orientation_from_doc(doc, checks._circle_features(gko))
+        return checks.check_board_orientation_doc(doc, checks.circle_features(gko))
 
     def test_translation_keeps_same(self):
         with tempfile.TemporaryDirectory() as td:

@@ -10,6 +10,7 @@ from pathlib import Path
 import ezdxf
 
 from core import checks, service
+from core.checks import mirror_text
 from core.models import CHECK_NAMES
 from core.service import check_items
 from helpers import make_dxf_doc
@@ -122,7 +123,7 @@ class TestIndependentGlyphReference(unittest.TestCase):
             with self.subTest(shift=shift), tempfile.TemporaryDirectory() as td:
                 path = _build(td, shift_x=shift)
                 doc, _error = checks.load_dxf(path)
-                self.assertIn(label, checks._x_region_label(doc))
+                self.assertIn(label, checks.x_region_label(doc))
 
     def test_cloud_reflected_is_translation_and_rotation_invariant(self):
         ref = REF_GLYPH
@@ -130,9 +131,9 @@ class TestIndependentGlyphReference(unittest.TestCase):
         rotated_only = [(-y, x) for x, y in ref]
         shifted = [(x + 120.0, y + 40.0) for x, y in mirrored_rotated]
 
-        self.assertTrue(checks._cloud_reflected(ref, mirrored_rotated))
-        self.assertTrue(checks._cloud_reflected(ref, shifted))
-        self.assertFalse(checks._cloud_reflected(ref, rotated_only))
+        self.assertTrue(mirror_text._cloud_reflected(ref, mirrored_rotated))
+        self.assertTrue(mirror_text._cloud_reflected(ref, shifted))
+        self.assertFalse(mirror_text._cloud_reflected(ref, rotated_only))
 
 
 class TestEdgeBands(unittest.TestCase):

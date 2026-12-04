@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import random
 import tempfile
+import types
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -12,6 +13,7 @@ import ezdxf
 import config
 
 from core import checks
+from core.checks import connector, dxf_io, gerber_drill
 from core.render import render_dxf
 from core.service import check_items
 from helpers import make_dxf, make_dxf_doc
@@ -27,6 +29,15 @@ def _write_excellon(path, holes):
     lines.append("M30")
     path.write_text("\n".join(lines) + "\n", encoding="ascii")
     return path
+
+
+class TestChecksPublicAPI(unittest.TestCase):
+    def test_explicit_exports_on_regular_module(self):
+        self.assertIs(type(checks), types.ModuleType)
+        self.assertFalse(any(name.startswith("_") for name in checks.__all__))
+        self.assertEqual(set(checks.__all__), {name for name in vars(checks) if not name.startswith("_")})
+        for name in ("config", "Issue", "_iter_entities"):
+            self.assertFalse(hasattr(checks, name))
 
 
 class TestChecks(unittest.TestCase):
@@ -137,7 +148,7 @@ class TestDocReuse(unittest.TestCase):
                           lambda msp: msp.add_solid([(0, 0), (1, 0), (0, 1), (1, 1)]))
             doc, error = checks.load_dxf(p)
             self.assertIsNone(error)
-            self.assertEqual(checks._solid_from_doc(doc)[0], checks.check_solid(p))
+            self.assertEqual(checks.check_solid_doc(doc)[0], checks.check_solid(p))
 
     def test_load_dxf_failure_keeps_message(self):
         with tempfile.TemporaryDirectory() as td:
@@ -145,7 +156,7 @@ class TestDocReuse(unittest.TestCase):
             issues = checks.check_solid(missing)
             self.assertEqual(len(issues), 1)
             self.assertTrue(issues[0].message.startswith("无法解析 DXF："))
-            self.assertEqual(checks._solid_from_doc(None, RuntimeError("boom"))[0][0].message,
+            self.assertEqual(checks.check_solid_doc(None, RuntimeError("boom"))[0][0].message,
                              "无法解析 DXF：boom")
 
     def test_check_items_reads_each_dxf_once(self):
@@ -157,14 +168,14 @@ class TestDocReuse(unittest.TestCase):
             p3 = make_dxf(td, "m.dxf",
                            lambda msp: msp.add_lwpolyline([(0, 0), (245, 0), (245, 100)]))
             calls = []
-            real = checks._read_dxf
+            real = dxf_io._read_dxf
 
             def counting(path):
                 calls.append(path)
                 return real(path)
 
             items = [("M", "A0", p, "jg", []) for p in (p1, p2, p3)]
-            with mock.patch.object(checks, "_read_dxf", counting):
+            with mock.patch.object(dxf_io, "_read_dxf", counting):
                 results = check_items(items)
             self.assertEqual(len(results), 3)
             # cb 文件会为字形配对再读一次同料号的 ct；每个文件检查时仍只读一次
@@ -203,10 +214,10 @@ def _position_conclusion(path, bottom):
     from core import service
     doc = ezdxf.readfile(str(path))
     if bottom:
-        return service._combine_bottom_issues(checks._mirror_from_doc(doc)[0],
-                                              checks._bottom_text_mirror_from_doc(doc)[0])
-    return service._combine_ct_issues(checks._ct_mirror_from_doc(doc)[0],
-                                      checks._ct_text_mirror_from_doc(doc)[0])
+        return service._combine_bottom_issues(checks.check_position_mirror_doc(doc, "bottom")[0],
+                                              checks.check_text_mirror_doc(doc, "bottom")[0])
+    return service._combine_ct_issues(checks.check_position_mirror_doc(doc, "top")[0],
+                                      checks.check_text_mirror_doc(doc, "top")[0])
 
 
 class TestCtCombined(unittest.TestCase):
@@ -399,7 +410,7 @@ class TestDrillHoleCompare(unittest.TestCase):
             ratio = drl / "LOT F01X+1.0Y+3.0.DRL"
             fake = (tuple([(10.0, 20.0)]), (9.85, 19.85, 10.15, 20.15),
                     (("Line", 2),))
-            with mock.patch.object(checks, "_drill_scan", return_value=fake):
+            with mock.patch.object(gerber_drill, "_drill_scan", return_value=fake):
                 issues = checks.check_drill(ratio, [ratio])[0]
             self.assertEqual(issues[0].rule, "error")
             self.assertIn("无法提取孔位坐标", issues[0].message)
@@ -411,9 +422,9 @@ def _doc_bbox(path):
     if error is not None:
         raise error
     points = []
-    for e in checks._iter_entities(doc):
-        points.extend(checks._entity_points(e))
-    return checks._bbox(points)
+    for e in checks.iter_entities(doc):
+        points.extend(dxf_io._entity_points(e))
+    return checks.bbox(points)
 
 
 class TestBlockReferenceGeometry(unittest.TestCase):
@@ -613,7 +624,7 @@ class TestRealGeometryExtents(unittest.TestCase):
             doc, error = checks.load_dxf(p)
             self.assertIsNone(error)
             insert = list(doc.modelspace())[0]
-            self.assertEqual(checks._bbox(checks._entity_points(insert)),
+            self.assertEqual(checks.bbox(dxf_io._entity_points(insert)),
                              (50.0, 0.0, 250.0, 0.0))
 
     def test_spline_uses_curve_boundary_not_control_points(self):
@@ -701,7 +712,7 @@ class TestConnectorGapIndex(unittest.TestCase):
             a, b = ents[i]
             ents[i + 1] = ((a[0] + 0.35, a[1]), (b[0] + 0.35, b[1] + 1.0))
 
-        self.assertEqual(checks._find_gaps(ents), self._brute_force_gaps(ents))
+        self.assertEqual(connector._find_gaps(ents), self._brute_force_gaps(ents))
 
     @staticmethod
     def _gko2(td, chains):

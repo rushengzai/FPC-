@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from core import checks
+from core.checks import board_array
 from helpers import make_dxf_doc
 
 
@@ -29,7 +30,7 @@ class TestArrayInternalScope(unittest.TestCase):
             path = make_dxf_doc(td, "internal.dxf", build)
             doc, error = checks.load_dxf(path)
             self.assertIsNone(error)
-            issue = checks._array_gap_from_doc(doc)
+            issue = board_array._array_gap_from_doc(doc)
 
         self.assertIsNotNone(issue)
         self.assertIn("第 2 列第 2 行", issue.message)

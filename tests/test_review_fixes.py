@@ -8,6 +8,7 @@ import ezdxf
 from PySide2.QtCore import QObject
 
 from core import checks, service
+from core.checks import connector
 from core.models import Issue
 from ui import status
 from ui.scan_controller import ScanController
@@ -29,7 +30,7 @@ class TestReviewFixes(unittest.TestCase):
         msp.add_lwpolyline([(0, 0), (240, 0), (240, 200)])
         for i in range(40):
             msp.add_circle((60 + (i // 8) * 4 + i % 2 * 0.5, 195 + (i % 8 // 2) * 0.5), 0.2)
-        issues, _ = checks._bottom_glyph_mirror_from_doc(doc)
+        issues, _ = checks.check_glyph_mirror_doc(doc)
         self.assertEqual(issues[0].rule, "error")
         self.assertIn("人工复核", issues[0].message)
 
@@ -39,11 +40,11 @@ class TestReviewFixes(unittest.TestCase):
             doc.layers.new(layer)
             doc.modelspace().add_line((5.2 * idx, 0), (5.2 * idx + 5, 0),
                                       dxfattribs={"layer": layer})
-        with mock.patch.object(checks, "_merged_connector_groups", return_value=([], [], True)):
-            self.assertTrue(checks._merged_connector_from_doc(doc, Path("gko.dxf"))[2])
+        with mock.patch.object(connector, "_merged_connector_groups", return_value=([], [], True)):
+            self.assertTrue(connector._merged_connector_from_doc(doc, Path("gko.dxf"))[2])
         custom = [Issue("connector", "多个候选")]
-        with mock.patch.object(checks, "_merged_connector_from_doc", return_value=(custom, "", True)):
-            self.assertEqual(checks._connector_from_doc(doc, gko_path=Path("gko.dxf")), (custom, ""))
+        with mock.patch.object(connector, "_merged_connector_from_doc", return_value=(custom, "", True)):
+            self.assertEqual(checks.check_connector_doc(doc, gko_path=Path("gko.dxf")), (custom, ""))
 
     def test_rule_exception_is_logged_reviewed_and_retried(self):
         with tempfile.TemporaryDirectory() as td:

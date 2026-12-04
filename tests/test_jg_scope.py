@@ -67,9 +67,9 @@ class TestJgScope(unittest.TestCase):
             self.assertTrue(service._jg_full_scope(Path(name)), name)
 
     def test_other_jg_runs_only_duplicate_check(self):
-        with mock.patch.object(service.checks, "_solid_from_doc") as solid, \
-                mock.patch.object(service.checks, "_board_from_doc") as board, \
-                mock.patch.object(service.checks, "_duplicate_from_doc",
+        with mock.patch.object(service.checks, "check_solid_doc") as solid, \
+                mock.patch.object(service.checks, "check_board_doc") as board, \
+                mock.patch.object(service.checks, "check_duplicate_doc",
                                   return_value=([], "未发现重线")) as duplicate:
             issues, details = service._jg_checks(
                 object(), Path("1S43401A0-pi1-2.dxf"), connector_mode=True

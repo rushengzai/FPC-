@@ -9,7 +9,7 @@ import config
 from ..models import Issue
 from ..scanner import layer_tokens
 from .geom import UnionFind, iter_grid_pairs
-from .dxf_io import _entity_hidden, _parse_error, load_dxf
+from .dxf_io import _entity_hidden, parse_error, load_dxf
 
 
 # ------------------------------------------------------------------ 6 连接位
@@ -604,10 +604,10 @@ def _check_multi_layer_connector(active_layers, valid, by_layer, closed, flex_ga
                 f"（{min(dists):.3f}~{max(dists):.3f}mm，平均 {avg:.1f} 个/单元）")
 
 
-def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> tuple[list[Issue], str]:
+def check_connector_doc(doc, dxf_error=None, gko_path=None) -> tuple[list[Issue], str]:
     """先识别参与检查的图层和物理断口，再按跨层、非标、标准路径判定。"""
     if doc is None:
-        return _parse_error(dxf_error, "无法解析 GKO"), ""
+        return parse_error(dxf_error, "无法解析 GKO"), ""
     stats, by_layer, closed = _connector_stats(doc)
     declared = [ly.dxf.name for ly in doc.layers if "gko" in ly.dxf.name.lower()]
     curve_endpoints = _open_curve_endpoints(doc, declared)
@@ -654,4 +654,4 @@ def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> tuple[list[Issue]
 
 def check_connector(gko_path: Path) -> list[Issue]:
     doc, exc = load_dxf(gko_path)
-    return _connector_from_doc(doc, exc, gko_path)[0]
+    return check_connector_doc(doc, exc, gko_path)[0]

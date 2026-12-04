@@ -22,6 +22,7 @@ from unittest import mock
 import ezdxf
 
 from core import checks
+from core.checks import dxf_io
 from core.render import render_dxf
 from core.scanner import ModelFiles
 from core.service import ScanCancelledError, _result_cache, check_items, scan_and_check
@@ -203,13 +204,13 @@ class TestCheckItemsFailurePaths(unittest.TestCase):
             path.write_text("this is not a dxf file\n", encoding="ascii")
             preview_dir = Path(td) / "previews"
             calls = []
-            real_read = checks._read_dxf
+            real_read = dxf_io._read_dxf
 
             def counting_read(p):
                 calls.append(p)
                 return real_read(p)
 
-            with mock.patch.object(checks, "_read_dxf", counting_read):
+            with mock.patch.object(dxf_io, "_read_dxf", counting_read):
                 results = check_items([("M9", "A0", path, "jg", [])], False, preview_dir)
 
             self.assertEqual(len(results), 1)

@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 from core import checks
+from core.checks import duplicates
 from core.models import CHECK_NAMES
 from core.service import check_items
 from helpers import make_dxf, make_dxf_doc
@@ -385,7 +386,7 @@ class TestDuplicateScope(unittest.TestCase):
 
         self.assertEqual([i.rule for i in issues], ["dup"])
         self.assertEqual(_arc_groups(issues[0].message), 30)
-        self.assertEqual(len(issues[0].points), checks.DUP_PREVIEW_MAX)
+        self.assertEqual(len(issues[0].points), duplicates.DUP_PREVIEW_MAX)
 
 
 class TestDuplicateService(unittest.TestCase):

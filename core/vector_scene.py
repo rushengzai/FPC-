@@ -319,9 +319,9 @@ def load_gerber_vector_scene(path: Path, issues=()) -> VectorScene:
     """读取 Gerber 文件并生成带异常标记的矢量场景。"""
     from gerbonara import GerberFile
 
-    from .checks.dxf_io import _ensure_gerbonara_moire_support
+    from .checks.dxf_io import ensure_gerbonara_moire_support
 
-    _ensure_gerbonara_moire_support()
+    ensure_gerbonara_moire_support()
     return extract_gerber_vector_scene(GerberFile.open(path), collect_issue_markers(issues))
 
 

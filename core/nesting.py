@@ -44,7 +44,7 @@ def _read_source(path: Path):
         raise NestingError("DXF 解析失败：%s" % error) from error
     if any(str(layer.dxf.name).upper() == "FRAME" for layer in doc.layers):
         raise NestingError("文件已经包含 FRAME 层，请选择未拼版的单件图形")
-    entities = list(checks._iter_entities(doc))
+    entities = list(checks.iter_entities(doc))
     if not entities:
         raise NestingError("文件中没有可识别的图形")
     return doc, entities
@@ -367,7 +367,7 @@ def _validate_export(path: Path, plan: NestingPlan, expected_entity_count=None):
         raise NestingError("导出结果无法回读：%s" % exc)
     frame_entities = []
     content_entities = []
-    for entity in checks._iter_entities(doc, include_hidden=True):
+    for entity in checks.iter_entities(doc, include_hidden=True):
         layer = str(entity.dxf.get("layer", "")).upper()
         if layer == "FRAME":
             frame_entities.append(entity)

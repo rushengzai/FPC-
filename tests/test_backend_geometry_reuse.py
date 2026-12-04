@@ -11,6 +11,7 @@ from unittest import mock
 import ezdxf
 
 from core import checks, nesting
+from core.checks import board_array, connector
 
 
 def dense_pin_board():
@@ -26,9 +27,9 @@ class TestGeometryReuse(unittest.TestCase):
     def test_dense_pins_match_corners_in_half_a_second(self):
         doc, corners = dense_pin_board()
         start = time.perf_counter()
-        self.assertEqual(checks._find_pin_rectangles(checks._pins_from_doc(doc)),
+        self.assertEqual(board_array._find_pin_rectangles(checks.pins_from_doc(doc)),
                          [(245.0, 0), (305.0, 0)])
-        self.assertEqual(checks._board_edge_pin_points(doc), corners)
+        self.assertEqual(board_array._board_edge_pin_points(doc), corners)
         self.assertLess(time.perf_counter() - start, 0.5)
 
     def test_invisible_connector_and_two_modelspace_traversals(self):
@@ -40,10 +41,10 @@ class TestGeometryReuse(unittest.TestCase):
             layer = "gko1-" if i % 2 == 0 else "gko2-"
             msp.add_line((i * 5.35, 0), (i * 5.35 + 5, 0), dxfattribs={"layer": layer})
         msp.add_line((26.55, 0), (32, 0), dxfattribs={"layer": "gko1-", "invisible": 1})
-        by_layer, _closed = checks._endpoints_by_layer_meta(doc)
+        by_layer, _closed = connector._endpoints_by_layer_meta(doc)
         self.assertEqual(len(by_layer["gko1-"]), 3)
         with mock.patch.object(doc, "modelspace", wraps=doc.modelspace) as calls:
-            issues, evidence = checks._connector_from_doc(doc, gko_path=Path("M-gko-.dxf"))
+            issues, evidence = checks.check_connector_doc(doc, gko_path=Path("M-gko-.dxf"))
         self.assertEqual(issues, [])
         self.assertIn("4 个断口", evidence)
         self.assertLessEqual(calls.call_count, 2)

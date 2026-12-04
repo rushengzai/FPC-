@@ -7,9 +7,10 @@ from pathlib import Path
 
 import config
 from ..models import Issue
+from ..scanner import is_gko_name, layer_tokens
 
 
-def _ensure_gerbonara_moire_support() -> None:
+def ensure_gerbonara_moire_support() -> None:
     """CAM350 等导出的 MARK 点用 Moiré 光圈宏（RS-274X 原语 6），gerbonara 0.13 未实现会直接 KeyError。
 
     这里补一个「外径圆」近似：MARK 点的位置与外部尺寸正确，足够整板宽度判定和预览，
@@ -48,7 +49,7 @@ def _ensure_gerbonara_moire_support() -> None:
     ap.PRIMITIVE_CLASSES[6] = _Moire
 
 
-_ensure_gerbonara_moire_support()
+ensure_gerbonara_moire_support()
 
 FILL_TYPES = config.FILL_TYPES
 AXIS_RATIO_RE = re.compile(
@@ -108,7 +109,7 @@ def is_transient_io_error(exc) -> bool:
     return isinstance(exc, TransientReadError)
 
 
-def _parse_error(exc, prefix: str = "无法解析 DXF") -> list[Issue]:
+def parse_error(exc, prefix: str = "无法解析 DXF") -> list[Issue]:
     """统一的“文件无法解析”错误（DXF/GKO/Gerber/钻孔文件共用，前缀保持原文案）。"""
     kind = "transient_io" if is_transient_io_error(exc) else "parse"
     return [Issue("error", f"{prefix}：{exc}", error_kind=kind)]
@@ -155,7 +156,7 @@ def _entity_hidden(doc, e, insert_layer):
     return _layer_hidden(doc, _effective_layer(e, insert_layer))
 
 
-def _iter_entities(doc, unsupported=None, include_hidden=False, visit_all=None):
+def iter_entities(doc, unsupported=None, include_hidden=False, visit_all=None):
     """遍历可见几何：从模型空间出发，遇到 INSERT 递归展开块内实体。
 
     块内实体经 ezdxf 的 virtual_entities() 应用插入点、旋转、x/y/z 缩放、
@@ -367,7 +368,7 @@ def _entity_points(e):
     return _vertices_points(e)
 
 
-def _visible_points(doc, unsupported=None, include_hidden=False, seen=None, visit_all=None):
+def visible_points(doc, unsupported=None, include_hidden=False, seen=None, visit_all=None):
     """可见实体的边界点；无法提取边界的几何实体记入 unsupported。
 
     include_hidden=True 时遍历全部实体（不看图层/实体可见性），供整板检查
@@ -375,7 +376,7 @@ def _visible_points(doc, unsupported=None, include_hidden=False, seen=None, visi
     “空文件”与“图形全部位于关闭/冻结图层”。
     """
     points = []
-    for e in _iter_entities(doc, unsupported, include_hidden=include_hidden, visit_all=visit_all):
+    for e in iter_entities(doc, unsupported, include_hidden=include_hidden, visit_all=visit_all):
         if seen is not None:
             seen["entities"] += 1
         pts = _entity_points(e)
@@ -386,7 +387,7 @@ def _visible_points(doc, unsupported=None, include_hidden=False, seen=None, visi
     return points
 
 
-def _bbox(points):
+def bbox(points):
     xs = [p[0] for p in points]
     ys = [p[1] for p in points]
     return min(xs), min(ys), max(xs), max(ys)

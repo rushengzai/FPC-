@@ -23,6 +23,7 @@ from gerbonara.graphic_objects import Arc
 from gerbonara.utils import MM
 
 from core import checks, service
+from core.checks import gerber_drill, mirror_text
 from core.models import CHECK_NAMES, Issue
 from core.service import _combine_ct_issues, check_items
 from helpers import make_dxf, make_dxf_doc
@@ -86,8 +87,8 @@ class TestDxfErrorIsolation(unittest.TestCase):
             path = make_dxf(td, "a.dxf", lambda msp: msp.add_lwpolyline([(0, 0), (10, 0)]))
             doc, error = checks.load_dxf(path)
             self.assertIsNone(error)
-            with mock.patch.object(checks, "_iter_entities", side_effect=RuntimeError("boom")):
-                issues, evidence = checks._solid_from_doc(doc)
+            with mock.patch.object(mirror_text, "iter_entities", side_effect=RuntimeError("boom")):
+                issues, evidence = checks.check_solid_doc(doc)
 
         self.assertEqual(len(issues), 1)
         self.assertEqual(issues[0].rule, "error")
@@ -109,7 +110,7 @@ class TestGerberArcBoundingBox(unittest.TestCase):
 
     def _width(self, arc):
         g = GerberFile(objects=[arc])
-        (xmin, _ymin), (xmax, _ymax) = checks._gerber_fast_bbox(g)
+        (xmin, _ymin), (xmax, _ymax) = gerber_drill._gerber_fast_bbox(g)
         return xmax - xmin
 
     def test_half_circle_width_240_2(self):

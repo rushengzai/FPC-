@@ -19,6 +19,7 @@ import unittest
 from unittest import mock
 
 from core import checks
+from core.checks import board_array, dxf_io
 from core.models import CHECK_NAMES
 from core.service import check_items
 from helpers import make_dxf_doc
@@ -61,10 +62,10 @@ def _mark_invisible(path, handle):
 
 def _width(doc, include_hidden=False):
     """包围盒宽度；没有可识别图形时返回 None。"""
-    points = checks._visible_points(doc, include_hidden=include_hidden)
+    points = checks.visible_points(doc, include_hidden=include_hidden)
     if not points:
         return None
-    xmin, _ymin, xmax, _ymax = checks._bbox(points)
+    xmin, _ymin, xmax, _ymax = checks.bbox(points)
     return xmax - xmin
 
 
@@ -125,7 +126,7 @@ class TestBoardVisibilityTiers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p, doc = _make(td, "M-wide.dxf", build)
             self.assertEqual(checks.check_board_dxf(p), [])
-            issues, evidence = checks._board_from_doc(doc)
+            issues, evidence = checks.check_board_doc(doc)
             self.assertEqual(issues, [])
             self.assertEqual(evidence, "宽度 245.0mm，满足整板 230mm 要求")
 
@@ -186,7 +187,7 @@ class TestBoardVisibilityTiers(unittest.TestCase):
     def test_pass_path_traverses_entities_once(self):
         """性能要求：合格只遍历一次；可见宽度不足才做第二遍全实体遍历。"""
         calls = []
-        real = checks._iter_entities
+        real = checks.iter_entities
 
         def counting(doc, *args, **kwargs):
             calls.append(kwargs.get("include_hidden", False))
@@ -208,12 +209,14 @@ class TestBoardVisibilityTiers(unittest.TestCase):
             wide_path, _wide_doc = _make(td, "M-wide.dxf", wide)
             narrow_path, _narrow_doc = _make(td, "M-narrow.dxf", narrow)
             calls.clear()
-            with mock.patch.object(checks, "_iter_entities", counting):
+            with mock.patch.object(dxf_io, "iter_entities", counting), \
+                    mock.patch.object(board_array, "iter_entities", counting):
                 self.assertEqual(checks.check_board_dxf(wide_path), [])
-            # 合格路径：可见图形一次；阵列漏图检查再遍历一次实体（定位孔走展开遍历，不经过 _iter_entities）
+            # 合格路径：可见图形一次；阵列漏图检查再遍历一次实体（定位孔走展开遍历，不经过 iter_entities）
             self.assertEqual(calls, [False, False])
             calls.clear()
-            with mock.patch.object(checks, "_iter_entities", counting):
+            with mock.patch.object(dxf_io, "iter_entities", counting), \
+                    mock.patch.object(board_array, "iter_entities", counting):
                 self.assertEqual([i.rule for i in checks.check_board_dxf(narrow_path)], ["error"])
             self.assertEqual(calls, [False, True])
 
@@ -237,10 +240,10 @@ class TestVisibilityFilterRules(unittest.TestCase):
             self.assertIsNone(error)
             hidden = list(doc.modelspace())[0]
             self.assertEqual(hidden.dxf.get("invisible", 0), 1)
-            self.assertTrue(checks._entity_hidden(doc, hidden, None))
+            self.assertTrue(dxf_io._entity_hidden(doc, hidden, None))
             self.assertEqual(_width(doc), 100.0)
             self.assertEqual(_width(doc, include_hidden=True), 150.0)
-            self.assertEqual(len(list(checks._iter_entities(doc))), 1)
+            self.assertEqual(len(list(checks.iter_entities(doc))), 1)
             issues = checks.check_board_dxf(p)
             self.assertEqual([i.rule for i in issues], ["board"])
             self.assertIn("100.0mm", issues[0].message)
@@ -298,9 +301,9 @@ class TestVisibilityFilterRules(unittest.TestCase):
             self.assertIn("100.0mm", issues[0].message)
             # 继承规则本身：块内 "0" 层实体按 insert_layer 判可见性
             block_entity = list(closed_doc.blocks.get("BLK"))[0]
-            self.assertEqual(checks._effective_layer(block_entity, None), "0")
-            self.assertTrue(checks._entity_hidden(closed_doc, block_entity, "HID"))
-            self.assertFalse(checks._entity_hidden(closed_doc, block_entity, "VIS"))
+            self.assertEqual(dxf_io._effective_layer(block_entity, None), "0")
+            self.assertTrue(dxf_io._entity_hidden(closed_doc, block_entity, "HID"))
+            self.assertFalse(dxf_io._entity_hidden(closed_doc, block_entity, "VIS"))
 
     def test_block_entity_on_own_closed_layer_filtered(self):
         """用例 11：块内实体在自己的非 0 关闭图层上 → 只排除它，块内其它可见实体仍计入。"""
@@ -350,9 +353,9 @@ class TestVisibilityFilterRules(unittest.TestCase):
             # 继承链：内层 INSERT 在 "0" 层，只有在拿到外层有效图层后才能判断可见性
             inner_insert = list(doc.blocks.get("MID"))[0]
             self.assertEqual(inner_insert.dxftype(), "INSERT")
-            self.assertEqual(checks._effective_layer(inner_insert, None), "0")
-            self.assertTrue(checks._entity_hidden(doc, inner_insert, "HID"))
-            self.assertFalse(checks._entity_hidden(doc, inner_insert, "VIS"))
+            self.assertEqual(dxf_io._effective_layer(inner_insert, None), "0")
+            self.assertTrue(dxf_io._entity_hidden(doc, inner_insert, "HID"))
+            self.assertFalse(dxf_io._entity_hidden(doc, inner_insert, "VIS"))
 
     def test_all_hidden_without_recognizable_geometry_requires_confirmation(self):
         """可见为空但全实体有图形（即便取不到边界）→ 仍按“图形在隐藏图层”报人工确认。"""
@@ -382,8 +385,8 @@ class TestVisibilityFilterRules(unittest.TestCase):
             issues = checks.check_board_dxf(p)
             self.assertEqual([i.rule for i in issues], ["board"])
             self.assertNotIn("覆盖不足", issues[0].message)
-            self.assertEqual(len(list(checks._iter_entities(doc))), 1)
-            self.assertEqual(len(list(checks._iter_entities(doc, include_hidden=True))), 3)
+            self.assertEqual(len(list(checks.iter_entities(doc))), 1)
+            self.assertEqual(len(list(checks.iter_entities(doc, include_hidden=True))), 3)
 
 
 class TestVisibilityCollateral(unittest.TestCase):
@@ -413,7 +416,7 @@ class TestVisibilityCollateral(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             p, doc = _make(td, "M-solid-hidden.dxf", build)
-            issues, evidence = checks._solid_from_doc(doc)
+            issues, evidence = checks.check_solid_doc(doc)
             self.assertEqual(issues, [])
             self.assertEqual(evidence, "图形为线条导出，无填充实体")
             self.assertEqual(checks.check_solid(p), [])
@@ -430,7 +433,7 @@ class TestVisibilityCollateral(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             _p, doc = _make(td, "M-ct-.dxf", build)
-            issues, evidence = checks._ct_text_mirror_from_doc(doc)
+            issues, evidence = checks.check_text_mirror_doc(doc, "top")
             self.assertEqual(issues, [])
             self.assertEqual(evidence, "文字标记缺失，仅按位置判定")
 

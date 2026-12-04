@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 from core import checks, service
+from core.checks import connector
 from core.models import CHECK_NAMES
 from core.service import check_items
 from helpers import make_dxf_doc
@@ -67,12 +68,12 @@ class TestMergedConnector(unittest.TestCase):
             normal = _build(td, [(4, 0.0)], reverse=False)
             doc, err = checks.load_dxf(normal)
             issues_normal = checks.check_connector(normal)
-            _, ev_normal = checks._connector_from_doc(doc, err, normal)
+            _, ev_normal = checks.check_connector_doc(doc, err, normal)
 
             reversed_path = _build(td, [(4, 0.0)], reverse=True)
             doc2, err2 = checks.load_dxf(reversed_path)
             issues_reversed = checks.check_connector(reversed_path)
-            _, ev_reversed = checks._connector_from_doc(doc2, err2, reversed_path)
+            _, ev_reversed = checks.check_connector_doc(doc2, err2, reversed_path)
 
         self.assertEqual(issues_normal, [])
         self.assertEqual(issues_reversed, [])
@@ -114,15 +115,15 @@ class TestMergedSample(unittest.TestCase):
         cls.doc, cls.error = checks.load_dxf(SAMPLE)
 
     def test_sample_240_units_960_gaps(self):
-        issues, evidence = checks._connector_from_doc(self.doc, self.error, SAMPLE)
+        issues, evidence = checks.check_connector_doc(self.doc, self.error, SAMPLE)
         self.assertEqual(issues, [])
         self.assertIn("240 个连片单元", evidence)
         self.assertIn("960 个断口", evidence)
 
     def test_sample_gap_distribution(self):
-        by_layer = checks._endpoints_by_layer(self.doc)
+        by_layer = connector._endpoints_by_layer(self.doc)
         layers = [ly for ly in by_layer if "gko" in ly.lower() and by_layer[ly]]
-        units, gaps, ambiguous = checks._merged_connector_groups(by_layer, layers)
+        units, gaps, ambiguous = connector._merged_connector_groups(by_layer, layers)
         self.assertFalse(ambiguous)
         self.assertEqual(len(units), 240)
         self.assertEqual(len(gaps), 960)
@@ -149,9 +150,9 @@ class TestMergedSample(unittest.TestCase):
             key=lambda t: t[0])
         self.assertAlmostEqual(d, 0.35, delta=5e-6)
         mid = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
-        by_layer = checks._endpoints_by_layer(self.doc)
+        by_layer = connector._endpoints_by_layer(self.doc)
         layers = [ly for ly in by_layer if "gko" in ly.lower() and by_layer[ly]]
-        _units, gaps, _ambiguous = checks._merged_connector_groups(by_layer, layers)
+        _units, gaps, _ambiguous = connector._merged_connector_groups(by_layer, layers)
         self.assertTrue(any(abs(gx - mid[0]) < 1e-3 and abs(gy - mid[1]) < 1e-3
                             for gx, gy, *_ in gaps))
 
@@ -192,9 +193,9 @@ class TestContinuousContours(unittest.TestCase):
     def _counts(path):
         doc, err = checks.load_dxf(path)
         assert err is None
-        by_layer = checks._endpoints_by_layer(doc)
+        by_layer = connector._endpoints_by_layer(doc)
         layers = [ly for ly in by_layer if "gko" in ly.lower() and by_layer[ly]]
-        return checks._merged_connector_groups(by_layer, layers)
+        return connector._merged_connector_groups(by_layer, layers)
 
     def test_base_and_split_third_pass(self):
         with tempfile.TemporaryDirectory() as td:
@@ -281,9 +282,9 @@ class TestClosedAndSharedEndpoints(unittest.TestCase):
     def _counts(path):
         doc, err = checks.load_dxf(path)
         assert err is None
-        by_layer, closed = checks._endpoints_by_layer_meta(doc)
+        by_layer, closed = connector._endpoints_by_layer_meta(doc)
         layers = [ly for ly in by_layer if "gko" in ly.lower() and by_layer[ly]]
-        return checks._merged_connector_groups(by_layer, layers, closed)
+        return connector._merged_connector_groups(by_layer, layers, closed)
 
     @staticmethod
     def _connector_detail(path):
@@ -395,9 +396,9 @@ class TestIsolatedAmbiguity(unittest.TestCase):
     def _counts(path):
         doc, err = checks.load_dxf(path)
         assert err is None
-        by_layer, closed = checks._endpoints_by_layer_meta(doc)
+        by_layer, closed = connector._endpoints_by_layer_meta(doc)
         layers = [ly for ly in by_layer if "gko" in ly.lower() and by_layer[ly]]
-        return checks._merged_connector_groups(by_layer, layers, closed)
+        return connector._merged_connector_groups(by_layer, layers, closed)
 
     @staticmethod
     def _detail(path):

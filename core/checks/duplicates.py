@@ -9,9 +9,9 @@ from ..models import Issue
 from .geom import iter_grid_pairs
 from .dxf_io import (
     _is_wcs_normal,
-    _iter_entities,
+    iter_entities,
     _ocs_point,
-    _parse_error,
+    parse_error,
     load_dxf,
 )
 
@@ -301,20 +301,20 @@ def _dup_find_arcs(arcs):
     return pairs, points
 
 
-def _duplicate_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
+def check_duplicate_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
     """重线（几何重叠）检查：跨实体的线段共线重叠、同圆的圆/弧重叠。
 
     口径（任务书第 2 节）：
-    - 跨图层、跨实体类型一律算重线；只查可见图形，沿用 _iter_entities 的默认过滤；
+    - 跨图层、跨实体类型一律算重线；只查可见图形，沿用 iter_entities 的默认过滤；
     - 仅端点相接、平行不共线、实体内部往返段（2 顶点闭合多段线）不报；
     - 组数按源实体对计数，整条多段线被复制也只算 1 组；points 上限 DUP_PREVIEW_MAX。
     """
     if doc is None:
-        return _parse_error(dxf_error), ""
+        return parse_error(dxf_error), ""
     segments = []
     arcs = []
     try:
-        for ent_id, e in enumerate(_iter_entities(doc)):
+        for ent_id, e in enumerate(iter_entities(doc)):
             geometry = _dup_entity_geometry(e)
             if geometry is None:
                 continue
@@ -353,4 +353,4 @@ def _duplicate_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
 
 def check_duplicates(path: Path) -> list[Issue]:
     doc, exc = load_dxf(path)
-    return _duplicate_from_doc(doc, exc)[0]
+    return check_duplicate_doc(doc, exc)[0]

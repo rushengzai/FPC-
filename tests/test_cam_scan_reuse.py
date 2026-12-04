@@ -10,6 +10,7 @@ from unittest import mock
 import gerbonara
 
 from core import checks
+from core.checks import gerber_drill
 
 
 def large_gerber(path):
@@ -55,8 +56,8 @@ class TestCamScanReuse(unittest.TestCase):
             path.write_text(content + "M30\n", encoding="ascii")
             with mock.patch.object(gerbonara.ExcellonFile, "open", wraps=gerbonara.ExcellonFile.open) as opened:
                 self.assertEqual(checks.check_drill(path, [path], board_width=250)[0], [])
-                self.assertEqual(len(checks._drill_pin_holes(path)), 4)
+                self.assertEqual(len(gerber_drill._drill_pin_holes(path)), 4)
                 self.assertEqual(opened.call_count, 1)
                 path.write_text(content + "X12.500Y2.500\nM30\n", encoding="ascii")
-                self.assertEqual(len(checks._drill_pin_holes(path)), 5)
+                self.assertEqual(len(gerber_drill._drill_pin_holes(path)), 5)
                 self.assertEqual(opened.call_count, 2)

@@ -16,6 +16,7 @@ from gerbonara.graphic_objects import Arc
 from gerbonara.utils import MM
 
 from core import checks, service
+from core.checks import dxf_io, gerber_drill
 from core.scanner import ModelFiles
 from core.service import check_items
 from helpers import make_dxf
@@ -43,7 +44,7 @@ class TestGerberFullCircle(unittest.TestCase):
 
     def _width(self, arc):
         g = GerberFile(objects=[arc])
-        (xmin, _ymin), (xmax, _ymax) = checks._gerber_fast_bbox(g)
+        (xmin, _ymin), (xmax, _ymax) = gerber_drill._gerber_fast_bbox(g)
         return xmax - xmin
 
     def test_full_circle_both_directions(self):
@@ -70,7 +71,7 @@ class TestFormalReadRetry(unittest.TestCase):
                             lambda msp: msp.add_lwpolyline([(0, 0), (245, 0), (245, 100)]))
             items = [("M", "A0", path, "jg", [])]
             calls = []
-            real_read = checks._read_dxf
+            real_read = dxf_io._read_dxf
 
             def flaky(p):
                 calls.append(p)
@@ -78,7 +79,7 @@ class TestFormalReadRetry(unittest.TestCase):
                     raise PermissionError("locked")
                 return real_read(p)
 
-            with mock.patch.object(checks, "_read_dxf", flaky):
+            with mock.patch.object(dxf_io, "_read_dxf", flaky):
                 first = check_items(items)[0]
                 second = check_items(items)[0]
 
@@ -124,7 +125,7 @@ class TestWindowsTransientErrors(unittest.TestCase):
             before = path.stat()
             items = [("M", "A0", path, "jg", [])]
             calls = []
-            real_read = checks._read_dxf
+            real_read = dxf_io._read_dxf
 
             def flaky(p):
                 calls.append(p)
@@ -132,7 +133,7 @@ class TestWindowsTransientErrors(unittest.TestCase):
                     raise ctypes.WinError(winerror)
                 return real_read(p)
 
-            with mock.patch.object(checks, "_read_dxf", flaky):
+            with mock.patch.object(dxf_io, "_read_dxf", flaky):
                 first = check_items(items)[0]
                 second = check_items(items)[0]
             after = path.stat()

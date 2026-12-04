@@ -141,7 +141,7 @@ class TestTextBreakRule(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             p = make_dxf_doc(td, "M-ct-hidden.dxf", build)
-            issues, evidence = checks._text_break_from_doc(_load(p))
+            issues, evidence = checks.check_text_break_doc(_load(p))
 
         self.assertEqual(issues, [])
         self.assertIn("40", evidence)
@@ -155,7 +155,7 @@ class TestTextBreakRule(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             p = make_dxf(td, "M-cb-.dxf", build)
-            issues, evidence = checks._text_break_from_doc(_load(p))
+            issues, evidence = checks.check_text_break_doc(_load(p))
 
         self.assertEqual(issues, [])
         self.assertIn("40", evidence)
@@ -196,7 +196,7 @@ class TestTextBreakRule(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             p = make_dxf(td, "M-ym1-.dxf", build)
-            issues, evidence = checks._text_break_from_doc(_load(p))
+            issues, evidence = checks.check_text_break_doc(_load(p))
 
         self.assertEqual(issues, [])
         self.assertIn("40", evidence)
@@ -262,7 +262,7 @@ class TestTextBreakRule(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             path = make_dxf(td, "M-ct-r025.dxf", build)
-            issues, evidence = checks._text_break_from_doc(_load(path))
+            issues, evidence = checks.check_text_break_doc(_load(path))
         self.assertEqual(issues, [])
         self.assertIn("r=0.25mm", evidence)
         self.assertIn("空心小圆", evidence)
@@ -285,7 +285,7 @@ class TestTextBreakRule(unittest.TestCase):
             with self.subTest(side=side), tempfile.TemporaryDirectory() as td:
                 path = make_dxf(td, "M-ct-%s.dxf" % side,
                                 lambda msp, s=side: _edge_glyph(msp, s, 0.25))
-                issues, evidence = checks._text_break_from_doc(_load(path))
+                issues, evidence = checks.check_text_break_doc(_load(path))
             self.assertEqual(issues, [])
             self.assertIn({"top": "顶部横排", "bottom": "底部横排",
                            "left": "左侧竖排", "right": "右侧竖排"}[side], evidence)

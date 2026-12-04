@@ -31,6 +31,7 @@ from gerbonara.graphic_objects import Arc, Flash, GraphicObject, Line, Region
 from gerbonara.utils import MM, Inch
 
 from core import checks, service
+from core.checks import gerber_drill
 from core.service import check_items
 from helpers import make_dxf
 
@@ -191,8 +192,8 @@ class TestGerberFastBbox(unittest.TestCase):
             Flash(50.0, 60.0, RectangleAperture(3.0, 5.0, unit=MM), unit=MM),
             Flash(-7.0, 8.0, CircleAperture(2.0, unit=MM), unit=MM),
         ])
-        self.assertIsNotNone(checks._gerber_fast_bbox(g))
-        _assert_bbox_close(self, checks._gerber_fast_bbox(g), g.bounding_box(unit=MM))
+        self.assertIsNotNone(gerber_drill._gerber_fast_bbox(g))
+        _assert_bbox_close(self, gerber_drill._gerber_fast_bbox(g), g.bounding_box(unit=MM))
 
     def test_width_evidence_matches_old_algorithm(self):
         """整板宽度文案与数值（0.1mm 位）不因快速路径改变。"""
@@ -231,7 +232,7 @@ class TestGerberFastBbox(unittest.TestCase):
                     return real_bound(self, unit)
 
                 with mock.patch.object(GraphicObject, "bounding_box", spy):
-                    fast = checks._gerber_fast_bbox(g)
+                    fast = gerber_drill._gerber_fast_bbox(g)
                 self.assertIn("Flash", calls, "该光圈类型必须走 obj.bounding_box() 回退")
                 _assert_bbox_close(self, fast, g.bounding_box(unit=MM))
 
@@ -249,7 +250,7 @@ class TestGerberFastBbox(unittest.TestCase):
                 return real_bound(self, unit)
 
             with mock.patch.object(GraphicObject, "bounding_box", spy):
-                fast = checks._gerber_fast_bbox(g)
+                fast = gerber_drill._gerber_fast_bbox(g)
             self.assertIn("Flash", calls)
             _assert_bbox_close(self, fast, g.bounding_box(unit=MM))
 
@@ -262,7 +263,7 @@ class TestGerberFastBbox(unittest.TestCase):
         for name, objs in (("arc", [arc]), ("line+arc", [line, arc])):
             with self.subTest(name=name):
                 g = GerberFile(objects=objs)
-                _assert_bbox_close(self, checks._gerber_fast_bbox(g), _objects_truth_bbox(objs))
+                _assert_bbox_close(self, gerber_drill._gerber_fast_bbox(g), _objects_truth_bbox(objs))
 
         # 解析路径：从 (0,0) 到 (0,20) 的半圆，跨 0° 轴
         with tempfile.TemporaryDirectory() as td:
@@ -270,7 +271,7 @@ class TestGerberFastBbox(unittest.TestCase):
             path.write_text(ARC_GERBER, encoding="ascii")
             g = _open_gerber(path)
             self.assertEqual([type(o).__name__ for o in g.objects], ["Arc"])
-            _assert_bbox_close(self, checks._gerber_fast_bbox(g), _objects_truth_bbox(g.objects))
+            _assert_bbox_close(self, gerber_drill._gerber_fast_bbox(g), _objects_truth_bbox(g.objects))
 
     # 4. 带弧 Region（arc_centers 非空）
     def test_region_with_arcs_match(self):
@@ -280,7 +281,7 @@ class TestGerberFastBbox(unittest.TestCase):
             unit=MM, polarity_dark=True)
         self.assertTrue(any(entry is not None for entry in region.arc_centers))
         g = GerberFile(objects=[region])
-        _assert_bbox_close(self, checks._gerber_fast_bbox(g), g.bounding_box(unit=MM))
+        _assert_bbox_close(self, gerber_drill._gerber_fast_bbox(g), g.bounding_box(unit=MM))
 
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "region.gbr"
@@ -288,7 +289,7 @@ class TestGerberFastBbox(unittest.TestCase):
             g = _open_gerber(path)
             self.assertEqual([type(o).__name__ for o in g.objects], ["Region"])
             self.assertTrue(any(entry is not None for entry in g.objects[0].arc_centers))
-            _assert_bbox_close(self, checks._gerber_fast_bbox(g), g.bounding_box(unit=MM))
+            _assert_bbox_close(self, gerber_drill._gerber_fast_bbox(g), g.bounding_box(unit=MM))
 
     # 5. 混合单位 → 整体回退且一致
     def test_mixed_units_falls_back_whole(self):
@@ -297,7 +298,7 @@ class TestGerberFastBbox(unittest.TestCase):
             Flash(1.0, 1.0, CircleAperture(0.1, unit=Inch), unit=Inch),
         ])
         self.assertEqual(len({o.unit for o in g.objects}), 2)
-        self.assertIsNone(checks._gerber_fast_bbox(g), "多单位必须整体回退")
+        self.assertIsNone(gerber_drill._gerber_fast_bbox(g), "多单位必须整体回退")
         (xmin, ymin), (xmax, ymax) = g.bounding_box(unit=MM)
         # mm 圆：r=0.1；inch 圆：圆心 25.4mm，r=0.05in=1.27mm
         self.assertAlmostEqual(xmin, -0.1, delta=TOL)
@@ -312,7 +313,7 @@ class TestGerberFastBbox(unittest.TestCase):
             path.write_text("%FSLAX46Y46*%\n%MOMM*%\nM02*%\n", encoding="ascii")
             g = _open_gerber(path)
             self.assertEqual(g.objects, [])
-            self.assertIsNone(checks._gerber_fast_bbox(g))
+            self.assertIsNone(gerber_drill._gerber_fast_bbox(g))
             self.assertIsNone(g.bounding_box(unit=MM))
 
             with warnings.catch_warnings():
@@ -379,7 +380,7 @@ class TestGerberFastBbox(unittest.TestCase):
                 seen_types.add(choice)
 
             g = GerberFile(objects=objs)
-            fast = checks._gerber_fast_bbox(g)
+            fast = gerber_drill._gerber_fast_bbox(g)
             self.assertIsNotNone(fast, "第 %d 个随机文件意外整体回退" % index)
             _assert_bbox_close(self, fast, _objects_truth_bbox(objs))
 
@@ -418,7 +419,7 @@ class TestScanResultCache(unittest.TestCase):
 
     def setUp(self):
         service._result_cache.clear()
-        checks._drill_scan_cached.cache_clear()
+        gerber_drill._drill_scan_cached.cache_clear()
         self._td = tempfile.TemporaryDirectory()
         self.addCleanup(self._td.cleanup)
         self.root = Path(self._td.name)

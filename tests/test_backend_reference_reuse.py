@@ -9,6 +9,7 @@ from unittest import mock
 import ezdxf
 
 from core import checks, service
+from core.checks import mirror_text
 
 
 class TestReferenceReuse(unittest.TestCase):
@@ -22,10 +23,10 @@ class TestReferenceReuse(unittest.TestCase):
         band = {"points": points, "bbox": (0, 0, 5, 6)}
         for extra in ([], [points[0]]):
             for mirrored in (False, True):
-                ref = checks._transform_points(points + extra, mirrored, 0)
+                ref = mirror_text._transform_points(points + extra, mirrored, 0)
                 with self.subTest(extra=len(extra), mirrored=mirrored), mock.patch.object(
-                        checks, "_classify_glyph_orientation", return_value=None):
-                    issues, evidence = checks._bottom_glyph_mirror_from_doc(doc, ref, "顶层", text_bands=[band])
+                        mirror_text, "_classify_glyph_orientation", return_value=None):
+                    issues, evidence = checks.check_glyph_mirror_doc(doc, ref, "顶层", text_bands=[band])
                     if mirrored:
                         self.assertEqual(issues, [])
                         self.assertIn("顶层字形正常", evidence)
@@ -45,7 +46,7 @@ class TestReferenceReuse(unittest.TestCase):
                         path.touch()
                     for a, b in (paths, paths[::-1]):
                         with mock.patch.object(checks, "load_dxf", return_value=(object(), None)), mock.patch.object(
-                                checks, "_marker_centers", return_value=[(0, 0)] * checks.TEXT_CIRCLE_MIN):
+                                checks, "marker_centers", return_value=[(0, 0)] * checks.TEXT_CIRCLE_MIN):
                             _, key = service._paired_glyph_reference(a)
                         self.assertEqual(key[1], str(b))
 
@@ -92,8 +93,8 @@ class TestReferenceReuse(unittest.TestCase):
     def test_jg_mirror_and_text_checks_share_one_band_scan(self):
         doc = ezdxf.new()
         doc.modelspace().add_line((-250, 0), (-1, 0))
-        with mock.patch.object(checks, "_find_text_bands_from_buckets",
-                               wraps=checks._find_text_bands_from_buckets) as bands:
+        with mock.patch.object(mirror_text, "_find_text_bands_from_buckets",
+                               wraps=mirror_text._find_text_bands_from_buckets) as bands:
             _, details = service._jg_checks(doc, Path("M-cb.dxf"), False)
         self.assertEqual(bands.call_count, 1)
         self.assertTrue(any(detail.name == "底层镜像" and detail.verdict == "pass" for detail in details))

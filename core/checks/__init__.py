@@ -1,36 +1,40 @@
-"""工程检查规则子包。
+"""FPC 工艺检查的公开接口。"""
 
-各领域模块共享 geom 中的几何算法。
-本文件重导出全部公开与兼容符号，保持 `core.checks.*` 导入与测试 monkeypatch 行为不变。
-"""
-from __future__ import annotations
-
-import sys
-import types
-
-import config
-from ..models import Issue
 from . import board_array, connector, duplicates, dxf_io, geom, gerber_drill, mirror_text
+from .board_array import check_board_dxf, check_board_doc, collect_pin, pins_from_doc
+from .connector import check_connector, check_connector_doc
+from .duplicates import check_duplicates, check_duplicate_doc
+from .dxf_io import (
+    FILL_TYPES, TransientReadError, load_dxf, sibling_dxf_names, layer_tokens, is_gko_name,
+    is_transient_io_error, iter_entities, visible_points, bbox, parse_error,
+    ensure_gerbonara_moire_support,
+)
+from .gerber_drill import (
+    check_board_gerber, check_drill, is_fr4_drill, parse_drill_ratio, parse_gerber_ratio,
+    drill_ratio_factors, pin_spans,
+)
+from .mirror_text import (
+    TEXT_CIRCLE_MIN, check_solid, check_solid_doc, check_mirror, check_ct_mirror,
+    check_position_mirror_doc, check_ct_text_mirror, check_text_mirror_doc,
+    check_glyph_mirror_doc, check_board_orientation_doc, check_text_break,
+    check_text_break_doc, text_geometry, marker_centers, find_text_bands, circle_features,
+    x_region_label,
+)
 
-_SUBMODULES = (geom, dxf_io, mirror_text, board_array, gerber_drill, connector, duplicates)
-
-for _mod in _SUBMODULES:
-    for _name, _value in vars(_mod).items():
-        if _name.startswith("__"):
-            continue
-        globals()[_name] = _value
-
-
-class _ChecksPackage(types.ModuleType):
-    """把测试对 `core.checks.<name>` 的 mock.patch 同步到持有该绑定的子模块。"""
-
-    def __setattr__(self, name, value):
-        super().__setattr__(name, value)
-        if name.startswith("__") or name in {m.__name__.rsplit(".", 1)[-1] for m in _SUBMODULES}:
-            return
-        for mod in _SUBMODULES:
-            if name in mod.__dict__:
-                setattr(mod, name, value)
-
-
-sys.modules[__name__].__class__ = _ChecksPackage
+__all__ = [
+    "board_array", "connector", "duplicates", "dxf_io", "geom", "gerber_drill",
+    "mirror_text",
+    "check_board_dxf", "check_board_doc", "collect_pin", "pins_from_doc",
+    "check_connector", "check_connector_doc",
+    "check_duplicates", "check_duplicate_doc",
+    "FILL_TYPES", "TransientReadError", "load_dxf", "sibling_dxf_names", "layer_tokens",
+    "is_gko_name", "is_transient_io_error", "iter_entities", "visible_points", "bbox",
+    "parse_error", "ensure_gerbonara_moire_support",
+    "check_board_gerber", "check_drill", "is_fr4_drill", "parse_drill_ratio",
+    "parse_gerber_ratio", "drill_ratio_factors", "pin_spans",
+    "TEXT_CIRCLE_MIN", "check_solid", "check_solid_doc", "check_mirror", "check_ct_mirror",
+    "check_position_mirror_doc", "check_ct_text_mirror", "check_text_mirror_doc",
+    "check_glyph_mirror_doc", "check_board_orientation_doc", "check_text_break",
+    "check_text_break_doc", "text_geometry", "marker_centers", "find_text_bands",
+    "circle_features", "x_region_label",
+]

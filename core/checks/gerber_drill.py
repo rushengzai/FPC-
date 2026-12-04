@@ -19,7 +19,7 @@ from .dxf_io import (
     AXIS_RATIO_RE,
     _as_transient,
     _ensure_readable,
-    _parse_error,
+    parse_error,
     _unsupported_detail,
 )
 
@@ -337,7 +337,7 @@ def check_board_gerber(path: Path, board_width: float | None = None,
         box = _gerber_full_box(g, scales)
         (xmin, _ymin), (xmax, _ymax) = box
     except Exception as exc:
-        return _parse_error(_as_transient(exc), "无法解析 Gerber"), ""
+        return parse_error(_as_transient(exc), "无法解析 Gerber"), ""
     full_box = ((xmin, _ymin), (xmax, _ymax))
     marks = _analyze_gerber_corner_marks(g, full_box, scales)
     body_box = marks["body_box"]
@@ -583,7 +583,7 @@ def _drill_pin_holes(path: Path):
     return _drill_scan_cached(str(path), st.st_mtime_ns, st.st_size)[3]
 
 
-def _pin_spans(pins):
+def pin_spans(pins):
     """返回四角定位孔矩形的宽边和高边。"""
 
     rects = board_array._find_pin_rectangles(pins)
@@ -621,7 +621,7 @@ def check_drill(path: Path, all_drill: list[Path], board_width: float | None = N
         pins = []
         holes, bbox, unsupported = _drill_scan(path, pins)
     except Exception as exc:
-        return _parse_error(exc, "无法解析钻孔文件"), ""
+        return parse_error(exc, "无法解析钻孔文件"), ""
 
     parsed = parse_drill_ratio(name)
     factors = drill_ratio_factors(name)
@@ -629,7 +629,7 @@ def check_drill(path: Path, all_drill: list[Path], board_width: float | None = N
         # 1:1 文件保留原规则：x 跨度必须在 244~250mm
         if bbox is None:
             return [Issue("error", "无法判定：钻孔文件里没有可识别的图形")], ""
-        spans = _pin_spans(pins) if board_width is not None else None
+        spans = pin_spans(pins) if board_width is not None else None
         if board_width is not None and spans:
             # 两侧孔心距边各 2.5mm。1:1 跨度允许 0.008mm，以识别误加的小幅涨缩。
             expected = float(board_width) - config.BOARD_PIN_EDGE_TOTAL
@@ -658,7 +658,7 @@ def check_drill(path: Path, all_drill: list[Path], board_width: float | None = N
         return [Issue("error", "无法判定：比例文件里没有可提取的孔位，需人工确认")], ""
     base = _find_drill_base(path, all_drill)
     if base is None:
-        spans = _pin_spans(pins)
+        spans = pin_spans(pins)
         if not spans:
             return [Issue("error", f"无法判定：找不到同料号（{_drill_lot(name)}）的 1:1 钻带作基准，需人工确认")], ""
         width_span, height_span = spans
@@ -680,7 +680,7 @@ def check_drill(path: Path, all_drill: list[Path], board_width: float | None = N
     try:
         base_holes, _base_bbox, base_unsupported = _drill_scan(base)
     except Exception as exc:
-        return _parse_error(exc, f"无法判定：1:1 基准文件无法解析（{base.name}）"), ""
+        return parse_error(exc, f"无法判定：1:1 基准文件无法解析（{base.name}）"), ""
     if base_unsupported:
         return [Issue("error", _unsupported_message(f"1:1 基准文件（{base.name}）", base_unsupported))], ""
     if not base_holes:

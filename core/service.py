@@ -164,7 +164,7 @@ def _paired_glyph_reference(path: Path, load=None):
         if error is not None or doc is None:
             logger.warning("无法解析字形参考 %s：%s", cand_path, error)
             continue
-        pts = checks._marker_centers(doc)
+        pts = checks.marker_centers(doc)
         if len(pts) < checks.TEXT_CIRCLE_MIN:
             continue
         _pair_ref_cache.put(cache_key, pts)
@@ -205,14 +205,14 @@ def _board_reference(path: Path, load=None):
         doc, error = (load or checks.load_dxf)(gko)
         if error is not None or doc is None:
             return None, None, "GKO 无法解析，板向无法定向"
-        visible = checks._visible_points(doc)
+        visible = checks.visible_points(doc)
         width = 0.0
         if visible:
             xs = [p[0] for p in visible]
             width = max(xs) - min(xs)
-        if width < checks.config.BOARD_MIN_WIDTH:
+        if width < config.BOARD_MIN_WIDTH:
             return None, None, "GKO 为单 PCS（宽度不足整板），板向不参与判定"
-        cached = checks._circle_features(doc, checks._find_text_bands(doc, checks._bbox(visible)))
+        cached = checks.circle_features(doc, checks.find_text_bands(doc, checks.bbox(visible)))
         _board_ref_cache.put(cache_key, cached)
     return cached, ("board",) + cache_key, ""
 
@@ -220,18 +220,18 @@ def _board_reference(path: Path, load=None):
 def _run_mirror_check(doc, side, geometry, glyph_reference, board_ref, board_reason):
     top = side == "top"
     rule = "ct_mirror" if top else "mirror"
-    pos, pos_ev = checks._position_mirror_from_doc(doc, side, visible_points=geometry.points)
-    text, text_ev = checks._text_mirror_from_doc(doc, side, geometry)
-    glyph = checks._glyph_mirror_from_doc(doc, glyph_reference, "顶层" if top else "底层",
+    pos, pos_ev = checks.check_position_mirror_doc(doc, side, visible_points=geometry.points)
+    text, text_ev = checks.check_text_mirror_doc(doc, side, geometry)
+    glyph = checks.check_glyph_mirror_doc(doc, glyph_reference, "顶层" if top else "底层",
                                         geometry.points, geometry.bands)
     combined = _combine_mirror_issues(side, pos, text, glyph)
     if combined:
         evidence = ""
     elif glyph is not None:
-        evidence = f"{glyph[1]}；{checks._x_region_label(doc, visible_points=geometry.points)}"
+        evidence = f"{glyph[1]}；{checks.x_region_label(doc, visible_points=geometry.points)}"
     else:
         evidence = f"{pos_ev}；{text_ev}"
-    board_kind, board_ev = (checks._board_orientation_from_doc(doc, board_ref, geometry.bands)
+    board_kind, board_ev = (checks.check_board_orientation_doc(doc, board_ref, geometry.bands)
                             if board_ref is not None else (None, board_reason))
     if board_ev:
         if combined:
@@ -260,14 +260,14 @@ def _jg_checks(doc, path, connector_mode: bool,
     if pins is None:
         pins = []
     if full_scope and _is_text_target(path.name):
-        geometry = checks._text_geometry(doc, visit_all=lambda entity: checks._collect_pin(entity, pins))
+        geometry = checks.text_geometry(doc, visit_all=lambda entity: checks.collect_pin(entity, pins))
 
     if full_scope:
-        solid_issues, solid_ev = checks._solid_from_doc(doc)
+        solid_issues, solid_ev = checks.check_solid_doc(doc)
         issues += solid_issues
         details.append(_detail(CHECK_NAMES["solid"], solid_issues, solid_ev))
 
-        board_issues, board_ev = checks._board_from_doc(doc, None, board_width, geometry, pins)
+        board_issues, board_ev = checks.check_board_doc(doc, None, board_width, geometry, pins)
         issues += board_issues
         details.append(_detail(CHECK_NAMES["board"], board_issues, board_ev))
     else:
@@ -277,7 +277,7 @@ def _jg_checks(doc, path, connector_mode: bool,
     if _is_gko(path.stem):
         details.append(_detail(CHECK_NAMES["dup"], [], skip_reason="GKO 文件不做重线检查"))
     else:
-        dup_issues, dup_ev = checks._duplicate_from_doc(doc)
+        dup_issues, dup_ev = checks.check_duplicate_doc(doc)
         issues += dup_issues
         details.append(_detail(CHECK_NAMES["dup"], dup_issues, dup_ev))
 
@@ -292,7 +292,7 @@ def _jg_checks(doc, path, connector_mode: bool,
             details.append(_detail(CHECK_NAMES[rule], [], skip_reason=skip if full_scope else "该 JG 类型只检查重线"))
 
     if full_scope and _is_text_target(path.stem):
-        text_break, text_break_ev = checks._text_break_from_doc(doc, geometry=geometry)
+        text_break, text_break_ev = checks.check_text_break_doc(doc, geometry=geometry)
         issues += text_break
         details.append(_detail(CHECK_NAMES["text_break"], text_break, text_break_ev))
     else:
@@ -306,7 +306,7 @@ def _jg_checks(doc, path, connector_mode: bool,
     else:
         target = _is_connector_target(path) if connector_target is None else connector_target
         if target:
-            conn, conn_ev = checks._connector_from_doc(doc, None, path)
+            conn, conn_ev = checks.check_connector_doc(doc, None, path)
             issues += conn
             details.append(_detail(CHECK_NAMES["connector"], conn, conn_ev))
         else:
@@ -404,7 +404,7 @@ _result_cache = LRUCache(_RESULT_CACHE_LIMIT)
 
 def _pin_board_size(pins):
     # 只用整板尺度的孔距推算尺寸，孔心距两侧板边的余量都要加回。
-    spans = checks._pin_spans(pins)
+    spans = checks.pin_spans(pins)
     if spans is not None and spans[0] >= config.BOARD_PIN_MIN_SPAN:
         return round(spans[0] + config.BOARD_PIN_EDGE_TOTAL, 3), round(spans[1] + config.BOARD_PIN_EDGE_TOTAL, 3)
     return None
@@ -422,7 +422,7 @@ def _dxf_board_size_for_model(jg_paths, load=None, sizes=None) -> tuple[float, f
             if error is not None or doc is None:
                 logger.warning("无法读取 JG 基准尺寸：%s", path)
                 continue
-            size = _pin_board_size(checks._pins_from_doc(doc))
+            size = _pin_board_size(checks.pins_from_doc(doc))
             if sizes is not None:
                 sizes[path] = size
             if size is not None:
@@ -580,7 +580,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                 doc, dxf_error = _cached_doc(docs, path)
                 if dxf_error is not None:
                     # 解析失败只报一次：跳过全部规则和预览，避免重复 error 和二次解析
-                    res.issues = checks._parse_error(dxf_error)
+                    res.issues = checks.parse_error(dxf_error)
                     res.status = "error"
                     res.checks = _parse_failure_checks(dxf_error, "jg", path)
                 else:
@@ -590,7 +590,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                     if path.parent in reference_dirs and path not in pin_sizes:
                         # 只留下尺寸；完整 DXF 仍在最后一次 JG 检查后释放。
                         if not _jg_full_scope(path):
-                            pins = checks._pins_from_doc(doc)
+                            pins = checks.pins_from_doc(doc)
                         pin_sizes[path] = _pin_board_size(pins)
                     res.issues = issues
                     res.status = _status(issues)

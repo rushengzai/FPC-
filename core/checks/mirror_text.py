@@ -13,14 +13,14 @@ from .geom import PointGrid, UnionFind, iter_grid_pairs, pca_project
 from .dxf_io import (
     FILL_TYPES,
     _GEOMETRY_TYPES,
-    _bbox,
+    bbox,
     _entity_points,
-    _iter_entities,
+    iter_entities,
     _note_unsupported,
     _ocs_point,
-    _parse_error,
+    parse_error,
     _unsupported_detail,
-    _visible_points,
+    visible_points as collect_visible_points,
     load_dxf,
 )
 
@@ -29,14 +29,14 @@ logger = logging.getLogger(__name__)
 
 
 # ------------------------------------------------------------------ 1 实心
-def _solid_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
+def check_solid_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
     if doc is None:
-        return _parse_error(dxf_error), ""
+        return parse_error(dxf_error), ""
     found = Counter()
     points = []
     unsupported = Counter()
     try:
-        for e in _iter_entities(doc, unsupported):
+        for e in iter_entities(doc, unsupported):
             if e.dxftype() in FILL_TYPES:
                 found[e.dxftype()] += 1
                 pts = _entity_points(e)
@@ -57,15 +57,15 @@ def _solid_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
 
 def check_solid(path: Path) -> list[Issue]:
     doc, exc = load_dxf(path)
-    return _solid_from_doc(doc, exc)[0]
+    return check_solid_doc(doc, exc)[0]
 
 
 # ------------------------------------------------------------------ 2 底层镜像
-def _position_mirror_from_doc(doc, side="bottom", dxf_error=None, visible_points=None):
+def check_position_mirror_doc(doc, side="bottom", dxf_error=None, visible_points=None):
     if doc is None:
-        return _parse_error(dxf_error), ""
+        return parse_error(dxf_error), ""
     try:
-        points = _visible_points(doc) if visible_points is None else visible_points
+        points = collect_visible_points(doc) if visible_points is None else visible_points
     except Exception as exc:
         logger.exception("读取位置镜像检查的实体失败")
         return [Issue("error", f"读取实体失败：{exc}", error_kind="internal")], ""
@@ -87,23 +87,15 @@ def _position_mirror_from_doc(doc, side="bottom", dxf_error=None, visible_points
     return [Issue("mirror", message, [center])], ""
 
 
-def _mirror_from_doc(doc, dxf_error=None, visible_points=None):
-    return _position_mirror_from_doc(doc, "bottom", dxf_error, visible_points)
-
-
 def check_mirror(path: Path) -> list[Issue]:
     doc, exc = load_dxf(path)
-    return _mirror_from_doc(doc, exc)[0]
+    return check_position_mirror_doc(doc, "bottom", exc)[0]
 
 
 # ------------------------------------------------------------------ 2b CT 位置镜像
-def _ct_mirror_from_doc(doc, dxf_error=None, visible_points=None):
-    return _position_mirror_from_doc(doc, "top", dxf_error, visible_points)
-
-
 def check_ct_mirror(path: Path) -> list[Issue]:
     doc, exc = load_dxf(path)
-    return _ct_mirror_from_doc(doc, exc)[0]
+    return check_position_mirror_doc(doc, "top", exc)[0]
 
 
 # ------------------------------------------------------------------ 2c 文字镜像
@@ -128,7 +120,7 @@ def _marker_circles_by_radius(doc):
     buckets = defaultdict(list)
     if doc is None:
         return buckets
-    for e in _iter_entities(doc):
+    for e in iter_entities(doc):
         if e.dxftype() != "CIRCLE":
             continue
         try:
@@ -146,7 +138,7 @@ def _text_marker_xs(doc, geometry=None):
     if doc is None:
         return [], []
     if geometry is None:
-        geometry = _text_geometry(doc)
+        geometry = text_geometry(doc)
     all_xs = geometry.circle_xs
     bands = geometry.bands
     if not bands:
@@ -154,7 +146,7 @@ def _text_marker_xs(doc, geometry=None):
     return [point[0] for point in bands[0]["points"]], all_xs
 
 
-def _text_mirror_from_doc(doc, side="bottom", geometry=None):
+def check_text_mirror_doc(doc, side="bottom", geometry=None):
     text_xs, all_xs = _text_marker_xs(doc, geometry)
     if not text_xs:
         return [], "文字标记缺失，仅按位置判定"
@@ -170,27 +162,19 @@ def _text_mirror_from_doc(doc, side="bottom", geometry=None):
     return [], "文字判定正常（料号文字在图形左侧）"
 
 
-def _ct_text_mirror_from_doc(doc, geometry=None):
-    return _text_mirror_from_doc(doc, "top", geometry)
-
-
 def check_ct_text_mirror(path: Path) -> list[Issue]:
     doc, exc = load_dxf(path)
     if exc:
-        return _parse_error(exc)
-    return _ct_text_mirror_from_doc(doc)[0]
+        return parse_error(exc)
+    return check_text_mirror_doc(doc, "top")[0]
 
 
 # ------------------------------------------------------------------ 2d 底层文字镜像
-def _bottom_text_mirror_from_doc(doc, geometry=None):
-    return _text_mirror_from_doc(doc, "bottom", geometry)
-
-
-def _marker_centers(doc):
+def marker_centers(doc):
     """优先返回最优字带点云，未识别时回退到全部候选圆心。"""
     if doc is None:
         return []
-    bands = _find_text_bands(doc)
+    bands = find_text_bands(doc)
     if bands:
         return list(bands[0]["points"])
     centers = []
@@ -230,13 +214,13 @@ BOARD_ORIENT_MIN_HITS = 0.6
 BOARD_ORIENT_MARGIN = 0.15
 
 
-def _circle_features(doc, text_bands=None):
+def circle_features(doc, text_bands=None):
     """非文字圆特征：[(radius_rounded, x, y)]（含 INSERT 块内圆）。"""
     text_points = set()
-    for band in (_find_text_bands(doc) if text_bands is None else text_bands):
+    for band in (find_text_bands(doc) if text_bands is None else text_bands):
         text_points.update((round(x, 6), round(y, 6)) for x, y in band["points"])
     feats = []
-    for e in _iter_entities(doc, include_hidden=True):
+    for e in iter_entities(doc, include_hidden=True):
         if e.dxftype() != "CIRCLE":
             continue
         try:
@@ -546,7 +530,7 @@ def _classify_glyph_orientation(points):
     }
 
 
-def _board_orientation_from_doc(doc, ref_feats, text_bands=None):
+def check_board_orientation_doc(doc, ref_feats, text_bands=None):
     """用共有非文字圆判断本图相对基准 GKO 的板向。
 
     返回 (kind, evidence)：kind 为 "同向" / "镜像" / None（无法定向）。
@@ -554,7 +538,7 @@ def _board_orientation_from_doc(doc, ref_feats, text_bands=None):
     """
     if doc is None or not ref_feats:
         return None, ""
-    feats = _circle_features(doc, text_bands)
+    feats = circle_features(doc, text_bands)
     by_radius = defaultdict(list)
     for r, x, y in feats:
         by_radius[r].append((x, y))
@@ -591,9 +575,9 @@ def _board_orientation_from_doc(doc, ref_feats, text_bands=None):
     return "同向", f"板向相对基准同向（r={radius:g}mm 共有孔匹配 {same:.0%}）"
 
 
-def _x_region_label(doc, visible_points=None):
+def x_region_label(doc, visible_points=None):
     """可见图形的 X 坐标区：正区 / 负区 / 跨零，附实测范围。"""
-    points = _visible_points(doc) if visible_points is None else visible_points
+    points = collect_visible_points(doc) if visible_points is None else visible_points
     if not points:
         return "整板 X 范围无法确定"
     xs = [p[0] for p in points]
@@ -619,14 +603,14 @@ def _match_ratio(source, target, tol=0.01):
     return hits / len(source)
 
 
-def _glyph_mirror_from_doc(doc, reference=None, label="底层", visible_points=None, text_bands=None):
+def check_glyph_mirror_doc(doc, reference=None, label="底层", visible_points=None, text_bands=None):
     """按单图手性、配对参考、人工复核三级链判定字形镜像。"""
     if doc is None:
         return None
-    points = _visible_points(doc) if visible_points is None else visible_points
+    points = collect_visible_points(doc) if visible_points is None else visible_points
     if not points:
         return None
-    bands = _find_text_bands(doc, _bbox(points)) if text_bands is None else text_bands
+    bands = find_text_bands(doc, bbox(points)) if text_bands is None else text_bands
     if not bands:
         return None
     best_band = max(bands, key=lambda b: len(b["points"]))
@@ -709,8 +693,6 @@ def _glyph_mirror_from_doc(doc, reference=None, label="底层", visible_points=N
 
 
 # ------------------------------------------------------------------ 2e 文字打散
-_bottom_glyph_mirror_from_doc = _glyph_mirror_from_doc
-
 def _text_insert_point(e):
     """TEXT/MTEXT 的插入点（WCS）；取不到时返回 None。"""
     try:
@@ -805,7 +787,7 @@ def _band_side(x0, y0, x1, y1, board):
 def _glyph_geometry(points, radius):
     if len(points) < TEXT_CIRCLE_MIN:
         return None
-    box = _bbox(points)
+    box = bbox(points)
     width, height = box[2] - box[0], box[3] - box[1]
     min_thick = max(EDGE_BAND_MIN_THICK, 4.0 * radius)
 
@@ -873,15 +855,15 @@ def _find_text_bands_from_buckets(buckets, board):
     return result
 
 
-def _find_text_bands(doc, board=None):
+def find_text_bands(doc, board=None):
     """统一识别按同半径分桶的四边点阵字带。"""
     if doc is None:
         return []
     if board is None:
-        points = _visible_points(doc)
+        points = collect_visible_points(doc)
         if not points:
             return []
-        board = _bbox(points)
+        board = bbox(points)
     return _find_text_bands_from_buckets(_marker_circles_by_radius(doc), board)
 
 
@@ -896,14 +878,14 @@ class _TextGeometry:
     bands: list
 
 
-def _text_geometry(doc, visit_all=None):
+def text_geometry(doc, visit_all=None):
     points = []
     buckets = defaultdict(list)
     circle_xs = []
     text_found = False
     text_points = []
     unsupported = Counter()
-    for entity in _iter_entities(doc, unsupported, visit_all=visit_all):
+    for entity in iter_entities(doc, unsupported, visit_all=visit_all):
         kind = entity.dxftype()
         if kind in ("TEXT", "MTEXT"):
             text_found = True
@@ -921,17 +903,17 @@ def _text_geometry(doc, visit_all=None):
             circle_xs.append(float(center.x))
             if TEXT_MARKER_R_MIN <= radius <= TEXT_MARKER_R_MAX:
                 buckets[round(radius, 2)].append((float(center.x), float(center.y), radius))
-    bands = _find_text_bands_from_buckets(buckets, _bbox(points)) if points else []
+    bands = _find_text_bands_from_buckets(buckets, bbox(points)) if points else []
     return _TextGeometry(points, buckets, circle_xs, text_found, text_points, unsupported, bands)
 
 
-def _text_break_from_doc(doc, dxf_error=None, geometry=None) -> tuple[list[Issue], str]:
+def check_text_break_doc(doc, dxf_error=None, geometry=None) -> tuple[list[Issue], str]:
     """按统一四边字带识别器判断文字是否已打散。"""
     if doc is None:
-        return _parse_error(dxf_error), ""
+        return parse_error(dxf_error), ""
     if geometry is None:
         try:
-            geometry = _text_geometry(doc)
+            geometry = text_geometry(doc)
         except Exception as exc:
             logger.exception("读取文字打散检查的实体失败")
             return [Issue("error", f"读取实体失败：{exc}", error_kind="internal")], ""
@@ -948,7 +930,7 @@ def _text_break_from_doc(doc, dxf_error=None, geometry=None) -> tuple[list[Issue
                       f"无法判定：图形覆盖不足（{detail}），文字打散检查需人工确认")], ""
     if not all_points:
         return [Issue("error", "文件里没有可识别的图形")], ""
-    board = _bbox(all_points)
+    board = bbox(all_points)
     bands = geometry.bands
     if bands:
         best = bands[0]
@@ -1001,4 +983,4 @@ def _text_break_from_doc(doc, dxf_error=None, geometry=None) -> tuple[list[Issue
 
 def check_text_break(path: Path) -> list[Issue]:
     doc, exc = load_dxf(path)
-    return _text_break_from_doc(doc, exc)[0]
+    return check_text_break_doc(doc, exc)[0]
