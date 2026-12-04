@@ -19,16 +19,15 @@ from PySide2.QtGui import QDesktopServices
 from PySide2.QtWidgets import QApplication, QFileDialog
 
 import config
+from app_common import fpc_app_version
 from core import nesting, vector_scene
-from core.render import render_dxf
 from ui import status
 from ui.autostart import set_autostart
-from ui.qml_bridge.models import CheckListModel, FileListModel, status_kind
+from ui.qml_bridge.models import CheckListModel, FileListModel
 from ui.scan_controller import ScanController, Worker
 
 SHIPPING_MODES = ("panel", "single")
 TIME_RANGE_VALUES = (0, 7, 30)
-NOTIFY_MODES = ("balloon", "dialog", "off")
 logger = logging.getLogger(__name__)
 
 
@@ -86,13 +85,11 @@ class AppBridge(QObject):
         self._scans = ScanController(self)
         self._previous = []
         self._results = []
+        self._status_counts = {}
         self._current = -1
         self._summary = "尚未扫描"
         self._scanned_at = ""
         self._nesting_source = ""
-        self._nesting_preview = ""
-        self._nesting_preview_png = ""
-        self._nesting_preview_revision = 0
         self._nesting_scene_revision = 0
         self._vector_scenes = {}
         self._preview_scene_revision = 0
@@ -132,11 +129,7 @@ class AppBridge(QObject):
             version = str(app.applicationVersion() or "").strip().lstrip("v")
             if version and version != "0.0.0+unknown":
                 return version
-        try:
-            from build.version import VERSION
-            return str(VERSION).strip().lstrip("v")
-        except (ImportError, AttributeError):
-            return ""
+        return fpc_app_version().strip().lstrip("v")
 
     # ------------------------------------------------------------ 可写属性
     @Property(str, notify=scanDirChanged)
@@ -201,7 +194,7 @@ class AppBridge(QObject):
     @Property(int, notify=settingsNotifyIndexChanged)
     def settingsNotifyIndex(self):
         try:
-            return NOTIFY_MODES.index(self._settings_notify)
+            return config.NOTIFY_MODES.index(self._settings_notify)
         except ValueError:
             return 0
 
@@ -278,13 +271,11 @@ class AppBridge(QObject):
 
     @Property(str, notify=currentChanged)
     def currentStatusText(self):
-        result = self._current_result()
-        return status.file_status_text(result) if result is not None else ""
+        return self.files.row_data(self._current).get("statusText", "")
 
     @Property(str, notify=currentChanged)
     def currentStatusKind(self):
-        result = self._current_result()
-        return status_kind(status.file_status_text(result)) if result is not None else "na"
+        return self.files.row_data(self._current).get("statusKind", "na")
 
     @Property(str, notify=currentChanged)
     def previewSource(self):
@@ -391,8 +382,6 @@ class AppBridge(QObject):
         self._nesting_unit_height = height
         self._nesting_plan = None
         self._nesting_result = {}
-        self._nesting_preview = ""
-        self._nesting_preview_png = ""
         self._vector_scenes.pop("nesting", None)
         self._nesting_scene_revision += 1
         self.nestingChanged.emit()
@@ -426,16 +415,12 @@ class AppBridge(QObject):
                 "spacing_y": plan.spacing_y,
                 "margin": plan.margin,
             }
-            self._nesting_preview = ""
-            self._nesting_preview_png = ""
             self._nesting_scene_revision += 1
             self.nestingChanged.emit()
             self.noticeOccurred.emit("拼版完成")
         except Exception as exc:
             self._nesting_plan = None
             self._nesting_result = {}
-            self._nesting_preview = ""
-            self._nesting_preview_png = ""
             self._vector_scenes.pop("nesting", None)
             self._nesting_scene_revision += 1
             self.nestingChanged.emit()
@@ -491,8 +476,7 @@ class AppBridge(QObject):
         return self.files.result_at(self._current)
 
     def _count(self, kind):
-        return sum(1 for r in self._results
-                   if status_kind(status.file_status_text(r)) == kind)
+        return self._status_counts.get(kind, 0)
 
     def _refresh_summary(self, prefix=""):
         if not self._results:
@@ -536,9 +520,9 @@ class AppBridge(QObject):
             index = int(notify_index)
         except (TypeError, ValueError):
             index = 0
-        if index < 0 or index >= len(NOTIFY_MODES):
+        if index < 0 or index >= len(config.NOTIFY_MODES):
             index = 0
-        notify = NOTIFY_MODES[index]
+        notify = config.NOTIFY_MODES[index]
         cfg = config.load()
         cfg["last_root"] = path
         cfg["notify"] = notify
@@ -735,6 +719,7 @@ class AppBridge(QObject):
         self._results = results
         self._previous = list(results)
         self.files.set_results(results, labels)
+        self._status_counts = self.files.status_counts()
         self._scanned_at = time.strftime("%H:%M:%S")
         self._refresh_summary()
         self._current = -1

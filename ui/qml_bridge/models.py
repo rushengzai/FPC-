@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+
 from PySide2.QtCore import QAbstractListModel, QModelIndex, Qt, Slot
 
 from core.models import FileResult
@@ -78,7 +80,8 @@ class FileListModel(QAbstractListModel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._rows = []
-        self._labels = {}
+        self._snapshots = []
+        self._roles = {role: name.decode("ascii") for role, name in self.roleNames().items()}
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self._rows)
@@ -102,38 +105,34 @@ class FileListModel(QAbstractListModel):
     def data(self, index, role=Qt.DisplayRole):
         if not index.isValid() or not (0 <= index.row() < len(self._rows)):
             return None
-        result = self._rows[index.row()]
-        if role == self.ModelRole:
-            return result.model
-        if role == self.VersionRole:
-            return result.version
-        if role == self.FileNameRole:
-            return result.path.name
-        if role == self.StatusTextRole:
-            return status.file_status_text(result)
-        if role == self.StatusKindRole:
-            return status_kind(status.file_status_text(result))
-        if role == self.SummaryRole:
-            return status.detail_summary(result, self._labels.get(str(result.path), ""))
-        if role == self.PathRole:
-            return str(result.path)
-        if role == self.PreviewRole:
-            return str(result.preview) if result.preview else ""
-        if role == self.KindRole:
-            return getattr(result, "kind", "")
-        if role == self.CheckTotalRole:
-            return check_counts(result)[0]
-        if role == self.IssueTotalRole:
-            return check_counts(result)[1]
-        if role == self.DetailsRole:
-            return check_details(result)
-        return None
+        name = self._roles.get(role)
+        if name is None:
+            return None
+        return self._snapshots[index.row()][name]
 
     def set_results(self, results, labels=None):
+        rows = list(results or [])
+        labels = labels or {}
+        snapshots = []
+        for result in rows:
+            text = status.file_status_text(result)
+            total, abnormal = check_counts(result)
+            path = str(result.path)
+            snapshots.append({
+                "partNo": result.model, "version": result.version, "fileName": result.path.name,
+                "statusText": text, "statusKind": status_kind(text),
+                "summary": status.detail_summary(result, labels.get(path, "")),
+                "path": path, "preview": str(result.preview) if result.preview else "",
+                "kind": getattr(result, "kind", ""), "checkTotal": total,
+                "issueTotal": abnormal, "details": check_details(result),
+            })
         self.beginResetModel()
-        self._rows = list(results or [])
-        self._labels = dict(labels or {})
+        self._rows = rows
+        self._snapshots = snapshots
         self.endResetModel()
+
+    def status_counts(self):
+        return Counter(row["statusKind"] for row in self._snapshots)
 
     def result_at(self, row):
         if 0 <= row < len(self._rows):
@@ -146,20 +145,11 @@ class FileListModel(QAbstractListModel):
     @Slot(int, result="QVariantMap")
     def row_data(self, row):
         """返回卡片堆叠所需的单行展示数据。"""
-        result = self.result_at(int(row))
-        if result is None:
+        if not 0 <= row < len(self._snapshots):
             return {}
-        check_total, issue_total = check_counts(result)
-        text = status.file_status_text(result)
-        return {
-            "partNo": result.model,
-            "version": result.version,
-            "fileName": result.path.name,
-            "statusText": text,
-            "statusKind": status_kind(text),
-            "checkTotal": check_total,
-            "issueTotal": issue_total,
-        }
+        snapshot = self._snapshots[row]
+        return {key: snapshot[key] for key in (
+            "partNo", "version", "fileName", "statusText", "statusKind", "checkTotal", "issueTotal")}
 
 
 class CheckListModel(QAbstractListModel):

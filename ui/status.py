@@ -12,16 +12,6 @@ UNVERIFIED = "本轮未验证"
 FIXED = "已修复"
 STILL_BAD = "仍不合格"
 
-STATUS_COLOR = {
-    READ_FAILED: "#b45309", BAD: "#dc2626", REVIEW: "#b45309",
-    NA: "#6b7280", OK: "#15803d", MISSING: "#6b7280",
-    UNVERIFIED: "#b45309", FIXED: "#15803d", STILL_BAD: "#dc2626",
-}
-
-
-def status_color(text: str) -> str:
-    return STATUS_COLOR.get(text, "#24292f")
-
 
 def is_read_failure(result) -> bool:
     """只把解析或 I/O 错误标成读取失败，规则无法确认归入人工复核。"""

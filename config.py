@@ -44,7 +44,8 @@ def _config_path() -> Path:
     return config_dir() / "config.json"
 
 
-_ALLOWED_NOTIFY = ("balloon", "dialog", "off")
+NOTIFY_MODES = ("balloon", "dialog", "off")
+_ALLOWED_NOTIFY = NOTIFY_MODES
 
 
 def _validated(raw: dict) -> dict:

@@ -15,6 +15,7 @@ Point = Tuple[float, float]
 
 @dataclass(frozen=True)
 class VectorPath:
+    # Gerber 去铜（clear）与 DXF 的 FRAME 共用次级绘制通道，保留两者相对主体的层次。
     layer_kind: str
     points: Tuple[Point, ...]
     filled: bool = False

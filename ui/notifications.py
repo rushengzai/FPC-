@@ -17,7 +17,7 @@ NOTIFY_LIST_LIMIT = 5
 
 
 class NotificationService:
-    """通知渠道与文案的唯一出口；配置由 MainWindow 通过 set_config 同步。"""
+    """通知渠道与文案的唯一出口；配置由 QmlSystemShell 通过 set_config 同步。"""
 
     def __init__(self, parent):
         self._parent = parent

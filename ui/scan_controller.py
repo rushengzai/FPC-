@@ -1,27 +1,20 @@
 """后台扫描任务的线程生命周期：任务 ID、QThread/Worker 管理、取消与收尾。
 
-MainWindow 只负责提交任务、接收结果/失败信号；"当前任务是否仍然有效"
+AppBridge 只负责提交任务、接收结果/失败信号；"当前任务是否仍然有效"
 统一由自增的 scan_id 判断，迟到的旧结果一律丢弃。
 """
 
 from __future__ import annotations
 
-import tempfile
+import logging
 from pathlib import Path
 
 from PySide2.QtCore import QObject, QThread, Signal
 
 from core.service import ScanCancelledError, check_items, scan_and_check
 
-def _log_exception(exc: BaseException) -> None:
-    import traceback
-    try:
-        log = Path(tempfile.gettempdir()) / "fpc_inspect_error.log"
-        with open(log, "a", encoding="utf-8") as fh:
-            fh.write("\n--- worker ---\n")
-            traceback.print_exception(type(exc), exc, exc.__traceback__, file=fh)
-    except Exception:
-        pass
+
+logger = logging.getLogger("FPCInspect.scan")
 
 
 class Worker(QObject):
@@ -62,7 +55,7 @@ class Worker(QObject):
             self.cancelled.emit(self.scan_id)
             return
         except Exception as exc:
-            _log_exception(exc)
+            logger.exception("扫描任务 %s 失败", self.scan_id)
             self.failed.emit(self.scan_id, f"{type(exc).__name__}: {exc}")
             return
         self.finished.emit(self.scan_id, results)

@@ -10,6 +10,7 @@ from PySide2.QtGui import QIcon
 from PySide2.QtQml import QQmlApplicationEngine
 from PySide2.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+import config
 from app_common import (
     APP_NAME,
     _install_excepthook,
@@ -88,7 +89,7 @@ class QmlSystemShell(QObject):
         self.bridge.settingsNotifyIndexChanged.connect(self._sync_notification_config)
 
     def _sync_notification_config(self):
-        modes = ("balloon", "dialog", "off")
+        modes = config.NOTIFY_MODES
         index = int(getattr(self.bridge, "settingsNotifyIndex", 0))
         index = max(0, min(index, len(modes) - 1))
         self.notifications.set_config({"notify": modes[index]})
