@@ -19,9 +19,9 @@ def large_gerber(path):
     def coordinate(x, y, op):
         return f"X{round(x * 1e6)}Y{round(y * 1e6)}D{op:02d}*"
 
-    # 角标外缘为 260×110mm，中心线内缩半个光圈直径。
-    for x, y, dx, dy in ((0.05, 0.05, 10, 10), (259.95, 0.05, -10, 10),
-                         (259.95, 109.95, -10, -10), (0.05, 109.95, 10, -10)):
+    # 1:1 角标的中心线外框为 260×110mm。
+    for x, y, dx, dy in ((0, 0, 10, 10), (260, 0, -10, 10),
+                         (260, 110, -10, -10), (0, 110, 10, -10)):
         lines.extend((coordinate(x + dx, y, 2), coordinate(x, y, 1),
                       coordinate(x, y + dy, 1)))
     lines.extend((coordinate(5.05, 5.05, 3), coordinate(254.95, 104.95, 3)))

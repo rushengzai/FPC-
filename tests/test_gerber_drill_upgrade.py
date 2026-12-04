@@ -9,6 +9,7 @@ from unittest import mock
 import ezdxf
 
 from core import checks
+from core.checks import board_array
 from core.scanner import collect_models
 from core.service import (
     _dxf_board_size_for_model,
@@ -16,6 +17,38 @@ from core.service import (
     _result_cache_key,
     check_items,
 )
+
+
+def _corner_pins(width, height):
+    return [(2.5, 2.5), (2.5 + width, 2.5),
+            (2.5 + width, 2.5 + height), (2.5, 2.5 + height)]
+
+
+def _write_pin_dxf(path, pins):
+    doc = ezdxf.new()
+    for x, y in pins:
+        doc.modelspace().add_circle((x, y), radius=1.005)
+    doc.saveas(path)
+    return doc
+
+
+def _write_pin_drill(path, pins):
+    lines = ["M48", "METRIC,TZ", ";FILE_FORMAT=3:3", "T1C2.010", "%", "T1"]
+    lines.extend(f"X{x:.3f}Y{y:.3f}" for x, y in pins)
+    path.write_text("\n".join(lines + ["M30", ""]), encoding="ascii")
+
+
+def _write_character_gerber(path, line_width, y_scale=1.0):
+    def point(x, y, operation):
+        return f"X{round(x * 1000000)}Y{round(y * y_scale * 1000000)}D{operation:02d}*"
+
+    lines = ["%FSLAX36Y36*%", "%MOMM*%", f"%ADD10C,{line_width:.4f}*%", "D10*"]
+    for x, y, dx, dy in ((0, 0, 10, 10), (260, 0, -10, 10),
+                         (260, 487, -10, -10), (0, 487, 10, -10)):
+        lines.extend((point(x, y, 2), point(x + dx, y, 1),
+                      point(x, y, 2), point(x, y + dy, 1)))
+    lines.extend((point(5, 5, 3), point(255, 482, 3), "M02*", ""))
+    path.write_text("\n".join(lines), encoding="ascii")
 
 
 class TestRatioParsing(unittest.TestCase):
@@ -93,6 +126,51 @@ class TestGerberCollectionAndCache(unittest.TestCase):
 
 
 class TestDrillPinSpans(unittest.TestCase):
+    def test_long_board_spans_with_and_without_guide_and_after_rotation(self):
+        corners = _corner_pins(245.0, 472.0)
+        guided = corners + [(15.5, 2.5)]
+        rotated = [(-y, x) for x, y in guided]
+        with tempfile.TemporaryDirectory() as td:
+            for name, pins in (("unguided", corners), ("guided", guided),
+                               ("rotated", rotated)):
+                with self.subTest(name=name):
+                    dxf = Path(td) / f"{name}.dxf"
+                    doc = _write_pin_dxf(dxf, pins)
+                    self.assertEqual(checks.pin_spans(pins), (245.0, 472.0))
+                    self.assertEqual(_dxf_board_size_for_model([dxf]), (250.0, 477.0))
+                    if name == "unguided":
+                        width, evidence, state = board_array._board_width_from_pins(doc)
+                        self.assertEqual((width, state), (250.0, "ok"), evidence)
+
+    def test_short_and_square_board_spans(self):
+        for height in (85.0, 245.0):
+            with self.subTest(height=height):
+                self.assertEqual(checks.pin_spans(_corner_pins(245.0, height)),
+                                 (245.0, height))
+
+    def test_long_board_drill_checks_y_span(self):
+        cases = (
+            ("LOT F01.DRL", 472.000, None),
+            ("LOT F02.DRL", 472.140, "高边定位孔跨度异常：实测 472.140mm"),
+            ("LOT F03Y+5.0.DRL", 472.236, None),
+            ("LOT F04Y+5.0.DRL", 472.000, "实测 X+0.00/Y+0.00 万分比"),
+        )
+        with tempfile.TemporaryDirectory() as td:
+            for name, height, error_text in cases:
+                with self.subTest(name=name):
+                    path = Path(td) / name
+                    _write_pin_drill(path, _corner_pins(245.0, height))
+                    issues, evidence = checks.check_drill(
+                        path, [path], board_width=250.0, ref_board_size=(250.0, 477.0),
+                    )
+                    if error_text is None:
+                        self.assertEqual(issues, [])
+                        if "Y+5.0" in name:
+                            self.assertIn("实测 X+0.00/Y+5.00 万分比", evidence)
+                    else:
+                        self.assertEqual([issue.rule for issue in issues], ["ratio"])
+                        self.assertIn(error_text, issues[0].message)
+
     def test_1to1_drill_ignores_tool_check_hole_outside_pin_rect(self):
         bottom_holes = [(2.5, 2.5), (247.5, 2.5), (15.5, 2.5), (55.752, 2.351)]
         reference_pins = bottom_holes + [(247.5, 310.5), (2.5, 310.5)]
@@ -100,11 +178,8 @@ class TestDrillPinSpans(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            doc = ezdxf.new()
-            for x, y in reference_pins:
-                doc.modelspace().add_circle((x, y), radius=1.005)
             dxf = root / "board.dxf"
-            doc.saveas(dxf)
+            _write_pin_dxf(dxf, reference_pins)
 
             with self.subTest(reference="DXF"):
                 self.assertEqual(_dxf_board_size_for_model([dxf]), (250.0, 313.0))
@@ -116,9 +191,7 @@ class TestDrillPinSpans(unittest.TestCase):
                 with self.subTest(top_y=top_y):
                     path = root / name
                     holes = bottom_holes + [(247.5, top_y), (2.5, top_y)]
-                    lines = ["M48", "METRIC,TZ", ";FILE_FORMAT=3:3", "T1C2.010", "%", "T1"]
-                    lines.extend(f"X{x:.3f}Y{y:.3f}" for x, y in holes)
-                    path.write_text("\n".join(lines + ["M30", ""]), encoding="ascii")
+                    _write_pin_drill(path, holes)
 
                     issues, _ = checks.check_drill(
                         path, [path], board_width=250.0, ref_board_size=(250.0, 313.0),
@@ -127,6 +200,35 @@ class TestDrillPinSpans(unittest.TestCase):
                     self.assertEqual([issue.rule for issue in issues], expected_rules, issues)
                     if expected_rules:
                         self.assertIn("308.080mm", issues[0].message)
+
+
+class TestLongBoardCharacterGerber(unittest.TestCase):
+    def test_long_board_1to1_uses_dxf_size_and_ignores_mark_line_width(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dxf = root / "LOT-gko.dxf"
+            _write_pin_dxf(dxf, _corner_pins(245.0, 472.0))
+            ref_size = _dxf_board_size_for_model([dxf])
+            for name in ("LOT-gto.gbr", "LOT-gbo.gbr"):
+                for line_width in (0.0001, 0.10):
+                    with self.subTest(name=name, line_width=line_width):
+                        path = root / name
+                        _write_character_gerber(path, line_width)
+                        issues, evidence = checks.check_board_gerber(
+                            path, board_width=250.0, ref_board_size=ref_size,
+                        )
+                        self.assertEqual(issues, [])
+                        self.assertIn("涨缩核验一致（声明 1:1，实测 X+0.00/Y+0.00 万分比）", evidence)
+
+    def test_long_board_1to1_detects_actual_y_expansion(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "LOT-gto.gbr"
+            _write_character_gerber(path, line_width=0.10, y_scale=1.0005)
+            issues, _ = checks.check_board_gerber(
+                path, board_width=250.0, ref_board_size=(250.0, 477.0),
+            )
+            self.assertEqual([issue.rule for issue in issues], ["ratio"])
+            self.assertIn("实测 X+0.00/Y+5.00", issues[0].message)
 
 
 if __name__ == "__main__":

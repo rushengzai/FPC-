@@ -152,6 +152,8 @@ def _analyze_gerber_corner_marks(g, full_box, scales=None):
     corners = ((xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax))
     found = {i: {"h": [], "v": []} for i in range(4)}
     mark_ids = set()
+    mark_xs = []
+    mark_ys = []
     for idx, obj in enumerate(getattr(g, "objects", ())):
         if type(obj).__name__ != "Line" or not hasattr(obj, "x1"):
             continue
@@ -170,6 +172,8 @@ def _analyze_gerber_corner_marks(g, full_box, scales=None):
             if d <= 0.25:
                 found[ci][orient].append(length)
                 mark_ids.add(idx)
+                mark_xs.extend((x1, x2))
+                mark_ys.extend((y1, y2))
                 break
     if not all(found[i]["h"] and found[i]["v"] for i in range(4)):
         return {"body_box": full_box, "has_marks": False, "arm_x": 0.0,
@@ -190,8 +194,8 @@ def _analyze_gerber_corner_marks(g, full_box, scales=None):
     arm_x = sum(v for i in range(4) for v in found[i]["h"]) / sum(len(found[i]["h"]) for i in range(4))
     arm_y = sum(v for i in range(4) for v in found[i]["v"]) / sum(len(found[i]["v"]) for i in range(4))
     return {"body_box": ((bx0, by0), (bx1, by1)), "has_marks": True,
-            "arm_x": arm_x, "arm_y": arm_y, "mark_w": xmax - xmin,
-            "mark_h": ymax - ymin}
+            "arm_x": arm_x, "arm_y": arm_y, "mark_w": max(mark_xs) - min(mark_xs),
+            "mark_h": max(mark_ys) - min(mark_ys)}
 
 
 def _axis_ratio(text, pattern, first_wins):
@@ -586,18 +590,21 @@ def _drill_pin_holes(path: Path):
 def pin_spans(pins):
     """返回四角定位孔矩形的宽边和高边。"""
 
-    rects = board_array._find_pin_rectangles(pins)
-    if not rects:
+    records = board_array._find_pin_rectangle_records(pins)
+    if not records:
         return None
 
-    all_spans = {span for span, _ in rects}
-    guided = {span for span, guides in rects if guides >= 1}
-    candidates = guided or all_spans
-    standard_spans = [span for span in candidates if config.BOARD_PIN_MIN_SPAN <= span <= 280.0]
+    rect_pairs = sorted({
+        (round(span, 3), round(math.hypot(c[0] - a[0], c[1] - a[1]), 3), guides)
+        for span, guides, a, _b, c, _e in records
+    })
+    guided = [item for item in rect_pairs if item[2] >= 1]
+    candidates = guided or rect_pairs
+    standard = [item for item in candidates if config.BOARD_PIN_MIN_SPAN <= item[0] <= 280.0]
+    pool = standard or candidates
     select_width = max if guided else min
-    width_span = select_width(standard_spans or candidates)
-    other_spans = [span for span in all_spans if abs(span - width_span) > 0.05]
-    height_span = max(other_spans, default=width_span)
+    width_span = select_width(span for span, _, _ in pool)
+    height_span = max(height for span, height, _ in pool if abs(span - width_span) <= 0.05)
     return width_span, height_span
 
 
