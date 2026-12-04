@@ -41,6 +41,12 @@ class TestBuildSmoke(unittest.TestCase):
         flags = app_entry.split("Flags:", 1)[1].split()
         self.assertIn("runasoriginaluser", flags)
 
+    def test_installer_cleans_stale_qml_dirs_on_upgrade(self):
+        script = (ROOT / "build" / "installer.iss").read_text(encoding="utf-8-sig")
+        delete_section = script.split("[InstallDelete]", 1)[1].split("\n[", 1)[0]
+        self.assertIn(r'Name: "{app}\ui\qml"', delete_section)
+        self.assertIn(r'Name: "{app}\_internal\ui\qml"', delete_section)
+
     def test_valid_green_bundle_passes(self):
         with tempfile.TemporaryDirectory() as td:
             green = _make_valid_green(Path(td) / "FPCInspect")

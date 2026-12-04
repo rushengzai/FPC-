@@ -38,6 +38,11 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："; Flags: unchecked
 
+[InstallDelete]
+; 覆盖升级时先清理旧版 QML 目录，避免已删除的旧视图/组件残留在安装目录。
+Type: filesandordirs; Name: "{app}\ui\qml"
+Type: filesandordirs; Name: "{app}\_internal\ui\qml"
+
 [Files]
 ; restartreplace / uninsrestartdelete：文件被旧进程或杀软锁定时登记「重启后替换/删除」，
 ; 安装流程不再因 MoveFile 错误 5 中断；重启一次完成升级。
