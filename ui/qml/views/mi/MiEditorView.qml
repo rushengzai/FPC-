@@ -270,7 +270,7 @@ Item {
             AppButton {
                 th: root.th
                 primary: true
-                text: "导出 Excel (.xlsx)"
+                text: "导出 Excel 流程卡"
                 enabled: !!root.doc
                 onClicked: root.requestExport(root.doc)
             }
@@ -656,7 +656,7 @@ Item {
                                                 visible: !!modelData.has_lot_card
                                                 th: root.th
                                                 kind: "info"
-                                                label: "同步LOT卡"
+                                                label: "自动出辅料卡"
                                             }
                                         }
                                     }

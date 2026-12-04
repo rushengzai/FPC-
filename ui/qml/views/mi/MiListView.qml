@@ -24,7 +24,12 @@ Item {
     signal requestDeleteDoc(string docId, string modelNo)
 
     function boardTypeOptions() {
-        var list = ["全部板类"]
+        var list = ["全部产品类型"]
+        var fws = (libraryData && Array.isArray(libraryData.board_frameworks)) ? libraryData.board_frameworks : []
+        for (var k = 0; k < fws.length; k++) {
+            if (list.indexOf(fws[k].board_type) === -1)
+                list.push(fws[k].board_type)
+        }
         var dicts = (libraryData && libraryData.param_dicts) ? libraryData.param_dicts : null
         var bt = dicts && dicts.board_types ? dicts.board_types : []
         for (var i = 0; i < bt.length; i++) {
@@ -32,6 +37,12 @@ Item {
                 list.push(bt[i])
         }
         return list
+    }
+
+    function friendlyLibLabel() {
+        var v = (libraryData && libraryData.library_version) ? String(libraryData.library_version) : ""
+        if (!v || v === "seed-1.0") return "默认标准工艺库"
+        return "工艺库 " + v
     }
 
     ColumnLayout {
@@ -59,7 +70,7 @@ Item {
                     Pill {
                         th: root.th
                         kind: "info"
-                        label: "库版本 " + ((root.libraryData && root.libraryData.library_version) ? root.libraryData.library_version : "默认")
+                        label: root.friendlyLibLabel()
                     }
                     Pill {
                         th: root.th
@@ -69,7 +80,7 @@ Item {
                     }
                 }
                 Text {
-                    text: "按板类、物料份数与客户规则自动合成 MI 流程卡，支持模块拖拽编辑与四表联动 Excel 导出"
+                    text: "选产品类型、勾本次用到的材料、填客户编码即可自动生成流程卡，再按需微调并导出 Excel"
                     color: root.th.textTertiary
                     font.family: root.th.fontFamily
                     font.pixelSize: root.th.fsCaption
@@ -85,13 +96,13 @@ Item {
 
             AppButton {
                 th: root.th
-                text: "导入官方库"
+                text: "导入工艺库"
                 onClicked: root.requestImportPack()
             }
 
             AppButton {
                 th: root.th
-                text: (root.miApi && root.miApi.isAdmin) ? "管理端工作台" : "进入管理端"
+                text: (root.miApi && root.miApi.isAdmin) ? "管理端设置" : "管理员入口"
                 onClicked: root.requestAdminMode()
             }
 

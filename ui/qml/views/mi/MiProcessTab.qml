@@ -713,7 +713,7 @@ Item {
                                             implicitHeight: 34
                                             th: root.th
                                             text: modelData.description || ""
-                                            placeholderText: "工艺说明（支持 {{MODEL}} 自动代换型号）"
+                                            placeholderText: "填写这道工序的具体工艺要求或参数"
                                             onEditingFinished: if (text !== (modelData.description || "")) root.updateStepField(stepIdx, "description", text)
                                         }
 

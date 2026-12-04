@@ -21,7 +21,14 @@ ModalDialog {
 
     function dictList(key, fallback) {
         var dicts = (libraryData && libraryData.param_dicts) ? libraryData.param_dicts : null
-        var arr = (dicts && Array.isArray(dicts[key]) && dicts[key].length > 0) ? dicts[key] : fallback
+        var arr = (dicts && Array.isArray(dicts[key]) && dicts[key].length > 0) ? dicts[key].slice() : fallback.slice()
+        if (key === "board_types") {
+            var fws = (libraryData && Array.isArray(libraryData.board_frameworks)) ? libraryData.board_frameworks : []
+            for (var i = 0; i < fws.length; i++) {
+                if (arr.indexOf(fws[i].board_type) === -1)
+                    arr.push(fws[i].board_type)
+            }
+        }
         return arr
     }
 
@@ -119,7 +126,7 @@ ModalDialog {
                     font.bold: true
                 }
                 Text {
-                    text: "按板类主框架 → 勾选物料联动 → 客户专属规则自动合成；可复数辅料支持直接选多份"
+                    text: "填好型号、选产品类型与本次用到的材料，系统自动生成流程卡（同类辅料有几张就点几次 + 号）"
                     color: root.th.textTertiary
                     font.family: root.th.fontFamily
                     font.pixelSize: root.th.fsCaption
@@ -329,7 +336,7 @@ ModalDialog {
                                         RowLayout {
                                             spacing: 4
                                             Text {
-                                                text: modelData.has_lot_card ? "含辅料LOT卡" : "仅BOM"
+                                                text: modelData.has_lot_card ? "自动出辅料卡" : "仅写入BOM"
                                                 color: modelData.has_lot_card ? root.th.infoFg : root.th.textTertiary
                                                 font.family: root.th.fontFamily
                                                 font.pixelSize: root.th.fsMicro
