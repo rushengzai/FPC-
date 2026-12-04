@@ -291,10 +291,9 @@ ApplicationWindow {
         hostWidth: win.width
         preferredWidth: 440
         contentItem: ColumnLayout {
-            anchors.fill: parent
-            anchors.margins: th.gapXl
             spacing: th.gapM
             Text {
+                Layout.fillWidth: true
                 text: "确认覆盖导出"
                 color: th.textPrimary
                 font.family: th.fontFamily
@@ -311,6 +310,7 @@ ApplicationWindow {
             }
             RowLayout {
                 Layout.fillWidth: true
+                Layout.topMargin: th.gapS
                 spacing: th.gapS
                 Item { Layout.fillWidth: true }
                 AppButton { th: win.theme; text: "取消"; onClicked: nestingConfirm.close() }

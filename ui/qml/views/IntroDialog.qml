@@ -17,8 +17,6 @@ ModalDialog {
         { icon: "04", title: "订单板宽检查", text: "默认 250 mm，特殊订单可选择 260 mm，按定位孔中心距计算。" }
     ]
     contentItem: ColumnLayout {
-        anchors.fill: parent
-        anchors.margins: root.th.gapXl
         spacing: root.th.gapM
         Text {
             text: "欢迎使用 鑫盈通达 FPC 工程自检工具"

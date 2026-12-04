@@ -17,8 +17,6 @@ ModalDialog {
         autostartCheck.checked = api.settingsAutoStart
     }
     contentItem: ColumnLayout {
-        anchors.fill: parent
-        anchors.margins: root.th.gapXl
         spacing: root.th.gapM
 
         Text {

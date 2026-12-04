@@ -11,7 +11,7 @@ Popup {
 
     modal: true
     focus: true
-    padding: 0
+    padding: th ? th.gapXl : 24
     width: Math.min(preferredWidth, Math.max(320, hostWidth - (th ? th.gap2Xl * 2 : 64)))
     anchors.centerIn: parent
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
