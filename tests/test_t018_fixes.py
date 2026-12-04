@@ -49,7 +49,7 @@ def _scan(paths):
 
 class TestIsolation(unittest.TestCase):
     def _fixtures(self, td, with_gko=True, gko_points=None, gko_w=250.0):
-        ct_glyph = _glyphs(100.0, 100.0)
+        ct_glyph = _glyphs(100.0, 140.0)
         cb_glyph = _mirror(ct_glyph)
         _build(td, "M-ct.dxf", HOLES, ct_glyph, 0.0, 250.0)
         _build(td, "M-cb.dxf", _mirror(HOLES), cb_glyph, -250.0, 0.0)
@@ -61,7 +61,7 @@ class TestIsolation(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             self._fixtures(td)
             # CT 的孔组相对 GKO 镜像（板向与顶层“同向”要求相反）
-            _build(td, "M-ct.dxf", _mirror(HOLES), _glyphs(100.0, 100.0), 0.0, 250.0)
+            _build(td, "M-ct.dxf", _mirror(HOLES), _glyphs(100.0, 140.0), 0.0, 250.0)
             details, _status = _scan([Path(td) / "M-ct.dxf"])["M-ct.dxf"]
         self.assertEqual(details[CHECK_NAMES["ct_mirror"]].verdict, "fail")
         self.assertIn("板向与工艺要求相反", details[CHECK_NAMES["ct_mirror"]].evidence)

@@ -395,7 +395,7 @@ def _render_preview(model: str, path: Path, issues: list[Issue], preview_dir: Pa
         out = preview_dir / f"{model}_{path.stem}_{key}.png"
         return render_dxf(path, issues, out, doc=doc)
     except Exception as exc:
-        logger.warning("文件预览生成失败：%s", path)
+        logger.warning("文件预览生成失败：%s", path, exc_info=True)
         return None
 
 
@@ -433,7 +433,7 @@ def _filter_recent(files, cutoff, model: str, version: str, kind: str):
                 path=path,
                 kind=kind,
                 status="error",
-                issues=[Issue("error", f"无法读取文件状态：{exc}")],
+                issues=[Issue("error", f"无法读取文件状态：{exc}", error_kind="transient_io")],
             ))
             continue
         if mtime >= cutoff:
@@ -529,7 +529,7 @@ def _result_cache_key(model, version, path, kind, connector_mode, preview_dir,
 
 def _cacheable_result(result: FileResult) -> bool:
     """临时 I/O 错误不写缓存：文件被占用/权限暂缺/网络盘抖动时，同指纹下一轮必须重读。"""
-    return not any(issue.error_kind == "transient_io" for issue in result.issues)
+    return not any(issue.error_kind in ("transient_io", "internal") for issue in result.issues)
 
 
 def _cached_result(key):
@@ -685,9 +685,10 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
             raise
         except Exception as exc:
             # 单个文件的检查异常隔离在本文件：其余文件照常检查，不中断整批
-            res.issues = checks._parse_error(exc, "检查失败")
+            logger.exception("检查文件发生未预期异常：%s", path)
+            res.issues = [Issue("error", f"检查失败：{exc}", error_kind="internal")]
             res.status = "error"
-            res.checks = _parse_failure_checks(exc, kind, path if kind == "jg" else None)
+            res.checks = [CheckDetail("文件检查", "error", evidence=res.issues[0].message)]
         finally:
             if kind == "jg":
                 pending[path] -= 1

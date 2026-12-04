@@ -290,6 +290,7 @@ class AppBridge(QObject):
                 preview = vector_preview
             return QUrl.fromLocalFile(str(preview)).toString()
         except Exception:
+            logger.warning("解析预览路径失败：%s", result.preview, exc_info=True)
             return ""
 
     @Property(int, notify=currentChanged)
@@ -750,4 +751,4 @@ class AppBridge(QObject):
             self._scans.shutting_down = True
             self._scans.wait_current_task(5000)
         except Exception:
-            pass
+            logger.exception("应用退出停止扫描线程失败")

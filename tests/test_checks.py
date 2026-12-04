@@ -182,102 +182,93 @@ class TestDocReuse(unittest.TestCase):
             self.assertTrue(out.with_suffix(".svg").exists())
 
 
-class TestCtCombined(unittest.TestCase):
-    def _make(self, td, name, line_pts, text_xs, shape_xs):
-        doc = ezdxf.new()
-        msp = doc.modelspace()
+# 独立参考为四个不对称的 L 字，放在真实板边才能同时检查文字打散和朝向。
+_REFERENCE = [(i * 6.5 + x, y) for i in range(4)
+              for x, y in ([(j * 0.5, 0) for j in range(11)]
+                           + [(0, j * 0.5) for j in range(1, 7)])]
+
+
+def _mirror_fixture(td, name, line_pts, text_xs, shape_xs, reflected):
+    def build(msp):
         msp.add_lwpolyline(line_pts)
         for x in shape_xs:
             msp.add_circle((x, 50), 0.5)
-        for x in text_xs:
-            msp.add_circle((x, 100), 0.2)
-        # 文字打散检查上线后，ct/cb 夹具需要有顶部打散小圆；放在文字同侧，
-        # 保持文字镜像口径不变。按字符笔画排布（每字符 8 圆、字符间距 4mm）。
-        base = text_xs[0] if text_xs else line_pts[0][0]
-        for i in range(40):
-            msp.add_circle((base + (i // 8) * 4.0 + (i % 2) * 0.5,
-                            195.0 + ((i % 8) // 2) * 0.5), 0.2)
-        p = Path(td) / name
-        doc.saveas(p)
-        return p
+        for x, y in _REFERENCE:
+            msp.add_circle((text_xs[0] + (-x if reflected else x), 195 + y), 0.2)
+    return make_dxf(td, name, build)
 
+
+def _position_conclusion(path, bottom):
+    from core import service
+    doc = ezdxf.readfile(str(path))
+    if bottom:
+        return service._combine_bottom_issues(checks._mirror_from_doc(doc)[0],
+                                              checks._bottom_text_mirror_from_doc(doc)[0])
+    return service._combine_ct_issues(checks._ct_mirror_from_doc(doc)[0],
+                                      checks._ct_text_mirror_from_doc(doc)[0])
+
+
+class TestCtCombined(unittest.TestCase):
     def test_ct_ok(self):
         from core.service import check_items
 
         with tempfile.TemporaryDirectory() as td:
-            p = self._make(td, "ct.dxf", [(10, 0), (240, 0), (240, 200)], [200, 205, 210], [10, 240])
-            r = check_items([("M", "A0", p, "jg", [])], False, None)[0]
+            p = _mirror_fixture(td, "ct.dxf", [(10, 0), (240, 0), (240, 200)], [200, 205, 210], [10, 240], True)
+            r = check_items([("M", "A0", p, "jg", [])], False, None, glyph_reference=_REFERENCE)[0]
             self.assertEqual(r.status, "ok")
 
     def test_ct_text_mirror_only(self):
         from core.service import check_items
 
         with tempfile.TemporaryDirectory() as td:
-            p = self._make(td, "ct.dxf", [(10, 0), (240, 0), (240, 200)], [60, 65, 70], [10, 240])
-            r = check_items([("M", "A0", p, "jg", [])], False, None)[0]
+            p = _mirror_fixture(td, "ct.dxf", [(10, 0), (240, 0), (240, 200)], [60, 65, 70], [10, 240], False)
+            r = check_items([("M", "A0", p, "jg", [])], False, None, glyph_reference=_REFERENCE)[0]
             self.assertEqual(r.status, "bad")
-            self.assertIn("文字判定", r.issues[0].message)
-            self.assertIn("位置判定正常", r.issues[0].message)
+            self.assertIn("文字判定", _position_conclusion(p, False)[0].message)
+            self.assertIn("位置判定正常", _position_conclusion(p, False)[0].message)
 
     def test_ct_both_mirror(self):
         from core.service import check_items
 
         with tempfile.TemporaryDirectory() as td:
-            p = self._make(td, "ct.dxf", [(-240, 0), (-10, 0), (-10, 200)], [-200, -195, -190], [-240, -10])
-            r = check_items([("M", "A0", p, "jg", [])], False, None)[0]
+            p = _mirror_fixture(td, "ct.dxf", [(-240, 0), (-10, 0), (-10, 200)], [-200, -195, -190], [-240, -10], False)
+            r = check_items([("M", "A0", p, "jg", [])], False, None, glyph_reference=_REFERENCE)[0]
             self.assertEqual(r.status, "bad")
-            self.assertIn("均判定为镜像", r.issues[0].message)
+            self.assertIn("均判定为镜像", _position_conclusion(p, False)[0].message)
 
 
 class TestBottomCombined(unittest.TestCase):
     """底层（cb / ym-2）镜像两条口径：位置 + 文字。"""
 
-    def _make(self, td, name, line_pts, text_xs, shape_xs):
-        doc = ezdxf.new()
-        msp = doc.modelspace()
-        msp.add_lwpolyline(line_pts)
-        for x in shape_xs:
-            msp.add_circle((x, 50), 0.5)
-        for x in text_xs:
-            msp.add_circle((x, 100), 0.2)
-        # 同 TestCtCombined：顶部补足打散小圆，避免新增文字打散检查改变本组用例结论。
-        base = text_xs[0] if text_xs else line_pts[0][0]
-        for i in range(40):
-            msp.add_circle((base + (i // 8) * 4.0 + (i % 2) * 0.5,
-                            195.0 + ((i % 8) // 2) * 0.5), 0.2)
-        p = Path(td) / name
-        doc.saveas(p)
-        return p
-
     def test_bottom_ok(self):
         from core.service import check_items
 
         with tempfile.TemporaryDirectory() as td:
-            p = self._make(td, "m-cb-.dxf", [(-240, 0), (-10, 0), (-10, 200)],
-                           [-200, -205, -210], [-240, -10])
-            r = check_items([("M", "A0", p, "jg", [])], False, None)[0]
+            p = _mirror_fixture(td, "m-cb-.dxf", [(-240, 0), (-10, 0), (-10, 200)],
+                           [-200, -205, -210], [-240, -10], True)
+            r = check_items([("M", "A0", p, "jg", [])], False, None, glyph_reference=_REFERENCE)[0]
             self.assertEqual(r.status, "ok", [i.message for i in r.issues])
 
     def test_bottom_not_mirrored(self):
         from core.service import check_items
 
         with tempfile.TemporaryDirectory() as td:
-            p = self._make(td, "m-cb-.dxf", [(10, 0), (240, 0), (240, 200)],
-                           [200, 205, 210], [10, 240])
-            r = check_items([("M", "A0", p, "jg", [])], False, None)[0]
+            p = _mirror_fixture(td, "m-cb-.dxf", [(10, 0), (240, 0), (240, 200)],
+                           [200, 205, 210], [10, 240], False)
+            r = check_items([("M", "A0", p, "jg", [])], False, None, glyph_reference=_REFERENCE)[0]
             self.assertEqual(r.status, "bad")
-            self.assertIn("两条口径均判定为未镜像", r.issues[0].message)
+            self.assertIn("两条口径均判定为未镜像", _position_conclusion(p, True)[0].message)
 
     def test_bottom_pos_ok_but_text_right(self):
         from core.service import check_items
 
         with tempfile.TemporaryDirectory() as td:
-            p = self._make(td, "m-ym-2-.dxf", [(-240, 0), (-10, 0), (-10, 200)],
-                           [-60, -65, -70], [-240, -10])
-            r = check_items([("M", "A0", p, "jg", [])], False, None)[0]
+            p = _mirror_fixture(td, "m-ym-2-.dxf", [(-240, 0), (-10, 0), (-10, 200)],
+                           [-60, -65, -70], [-240, -10], False)
+            r = check_items([("M", "A0", p, "jg", [])], False, None, glyph_reference=_REFERENCE)[0]
             self.assertEqual(r.status, "bad")
-            self.assertIn("位置判定正常", r.issues[0].message)
-            self.assertIn("文字判定", r.issues[0].message)
+            self.assertIn("位置判定正常", _position_conclusion(p, True)[0].message)
+            self.assertIn("文字判定", _position_conclusion(p, True)[0].message)
 
     def test_bottom_ok_with_top_text_markers(self):
         """底层镜像本身仍按位置+文字两条口径判定。
@@ -289,13 +280,12 @@ class TestBottomCombined(unittest.TestCase):
 
         def build(msp):
             msp.add_lwpolyline([(-240, 0), (-10, 0), (-10, 200)])
-            for i in range(40):
-                msp.add_circle((-200 + (i // 8) * 4.0 + (i % 2) * 0.5,
-                                195.0 + ((i % 8) // 2) * 0.5), 0.2)
+            for x, y in _REFERENCE:
+                msp.add_circle((-200 - x, 195 + y), 0.2)
 
         with tempfile.TemporaryDirectory() as td:
             p = make_dxf(td, "m-ym-2-.dxf", build)
-            r = check_items([("M", "A0", p, "jg", [])], False, None)[0]
+            r = check_items([("M", "A0", p, "jg", [])], False, None, glyph_reference=_REFERENCE)[0]
             self.assertEqual(r.status, "ok", [i.message for i in r.issues])
 
 
@@ -543,7 +533,8 @@ class TestBlockReferenceGeometry(unittest.TestCase):
     def test_text_marker_in_inserted_block_is_visible(self):
         def build(doc):
             mark = doc.blocks.new("TEXTMARK")
-            mark.add_circle((0, 0), 0.2)
+            for x, y in _REFERENCE:
+                mark.add_circle((x, y), 0.2)
             msp = doc.modelspace()
             msp.add_lwpolyline([(0, 0), (240, 0)])
             msp.add_circle((10, 50), 0.5)

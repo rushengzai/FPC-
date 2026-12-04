@@ -168,7 +168,7 @@ class ScanController(QObject):
             thread.requestInterruption()
             thread.quit()
             if not thread.wait(timeout_ms):
-                _log_exception(RuntimeError("退出时后台线程未在超时内结束"))
+                logger.error("退出时后台线程未在超时内结束")
                 # 最后手段：只在进程退出路径使用，避免 Qt 销毁运行中的 QThread。
                 thread.terminate()
                 thread.wait(1000)

@@ -20,9 +20,6 @@ def is_read_failure(result) -> bool:
     for issue in result.issues:
         if getattr(issue, "error_kind", "") in ("parse", "transient_io"):
             return True
-        message = issue.message or ""
-        if any(word in message for word in ("无法解析", "无法打开", "读取失败")):
-            return True
     return False
 
 

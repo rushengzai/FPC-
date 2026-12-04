@@ -150,12 +150,7 @@ def _text_marker_xs(doc, geometry=None):
     all_xs = geometry.circle_xs
     bands = geometry.bands
     if not bands:
-        # 兼容旧版块引用夹具中的单个 0.2mm 文字标记，同时不把新增范围内
-        # 的孤立大圆当作文字标记。
-        legacy_xs = []
-        for entries in geometry.buckets.values():
-            legacy_xs.extend(x for x, _y, radius in entries if radius <= 0.22)
-        return (legacy_xs, all_xs) if 0 < len(legacy_xs) <= 3 else ([], all_xs)
+        return [], all_xs
     return [point[0] for point in bands[0]["points"]], all_xs
 
 
@@ -658,11 +653,6 @@ def _bottom_glyph_mirror_from_doc(doc, reference=None, label="底层", visible_p
                       [band_center])], ""
 
     if reference is None:
-        # 兼容旧版服务层夹具仅为满足文字打散检查补入的 40 个浅字带小圆，
-        # 这类夹具不应改变原有的位置镜像结论。真实字带仍需独立参考确认。
-        if (best_band["orientation"] == "horizontal" and len(band_pts) <= 40
-                and best_band["radius"] <= 0.22 and by1 - by0 <= 2.0):
-            return None
         return [Issue("error",
                       "识别到点阵字带，但缺少独立于本图的已知朝向参考，"
                       "无法确认字形是否镜像，需人工复核", [band_center])], ""
@@ -970,19 +960,6 @@ def _text_break_from_doc(doc, dxf_error=None, geometry=None) -> tuple[list[Issue
         x0, y0, x1, y1 = best["bbox"]
         return [], (f"{side_cn}{orient_cn}料号字由 {circles} 个 r={best['radius']:g}mm 空心小圆组成"
                     f"（区域 X {x0:.1f}~{x1:.1f}、Y {y0:.1f}~{y1:.1f}）")
-
-    # 保留旧版镜像夹具使用的内部独立字形兼容口径。规则孔阵不满足
-    # 字符间隙层级差，因此不会通过这一回退。
-    for radius, entries in buckets.items():
-        points = [(entry[0], entry[1]) for entry in entries]
-        for cluster in _cluster_points(points, EDGE_CHAR_GAP):
-            xs = [point[0] for point in cluster]
-            ys = [point[1] for point in cluster]
-            distances = (min(xs) - board[0], board[2] - max(xs),
-                         min(ys) - board[1], board[3] - max(ys))
-            if (min(distances) > EDGE_BAND_MARGIN and
-                    _cluster_has_glyph_geometry(cluster, float(radius))):
-                return [], (f"内部点阵字由 {len(cluster)} 个 r={float(radius):g}mm 空心小圆组成")
 
     top_y = board[3]
     top_bottom = top_y - TEXT_BAND_HEIGHT

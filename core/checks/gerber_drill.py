@@ -672,7 +672,7 @@ def check_drill(path: Path, all_drill: list[Path], board_width: float | None = N
     try:
         base_holes, _base_bbox, base_unsupported = _drill_scan(base)
     except Exception as exc:
-        return [Issue("error", f"无法判定：1:1 基准文件无法解析（{base.name}）：{exc}")], ""
+        return _parse_error(exc, f"无法判定：1:1 基准文件无法解析（{base.name}）"), ""
     if base_unsupported:
         return [Issue("error", _unsupported_message(f"1:1 基准文件（{base.name}）", base_unsupported))], ""
     if not base_holes:

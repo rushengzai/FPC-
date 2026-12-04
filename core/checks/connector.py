@@ -457,19 +457,19 @@ def _merged_connector_from_doc(doc, gko_path, meta=None):
     units, _gaps, ambiguous = _merged_connector_groups(by_layer, layers, closed)
     if ambiguous:
         return [Issue("connector",
-                      "连接位配对有歧义：相关跨层单元存在多个候选端点对，无法确定唯一方案，需人工确认")], ""
+                      "连接位配对有歧义：相关跨层单元存在多个候选端点对，无法确定唯一方案，需人工确认")], "", True
     if not units:
-        return [Issue("connector", "合并 GKO 中没有找到跨图层构成的连片单元，不能连片出货")], ""
+        return [Issue("connector", "合并 GKO 中没有找到跨图层构成的连片单元，不能连片出货")], "", False
     min_per_unit = config.CONNECTOR_MIN_PER_UNIT
     short = [u for u in units if u["gaps"] < min_per_unit]
     total = sum(u["gaps"] for u in units)
     if short:
         return [Issue("connector",
                       f"有 {len(short)} 个连片单元连接位不足 {min_per_unit} 个"
-                      f"（共 {len(units)} 个单元、{total} 个 {GAP_MIN:.2f}~{GAP_MAX:.2f}mm 断口）")], ""
+                      f"（共 {len(units)} 个单元、{total} 个 {GAP_MIN:.2f}~{GAP_MAX:.2f}mm 断口）")], "", False
     dists = [d for u in units for d in u["dists"]]
     return [], (f"{len(units)} 个连片单元、{total} 个断口"
-                f"（{min(dists):.3f}~{max(dists):.3f}mm，平均 {total / len(units):.1f} 个/单元）")
+                f"（{min(dists):.3f}~{max(dists):.3f}mm，平均 {total / len(units):.1f} 个/单元）"), False
 
 
 def _connector_stats(doc):
@@ -567,15 +567,15 @@ def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> tuple[list[Issue]
                         f"有连片单元连接位不足 {config.CONNECTOR_MIN_PER_UNIT} 个"
                         f"（共 1 个单元、{len(flex_gaps)} 个断口）",
                     )], ""
-                return merged
+                return merged[:2]
         elif merged is not None and (not non_std
-                                     or "歧义" in merged[0][0].message):
-            return merged
+                                     or merged[2]):
+            return merged[:2]
         if merged is not None and non_std:
             cross_non_std = [gap for gap in non_std
                              if gap["layer_a"] != gap["layer_b"]]
             if not cross_non_std:
-                return merged
+                return merged[:2]
     if non_std:
         min_gap = min(flex_gaps, key=lambda gap: gap["dist"])
         max_gap = max(flex_gaps, key=lambda gap: gap["dist"])
