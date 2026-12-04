@@ -3,17 +3,12 @@ import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../components"
 
-Dialog {
+ModalDialog {
     id: root
-    property QtObject th
     property var api
-    property real hostWidth: 1360
 
-    modal: true
-    focus: true
-    width: Math.min(720, hostWidth - th.gap2Xl * 2)
+    preferredWidth: 720
     height: 520
-    anchors.centerIn: parent
     closePolicy: Popup.CloseOnEscape
     property var features: [
         { icon: "01", title: "批量扫描与结果复核", text: "扫描目录中的 DXF、Gerber、钻孔文件，并集中复核异常结果。" },
@@ -21,12 +16,6 @@ Dialog {
         { icon: "03", title: "GKO 与连接位检查", text: "按单 PCS 或连片模式检查连接位，GKO 必须整板导出。" },
         { icon: "04", title: "订单板宽检查", text: "默认 250 mm，特殊订单可选择 260 mm，按定位孔中心距计算。" }
     ]
-    background: Rectangle {
-        color: root.th.surface
-        border.width: 1
-        border.color: root.th.borderStrong
-        radius: root.th.radiusCard
-    }
     contentItem: ColumnLayout {
         anchors.fill: parent
         anchors.margins: root.th.gapXl

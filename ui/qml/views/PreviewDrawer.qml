@@ -29,8 +29,10 @@ Drawer {
         NumberAnimation { property: "position"; from: 1; to: 0; duration: 180; easing.type: Easing.InCubic }
     }
 
-    property string drawerSource: ""
+    property string overrideSource: ""
+    readonly property string drawerSource: overrideSource !== "" ? overrideSource : (root.api ? root.api.previewSource : "")
     property bool requested: false
+    readonly property bool previewLoading: !!root.api && !!root.api.previewLoading
     readonly property bool vectorAvailable: !!root.api && !!root.api.hasPreviewScene
     readonly property int vectorRevision: root.api ? root.api.previewSceneRevision : 0
     readonly property bool hasAnyPreview: (vectorAvailable && drawerVectorCanvas.hasScene) || (!vectorAvailable && drawerSource !== "")
@@ -41,19 +43,30 @@ Drawer {
             close()
             return
         }
-        drawerSource = api.previewSource
+        overrideSource = ""
+        api.requestPreviewScene()
         if (!requested) {
             requested = true
             open()
             return
         }
-        if (vectorAvailable)
+        if (vectorAvailable && drawerVectorCanvas.hasScene)
             drawerVectorCanvas.playSwitchAnim()
+    }
+
+    Connections {
+        target: root.api
+        function onPreviewSceneChanged() {
+            if (root.requested && root.vectorAvailable && !root.previewLoading && drawerVectorCanvas.hasScene)
+                drawerVectorCanvas.resetView()
+        }
     }
 
     onOpened: {
         requested = true
-        if (vectorAvailable)
+        if (root.api)
+            root.api.requestPreviewScene()
+        if (vectorAvailable && drawerVectorCanvas.hasScene)
             drawerVectorCanvas.resetView()
     }
     onClosed: {
@@ -198,7 +211,7 @@ Drawer {
             Text {
                 anchors.centerIn: parent
                 visible: !root.hasAnyPreview
-                text: "该文件没有预览图"
+                text: root.previewLoading ? "正在加载预览图…" : "该文件没有预览图"
                 color: root.darkBackground ? root.th.previewTextDark : root.th.textSecondary
                 font.family: root.th.fontFamily
                 font.pixelSize: root.th.fsBodySmall

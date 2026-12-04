@@ -36,7 +36,7 @@ RowLayout {
                 y: 3
                 width: 20
                 height: 20
-                radius: 6
+                radius: root.th.radiusMenu
                 color: root.th.surface
                 border.width: 1
                 border.color: root.th.border

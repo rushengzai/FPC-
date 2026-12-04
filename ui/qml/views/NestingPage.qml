@@ -11,7 +11,6 @@ Flickable {
     property bool darkBackground: true
     signal toggleDarkMode(bool nextDark, var originItem)
     signal toggleBackground()
-    signal openFullscreen(string source)
     signal openVectorFullscreen(string sceneKey, int revision)
     signal requestExportConfirm()
 

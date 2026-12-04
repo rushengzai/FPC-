@@ -3,30 +3,18 @@ import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../components"
 
-Dialog {
+ModalDialog {
     id: root
-    property QtObject th
     property var api
-    property real hostWidth: 1360
 
-    modal: true
-    focus: true
-    width: Math.min(560, hostWidth - th.gap2Xl * 2)
+    preferredWidth: 560
     height: 360
-    anchors.centerIn: parent
-    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     onOpened: {
         if (!api)
             return
         settingsPath.text = api.settingsDefaultPath
         notifySelect.currentIndex = api.settingsNotifyIndex
         autostartCheck.checked = api.settingsAutoStart
-    }
-    background: Rectangle {
-        color: root.th.surface
-        border.width: 1
-        border.color: root.th.borderStrong
-        radius: root.th.radiusCard
     }
     contentItem: ColumnLayout {
         anchors.fill: parent
@@ -53,7 +41,17 @@ Dialog {
                     th: root.th
                     placeholderText: "输入或选择默认扫描路径"
                 }
-                AppButton { th: root.th; text: "浏览"; onClicked: if (root.api) root.api.browseDefaultScanDir() }
+                AppButton {
+                    th: root.th
+                    text: "浏览"
+                    onClicked: {
+                        if (!root.api)
+                            return
+                        var chosen = root.api.browseDefaultScanDir(settingsPath.text)
+                        if (chosen)
+                            settingsPath.text = chosen
+                    }
+                }
             }
         }
         RowLayout {
@@ -105,13 +103,6 @@ Dialog {
                         root.close()
                 }
             }
-        }
-    }
-    Connections {
-        target: root.api
-        function onSettingsDefaultPathChanged() {
-            if (!settingsPath.activeFocus && root.api)
-                settingsPath.text = root.api.settingsDefaultPath
         }
     }
 }

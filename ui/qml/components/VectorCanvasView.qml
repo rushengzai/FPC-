@@ -96,82 +96,21 @@ Item {
         }
     }
 
-    Rectangle {
+    VectorToolbar {
         id: toolbar
         visible: root.showToolbar && canvas.hasScene
         z: 2
         anchors { top: parent.top; right: parent.right; margins: root.th.gapS }
-        height: 32
-        width: toolbarRow.implicitWidth + root.th.gapM
-        radius: root.th.radiusControl
-        color: root.th.glassBg
-        border.width: 1
-        border.color: root.th.glassBorder
-
-        RowLayout {
-            id: toolbarRow
-            anchors.centerIn: parent
-            spacing: root.th.gapXs
-
-            Text {
-                text: Math.round(canvas.zoom * 100) + "%"
-                color: root.th.glassText
-                font.family: root.th.fontFamily
-                font.pixelSize: root.th.fsCaption
-                font.bold: true
-                Layout.leftMargin: root.th.gapXs
-                Layout.rightMargin: root.th.gapXs
-            }
-
-            Repeater {
-                model: root.showFullscreenButton
-                    ? [
-                        { label: "−", action: "out" },
-                        { label: "+", action: "in" },
-                        { label: "复位", action: "reset" },
-                        { label: root.darkBackground ? "浅底" : "深底", action: "bg" },
-                        { label: "全屏", action: "full" }
-                    ]
-                    : [
-                        { label: "−", action: "out" },
-                        { label: "+", action: "in" },
-                        { label: "复位", action: "reset" },
-                        { label: root.darkBackground ? "浅底" : "深底", action: "bg" }
-                    ]
-                delegate: Rectangle {
-                    implicitWidth: Math.max(24, actionText.implicitWidth + root.th.gapS)
-                    implicitHeight: 24
-                    radius: root.th.radiusMenu
-                    color: actionArea.containsMouse ? root.th.glassHighlight : "transparent"
-                    Text {
-                        id: actionText
-                        anchors.centerIn: parent
-                        text: modelData.label
-                        color: root.th.glassText
-                        font.family: root.th.fontFamily
-                        font.pixelSize: root.th.fsCaption
-                    }
-                    MouseArea {
-                        id: actionArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (modelData.action === "out")
-                                canvas.zoomAtCenter(1.0 / 1.25)
-                            else if (modelData.action === "in")
-                                canvas.zoomAtCenter(1.25)
-                            else if (modelData.action === "reset")
-                                canvas.resetView()
-                            else if (modelData.action === "bg")
-                                root.toggleBackground()
-                            else if (modelData.action === "full")
-                                root.requestFullscreen()
-                        }
-                    }
-                }
-            }
-        }
+        th: root.th
+        zoom: canvas.zoom
+        darkBackground: root.darkBackground
+        compact: true
+        showFullscreenButton: root.showFullscreenButton
+        onZoomOut: canvas.zoomAtCenter(1.0 / 1.25)
+        onZoomIn: canvas.zoomAtCenter(1.25)
+        onResetView: canvas.resetView()
+        onToggleBackground: root.toggleBackground()
+        onRequestFullscreen: root.requestFullscreen()
     }
 
     ParallelAnimation {

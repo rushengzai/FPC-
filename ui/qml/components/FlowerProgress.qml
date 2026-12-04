@@ -856,6 +856,25 @@ Item {
                 NumberAnimation { to: 8; duration: root.stalled ? 60 : 88; easing.type: Easing.InOutSine }
             }
 
+            // 前后薄纱翅膀共用绘制逻辑（仅透明度和翼根曲线偏移有差异）
+            function paintWing(ctx, width, height, alpha, baseX, leftX, topX, rightX) {
+                ctx.clearRect(0, 0, width, height)
+                var wg = ctx.createLinearGradient(0, 0, width, height)
+                wg.addColorStop(0.0, root.cWing)
+                wg.addColorStop(1.0, root.cPetalFill)
+                ctx.fillStyle = wg
+                ctx.globalAlpha = alpha
+                ctx.strokeStyle = root.cPetalEdge
+                ctx.lineWidth = 1.0
+                ctx.beginPath()
+                ctx.moveTo(width * baseX, height * 0.92)
+                ctx.bezierCurveTo(width * leftX, height * 0.62, width * (leftX + 0.04), height * 0.08, width * topX, height * 0.08)
+                ctx.bezierCurveTo(width * rightX, height * 0.08, width * (rightX - 0.02), height * 0.63, width * baseX, height * 0.92)
+                ctx.closePath()
+                ctx.fill()
+                ctx.stroke()
+            }
+
             // 后薄纱翅膀
             Canvas {
                 id: backWing
@@ -865,24 +884,7 @@ Item {
                 height: parent.height * 0.44
                 transformOrigin: Item.Bottom
                 rotation: -14 + bee.wingAngle * 0.8
-                onPaint: {
-                    var ctx = getContext("2d")
-                    ctx.clearRect(0, 0, width, height)
-                    var wg = ctx.createLinearGradient(0, 0, width, height)
-                    wg.addColorStop(0.0, root.cWing)
-                    wg.addColorStop(1.0, root.cPetalFill)
-                    ctx.fillStyle = wg
-                    ctx.globalAlpha = 0.72
-                    ctx.strokeStyle = root.cPetalEdge
-                    ctx.lineWidth = 1.0
-                    ctx.beginPath()
-                    ctx.moveTo(width * 0.55, height * 0.92)
-                    ctx.bezierCurveTo(width * 0.05, height * 0.62, width * 0.08, height * 0.08, width * 0.52, height * 0.08)
-                    ctx.bezierCurveTo(width * 0.94, height * 0.08, width * 0.92, height * 0.64, width * 0.55, height * 0.92)
-                    ctx.closePath()
-                    ctx.fill()
-                    ctx.stroke()
-                }
+                onPaint: bee.paintWing(getContext("2d"), width, height, 0.72, 0.55, 0.05, 0.52, 0.94)
                 Connections {
                     target: root
                     function onCPetalEdgeChanged() { backWing.requestPaint() }
@@ -1007,24 +1009,7 @@ Item {
                 height: parent.height * 0.38
                 transformOrigin: Item.Bottom
                 rotation: 12 + bee.wingAngle
-                onPaint: {
-                    var ctx = getContext("2d")
-                    ctx.clearRect(0, 0, width, height)
-                    var wg = ctx.createLinearGradient(0, 0, width, height)
-                    wg.addColorStop(0.0, root.cWing)
-                    wg.addColorStop(1.0, root.cPetalFill)
-                    ctx.fillStyle = wg
-                    ctx.globalAlpha = 0.84
-                    ctx.strokeStyle = root.cPetalEdge
-                    ctx.lineWidth = 1.0
-                    ctx.beginPath()
-                    ctx.moveTo(width * 0.42, height * 0.92)
-                    ctx.bezierCurveTo(width * 0.04, height * 0.62, width * 0.10, height * 0.08, width * 0.50, height * 0.08)
-                    ctx.bezierCurveTo(width * 0.92, height * 0.08, width * 0.94, height * 0.62, width * 0.42, height * 0.92)
-                    ctx.closePath()
-                    ctx.fill()
-                    ctx.stroke()
-                }
+                onPaint: bee.paintWing(getContext("2d"), width, height, 0.84, 0.42, 0.04, 0.50, 0.92)
                 Connections {
                     target: root
                     function onCPetalEdgeChanged() { frontWing.requestPaint() }

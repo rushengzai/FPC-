@@ -1,4 +1,5 @@
 import QtQuick 2.15
+import "MathUtils.js" as MathUtils
 
 /* 深浅主题微点阵开关：
    - checked === false（浅色/白天）：滑块在右，暖金顶光晕 + 高密微点阵太阳
@@ -103,19 +104,6 @@ Item {
             [ 4.2, -1.2, 0.62]
         ]
 
-        function clamp01(v) {
-            return Math.max(0, Math.min(1, v))
-        }
-
-        function lerp(a, b, t) {
-            return a + (b - a) * t
-        }
-
-        function smoothstep(t) {
-            var x = clamp01(t)
-            return x * x * (3 - 2 * x)
-        }
-
         function parseHex(c) {
             var s = String(c)
             if (s.charAt(0) === "#") s = s.slice(1)
@@ -129,22 +117,22 @@ Item {
 
         function rgbaStr(c, a) {
             var rgb = parseHex(c)
-            return "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + clamp01(a).toFixed(3) + ")"
+            return "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + MathUtils.clamp01(a).toFixed(3) + ")"
         }
 
         function mixRgb(c1, c2, t) {
             var a = Array.isArray(c1) ? c1 : parseHex(c1)
             var b = Array.isArray(c2) ? c2 : parseHex(c2)
             return [
-                Math.round(lerp(a[0], b[0], t)),
-                Math.round(lerp(a[1], b[1], t)),
-                Math.round(lerp(a[2], b[2], t))
+                Math.round(MathUtils.lerp(a[0], b[0], t)),
+                Math.round(MathUtils.lerp(a[1], b[1], t)),
+                Math.round(MathUtils.lerp(a[2], b[2], t))
             ]
         }
 
         function mixColor(c1, c2, t, alpha) {
             var rgb = mixRgb(c1, c2, t)
-            return "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + clamp01(alpha).toFixed(3) + ")"
+            return "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + MathUtils.clamp01(alpha).toFixed(3) + ")"
         }
 
         function roundRectPath(ctx, x, y, w, h, r) {
@@ -181,7 +169,7 @@ Item {
             var pad = 2
             var thumbRightX = trackX + trackW - thumbW - pad
             var thumbLeftX = trackX + pad
-            var thumbX = lerp(thumbRightX, thumbLeftX, t)
+            var thumbX = MathUtils.lerp(thumbRightX, thumbLeftX, t)
             var thumbY = trackY + pad
             var thumbR = 9
             var thumbCx = thumbX + thumbW / 2
@@ -190,7 +178,7 @@ Item {
             // 1. 轨道外柔投影
             ctx.save()
             roundRectPath(ctx, trackX, trackY + 1.5, trackW, trackH, trackR)
-            ctx.fillStyle = t > 0.5 ? "rgba(0,0,0,0.42)" : "rgba(40,45,42,0.14)"
+            ctx.fillStyle = t > 0.5 ? root.th.switchShadowNight : root.th.switchShadowDay
             ctx.fill()
             ctx.restore()
 
@@ -201,9 +189,9 @@ Item {
             ctx.fill()
             ctx.clip()
             var innerGrad = ctx.createLinearGradient(trackX, trackY, trackX, trackY + trackH)
-            innerGrad.addColorStop(0.0, t > 0.5 ? "rgba(0,0,0,0.48)" : "rgba(0,0,0,0.08)")
-            innerGrad.addColorStop(0.28, "rgba(0,0,0,0.0)")
-            innerGrad.addColorStop(1.0, t > 0.5 ? "rgba(255,255,255,0.05)" : "rgba(255,255,255,0.55)")
+            innerGrad.addColorStop(0.0, t > 0.5 ? root.th.switchInnerDarkNight : root.th.switchInnerDarkDay)
+            innerGrad.addColorStop(0.28, "transparent")
+            innerGrad.addColorStop(1.0, t > 0.5 ? root.th.switchInnerLightNight : root.th.switchInnerLightDay)
             ctx.fillStyle = innerGrad
             ctx.fillRect(trackX, trackY, trackW, trackH)
             ctx.restore()
@@ -246,13 +234,13 @@ Item {
             roundRectPath(ctx, thumbX, thumbY, thumbW, thumbH, thumbR)
             var thumbGrad = ctx.createLinearGradient(thumbX, thumbY, thumbX, thumbY + thumbH)
             if (t < 0.5) {
-                thumbGrad.addColorStop(0.0, mixColor("#FFFDF5", root.th.switchThumbNight, t, 1.0))
+                thumbGrad.addColorStop(0.0, mixColor(root.th.switchThumbTopDay, root.th.switchThumbNight, t, 1.0))
                 thumbGrad.addColorStop(0.32, mixColor(root.th.switchThumbDay, root.th.switchThumbNight, t, 1.0))
-                thumbGrad.addColorStop(1.0, mixColor("#EEEEEB", "#1A1F30", t, 1.0))
+                thumbGrad.addColorStop(1.0, mixColor(root.th.switchThumbBotDay, root.th.switchThumbBotNight, t, 1.0))
             } else {
-                thumbGrad.addColorStop(0.0, mixColor(root.th.switchThumbDay, "#1B2030", t, 1.0))
+                thumbGrad.addColorStop(0.0, mixColor(root.th.switchThumbDay, root.th.switchThumbTopNight, t, 1.0))
                 thumbGrad.addColorStop(0.68, mixColor(root.th.switchThumbDay, root.th.switchThumbNight, t, 1.0))
-                thumbGrad.addColorStop(1.0, mixColor("#F2F2EE", "#46517D", t, 1.0))
+                thumbGrad.addColorStop(1.0, mixColor(root.th.switchThumbFadeDay, root.th.switchThumbEdgeNight, t, 1.0))
             }
             ctx.fillStyle = thumbGrad
             ctx.fill()
@@ -283,8 +271,8 @@ Item {
                 borderGrad.addColorStop(0.5, mixColor(root.th.switchThumbHighlightDay, root.th.switchBorderNight, t, 0.72))
                 borderGrad.addColorStop(1.0, mixColor(root.th.switchBorderDay, root.th.switchGlowNight, t, 0.85))
             } else {
-                borderGrad.addColorStop(0.0, mixColor(root.th.switchGlowDay, "#3A425E", t, 0.78))
-                borderGrad.addColorStop(0.55, mixColor(root.th.switchBorderDay, "#596696", t, 0.85))
+                borderGrad.addColorStop(0.0, mixColor(root.th.switchGlowDay, root.th.switchBorderTopNight, t, 0.78))
+                borderGrad.addColorStop(0.55, mixColor(root.th.switchBorderDay, root.th.switchBorderMidNight, t, 0.85))
                 borderGrad.addColorStop(1.0, mixColor(root.th.switchBorderDay, root.th.switchThumbHighlightNight, t, 0.98))
             }
             ctx.strokeStyle = borderGrad
@@ -299,9 +287,9 @@ Item {
                 var mp = moonGrid[i]
                 // 按外围到中心波浪错峰出发，形成“先扬散、后汇聚”的呼吸节奏
                 var distFromCenter = Math.sqrt(sp[0] * sp[0] + sp[1] * sp[1])
-                var delay = clamp01((distFromCenter / 6.5) * 0.12 + (i % 5) * 0.014)
-                var localT = clamp01((t - delay) / (1.0 - 0.18))
-                var easedT = smoothstep(localT)
+                var delay = MathUtils.clamp01((distFromCenter / 6.5) * 0.12 + (i % 5) * 0.014)
+                var localT = MathUtils.clamp01((t - delay) / (1.0 - 0.18))
+                var easedT = MathUtils.smoothstep(0.0, 1.0, localT)
                 // 爆散包络：在过渡中段（localT = 0.5）向外充分炸散，起止点精确归零落格
                 var burst = Math.sin(localT * Math.PI)
                 var burstPow = Math.pow(burst, 0.85)
@@ -310,18 +298,18 @@ Item {
                 var swirlAngle = seedAngle + ((i % 2 === 0 ? 1 : -1) * 1.15) * burst + localT * 0.85
                 var burstRadius = (2.6 + ((i * 11) % 7) * 0.42) * burstPow
 
-                var gx = lerp(sp[0], mp[0], easedT) + Math.cos(swirlAngle) * burstRadius
-                var gy = lerp(sp[1], mp[1], easedT) + Math.sin(swirlAngle) * burstRadius
-                var baseAlpha = lerp(sp[2], mp[2], easedT)
+                var gx = MathUtils.lerp(sp[0], mp[0], easedT) + Math.cos(swirlAngle) * burstRadius
+                var gy = MathUtils.lerp(sp[1], mp[1], easedT) + Math.sin(swirlAngle) * burstRadius
+                var baseAlpha = MathUtils.lerp(sp[2], mp[2], easedT)
 
                 // 夜间右上星尘轻柔闪烁
                 if (i >= 31 && t > 0.45) {
                     var twinkle = 0.72 + 0.28 * Math.sin(root.starPhase + i * 1.1)
-                    baseAlpha *= lerp(1.0, twinkle, t)
+                    baseAlpha *= MathUtils.lerp(1.0, twinkle, t)
                 }
 
                 // 爆散飞舞中粒子微缩并泛出暖金↔紫蓝星尘辉光，落格后恢复清晰微方点
-                var dotSize = lerp(1.38, 1.32, easedT) * (1.0 - 0.18 * burst)
+                var dotSize = MathUtils.lerp(1.38, 1.32, easedT) * (1.0 - 0.18 * burst)
                 var px = thumbCx + gx * step - dotSize / 2
                 var py = thumbCy + gy * step - dotSize / 2
 

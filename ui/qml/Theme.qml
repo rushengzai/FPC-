@@ -53,18 +53,30 @@ QtObject {
     property color switchThumbHighlightDay: "#FDE68A"
     property color switchParticleNight: "#F4F7FF"
     property color switchParticleDay: "#4B4E53"
+    property color switchShadowNight: "#6B000000"
+    property color switchShadowDay: "#24282D2A"
+    property color switchInnerDarkNight: "#7A000000"
+    property color switchInnerDarkDay: "#14000000"
+    property color switchInnerLightNight: "#0DFFFFFF"
+    property color switchInnerLightDay: "#8CFFFFFF"
+    property color switchThumbTopDay: "#FFFDF5"
+    property color switchThumbBotDay: "#EEEEEB"
+    property color switchThumbFadeDay: "#F2F2EE"
+    property color switchThumbTopNight: "#1B2030"
+    property color switchThumbBotNight: "#1A1F30"
+    property color switchThumbEdgeNight: "#46517D"
+    property color switchBorderTopNight: "#3A425E"
+    property color switchBorderMidNight: "#596696"
     property color rippleEdgeNight: "#818CF8"
     property color rippleEdgeDay: "#F59E0B"
 
     // 字号阶梯
     property int fsPageTitle: 24
     property int fsSection: 18
-    property int fsCardTitle: 16
     property int fsBody: 14
     property int fsBodySmall: 13
     property int fsCaption: 12
     property int fsMicro: 11
-    property int fsLogo: 11
     property int fsIcon: 17
     property int fsIndicator: 10
     property int fsKpi: 30

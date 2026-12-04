@@ -222,66 +222,17 @@ Popup {
         anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: root.th.gapXl }
         spacing: root.th.gapS
 
-        Rectangle {
+        VectorToolbar {
             visible: root.vectorMode && fullVectorCanvas.hasScene
-            height: 40
-            width: fullVectorControls.implicitWidth + root.th.gapL
-            radius: root.th.radiusControl
-            color: root.th.glassBg
-            border.width: 1
-            border.color: root.th.glassBorder
-            RowLayout {
-                id: fullVectorControls
-                anchors.centerIn: parent
-                spacing: root.th.gapXs
-                Text {
-                    text: Math.round(fullVectorCanvas.zoom * 100) + "%"
-                    color: root.th.glassText
-                    font.family: root.th.fontFamily
-                    font.pixelSize: root.th.fsBodySmall
-                    font.bold: true
-                    Layout.leftMargin: root.th.gapXs
-                    Layout.rightMargin: root.th.gapXs
-                }
-                Repeater {
-                    model: [
-                        { label: "−", action: "out" },
-                        { label: "+", action: "in" },
-                        { label: "复位", action: "reset" },
-                        { label: root.darkBackground ? "浅底" : "深底", action: "bg" }
-                    ]
-                    delegate: Rectangle {
-                        implicitWidth: Math.max(28, fullCtrlText.implicitWidth + root.th.gapM)
-                        implicitHeight: 28
-                        radius: root.th.radiusMenu
-                        color: fullCtrlArea.containsMouse ? root.th.glassHighlight : "transparent"
-                        Text {
-                            id: fullCtrlText
-                            anchors.centerIn: parent
-                            text: modelData.label
-                            color: root.th.glassText
-                            font.family: root.th.fontFamily
-                            font.pixelSize: root.th.fsBodySmall
-                        }
-                        MouseArea {
-                            id: fullCtrlArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (modelData.action === "out")
-                                    fullVectorCanvas.zoomAtCenter(1.0 / 1.25)
-                                else if (modelData.action === "in")
-                                    fullVectorCanvas.zoomAtCenter(1.25)
-                                else if (modelData.action === "reset")
-                                    fullVectorCanvas.resetView()
-                                else if (modelData.action === "bg")
-                                    root.toggleBackground()
-                            }
-                        }
-                    }
-                }
-            }
+            th: root.th
+            zoom: fullVectorCanvas.zoom
+            darkBackground: root.darkBackground
+            compact: false
+            showFullscreenButton: false
+            onZoomOut: fullVectorCanvas.zoomAtCenter(1.0 / 1.25)
+            onZoomIn: fullVectorCanvas.zoomAtCenter(1.25)
+            onResetView: fullVectorCanvas.resetView()
+            onToggleBackground: root.toggleBackground()
         }
 
         Rectangle {

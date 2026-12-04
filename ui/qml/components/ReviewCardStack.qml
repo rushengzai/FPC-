@@ -1,6 +1,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import "MathUtils.js" as MathUtils
 
 /* 文件复核页长列表顶部卡片堆叠层。
    特点：
@@ -18,6 +19,7 @@ Item {
     property string statusFilter: ""
     property bool enabled: true
     property int maxLayers: 3
+    // 为右侧垂直 ScrollBar 预留 14px，与 ReviewPage 表头/列表行 rightMargin 保持同一栅格对齐
     property int scrollBarReserve: 14
     property int colPartW: 104
     property int colVerW: 42
@@ -32,9 +34,9 @@ Item {
     readonly property int sidePad: th ? th.gapL : 16
     readonly property int cardHeight: 48
     readonly property int stepBack1: 8
-    readonly property int stepBack2: 6
+    readonly property int stepBack2: 8
     readonly property int bottomFade: 12
-    readonly property int maxDeckBottom: topPad + stepBack1 + stepBack2 + cardHeight // 70px
+    readonly property int maxDeckBottom: topPad + stepBack1 + stepBack2 + cardHeight // 72px
 
     // 供外部或测试观测的状态属性
     property int passedCount: 0
@@ -59,20 +61,6 @@ Item {
     height: stackActive ? (currentDeckHeight + bottomFade) : 0
     visible: stackActive
     clip: true
-
-    function _clamp(v, lo, hi) {
-        return Math.max(lo, Math.min(hi, v))
-    }
-
-    function _easeOutCubic(t) {
-        var u = 1.0 - _clamp(t, 0.0, 1.0)
-        return 1.0 - u * u * u
-    }
-
-    function _smoothstep(edge0, edge1, x) {
-        var t = _clamp((x - edge0) / Math.max(0.0001, edge1 - edge0), 0.0, 1.0)
-        return t * t * (3.0 - 2.0 * t)
-    }
 
     function _rowDataSafe(idx) {
         if (!fileData || idx < 0 || !listView || idx >= listView.count)
@@ -110,7 +98,7 @@ Item {
         scrollJumpAnim.stop()
         var origin = listView.originY
         var maxScroll = Math.max(0, listView.contentHeight - listView.height)
-        var nextY = _clamp(listView.contentY - dy, origin, origin + maxScroll)
+        var nextY = MathUtils.clamp(listView.contentY - dy, origin, origin + maxScroll)
         listView.contentY = nextY
         wheel.accepted = true
     }
@@ -119,7 +107,7 @@ Item {
     function ensureRowVisible(targetIndex) {
         if (!listView || listView.count === 0)
             return
-        var idx = _clamp(targetIndex, 0, listView.count - 1)
+        var idx = MathUtils.clamp(targetIndex, 0, listView.count - 1)
         if (idx <= 1) {
             scrollToRow(idx)
             return
@@ -137,7 +125,7 @@ Item {
             scrollToRow(idx)
         } else if (viewBottom > listView.height) {
             var maxScroll = Math.max(0, listView.contentHeight - listView.height)
-            var nextScroll = _clamp((item.y - origin) + item.height - listView.height, 0, maxScroll)
+            var nextScroll = MathUtils.clamp((item.y - origin) + item.height - listView.height, 0, maxScroll)
             _startSmoothScroll(origin + nextScroll)
         }
     }
@@ -146,7 +134,7 @@ Item {
     function scrollToRow(targetIndex) {
         if (!listView || listView.count === 0)
             return
-        var idx = _clamp(targetIndex, 0, listView.count - 1)
+        var idx = MathUtils.clamp(targetIndex, 0, listView.count - 1)
         var origin = listView.originY
         var maxScroll = Math.max(0, listView.contentHeight - listView.height)
         var targetScroll = 0
@@ -169,7 +157,7 @@ Item {
                 + (reserveLayers >= 2 ? stepBack1 : 0)
                 + (reserveLayers >= 3 ? stepBack2 : 0)
                 + 4
-            targetScroll = _clamp(rowTop - reserveHeight, 0, maxScroll)
+            targetScroll = MathUtils.clamp(rowTop - reserveHeight, 0, maxScroll)
         }
 
         _startSmoothScroll(origin + targetScroll)
@@ -247,63 +235,32 @@ Item {
                 // 先按平均行高稳健估算避免闪烁归零，再在下一帧精确校准。
                 var avgH = Math.max(48.0, listView.contentHeight / Math.max(1, listView.count))
                 var est = (scrollY + triggerDepth) / avgH
-                baseCount = _clamp(Math.floor(est), 0, listView.count)
-                progress = _clamp(est - baseCount, 0.0, 0.99)
+                baseCount = MathUtils.clamp(Math.floor(est), 0, listView.count)
+                progress = MathUtils.clamp(est - baseCount, 0.0, 0.99)
                 Qt.callLater(root.syncFromList)
             }
         } else {
             baseCount = hitIdx
             var hitItem = listView.itemAtIndex(hitIdx)
             if (hitItem && hitItem.height > 1) {
-                progress = _clamp((probeY - hitItem.y) / hitItem.height, 0.0, 1.0)
+                progress = MathUtils.clamp((probeY - hitItem.y) / hitItem.height, 0.0, 1.0)
             } else {
                 progress = 0.0
             }
         }
 
-        // 限制不超过总行数
-        baseCount = _clamp(baseCount, 0, listView.count)
+        // 限制不超过总行数；列表已接入后端 FileFilterProxyModel，所有行均直接可见，无需二次 JS 过滤
+        baseCount = MathUtils.clamp(baseCount, 0, listView.count)
         if (baseCount >= listView.count)
             progress = 0.0
 
-        // 计算 4 个槽位对应的行索引（兼容按 statusFilter 筛选）
         var effBaseCount = baseCount
-        var nextIndices = [-1, -1, -1, -1]
-        if (statusFilter === "") {
-            nextIndices = [
-                baseCount - 3,
-                baseCount - 2,
-                baseCount - 1,
-                (progress > 0.03 && baseCount < listView.count) ? baseCount : -1
-            ]
-        } else {
-            var matched = []
-            for (var mi = 0; mi < baseCount; mi++) {
-                var md = _rowDataSafe(mi)
-                if (md && md.statusKind === statusFilter)
-                    matched.push(mi)
-            }
-            effBaseCount = matched.length
-            var transIdx = -1
-            if (progress > 0.03 && baseCount < listView.count) {
-                var td = _rowDataSafe(baseCount)
-                if (td && td.statusKind === statusFilter)
-                    transIdx = baseCount
-                else
-                    progress = 0.0
-            }
-            nextIndices = [
-                effBaseCount >= 3 ? matched[effBaseCount - 3] : -1,
-                effBaseCount >= 2 ? matched[effBaseCount - 2] : -1,
-                effBaseCount >= 1 ? matched[effBaseCount - 1] : -1,
-                transIdx
-            ]
-            if (effBaseCount === 0 && transIdx < 0) {
-                if (stackActive || passedCount !== 0)
-                    resetState()
-                return
-            }
-        }
+        var nextIndices = [
+            baseCount - 3,
+            baseCount - 2,
+            baseCount - 1,
+            (progress > 0.03 && baseCount < listView.count) ? baseCount : -1
+        ]
 
         var effectiveTotal = effBaseCount + (progress >= 0.5 ? 1 : 0)
         if (effBaseCount === 0 && progress <= 0.03) {
@@ -339,15 +296,15 @@ Item {
             _dataVersion += 1
         }
 
-        // 连续层数高度（1 层 -> 56, 2 层 -> 64, 3+ 层 -> 70）
-        var depthFloat = _clamp(effBaseCount + progress, 0.0, maxLayers)
+        // 连续层数高度（1 层 -> 56, 2 层 -> 64, 3+ 层 -> 72）
+        var depthFloat = MathUtils.clamp(effBaseCount + progress, 0.0, maxLayers)
         var extraBack = 0.0
         if (depthFloat > 1.0)
             extraBack += Math.min(1.0, depthFloat - 1.0) * stepBack1
         if (depthFloat > 2.0)
             extraBack += Math.min(1.0, depthFloat - 2.0) * stepBack2
 
-        var openFactor = (effBaseCount === 0) ? _smoothstep(0.03, 0.55, progress) : 1.0
+        var openFactor = (effBaseCount === 0) ? MathUtils.smoothstep(0.03, 0.55, progress) : 1.0
         currentDeckHeight = topPad + extraBack + cardHeight
         backdropOpacity = openFactor
 
@@ -374,7 +331,7 @@ Item {
         function onRowsInserted() { root.syncFromList() }
         function onRowsRemoved() { root.syncFromList() }
         function onDataChanged() {
-            // 同源数据更新时刷新槽位缓存
+            // 哨兵 [-2, -2, -2, -2] 刻意区别于空槽 -1，强制下一帧重拉 row_data 刷新槽位快照
             root._slotIndices = [-2, -2, -2, -2]
             root.syncFromList()
         }
@@ -388,6 +345,7 @@ Item {
     }
 
     onStatusFilterChanged: {
+        // 哨兵值强制清空槽位行号缓存，避免代理模型筛选变更后沿用旧索引快照
         _slotIndices = [-2, -2, -2, -2]
         syncFromList()
     }
@@ -400,7 +358,7 @@ Item {
         Rectangle {
             anchors { left: parent.left; right: parent.right; top: parent.top }
             height: Math.max(0, root.currentDeckHeight)
-            color: root.th ? root.th.surface : "#FEFEFE"
+            color: root.th ? root.th.surface : "transparent"
             opacity: root.stackActive ? root.backdropOpacity : 0
         }
 
@@ -409,7 +367,7 @@ Item {
             height: root.bottomFade
             opacity: root.backdropOpacity
             gradient: Gradient {
-                GradientStop { position: 0.0; color: root.th ? Qt.rgba(root.th.surface.r, root.th.surface.g, root.th.surface.b, 0.92) : "#EBFEFEFE" }
+                GradientStop { position: 0.0; color: root.th ? Qt.rgba(root.th.surface.r, root.th.surface.g, root.th.surface.b, 0.92) : "transparent" }
                 GradientStop { position: 1.0; color: "transparent" }
             }
         }
@@ -453,7 +411,7 @@ Item {
 
                 // 依据层深（depthFromFront: 0=最前主卡, 1=第2层, 2=第3层, 3=退场层）计算连续几何
                 readonly property real p: root.transitionProgress
-                readonly property real easeP: root._easeOutCubic(p)
+                readonly property real easeP: MathUtils.easeOutCubic(p)
                 readonly property real depthFromFront: {
                     if (slotId === 3) return 0.0
                     if (slotId === 2) return easeP
@@ -489,7 +447,7 @@ Item {
                 readonly property real targetOpacity: {
                     if (!hasRow) return 0.0
                     if (slotId === 3)
-                        return root._smoothstep(0.03, 0.38, p)
+                        return MathUtils.smoothstep(0.03, 0.38, p)
                     if (depthFromFront <= 1.0)
                         return 1.0 - depthFromFront * 0.08
                     if (depthFromFront <= 2.0)
@@ -544,7 +502,7 @@ Item {
                     anchors.fill: parent
                     radius: root.th ? root.th.radiusControl : 10
                     color: {
-                        if (!root.th) return "#FEFEFE"
+                        if (!root.th) return "transparent"
                         if (cardSlot.isCurrent) return root.th.brandSoft
                         if (cardMouse.containsMouse) return root.th.surfaceHover
                         if (cardSlot.depthFromFront > 0.6)
@@ -553,7 +511,7 @@ Item {
                     }
                     border.width: (cardSlot.isCurrent || cardSlot.isPeekHovered) ? 1.5 : 1
                     border.color: {
-                        if (!root.th) return "#E2E4E7"
+                        if (!root.th) return "transparent"
                         if (cardSlot.isCurrent || cardSlot.isPeekHovered)
                             return cardSlot.kind === "bad" ? root.th.badFg : root.th.brand
                         if (cardSlot.kind === "bad")
@@ -567,7 +525,7 @@ Item {
                         anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
                         width: cardSlot.isCurrent ? 4 : 3
                         color: {
-                            if (!root.th) return "#16A35B"
+                            if (!root.th) return "transparent"
                             if (cardSlot.isCurrent)
                                 return cardSlot.kind === "bad" ? root.th.badFg : root.th.brand
                             return root.th.fg(cardSlot.kind)
@@ -589,7 +547,7 @@ Item {
                         Text {
                             Layout.preferredWidth: root.colPartW
                             text: cardSlot.hasRow ? (cardSlot.rowObj.partNo || "") : ""
-                            color: root.th ? root.th.textPrimary : "#151515"
+                            color: root.th ? root.th.textPrimary : "transparent"
                             font.family: root.th ? root.th.fontFamily : "Microsoft YaHei UI"
                             font.pixelSize: root.th ? root.th.fsBodySmall : 13
                             font.bold: cardSlot.isCurrent
@@ -598,7 +556,7 @@ Item {
                         Text {
                             Layout.preferredWidth: root.colVerW
                             text: cardSlot.hasRow ? (cardSlot.rowObj.version || "") : ""
-                            color: root.th ? root.th.textSecondary : "#66666A"
+                            color: root.th ? root.th.textSecondary : "transparent"
                             font.family: root.th ? root.th.fontFamily : "Microsoft YaHei UI"
                             font.pixelSize: root.th ? root.th.fsCaption : 12
                             elide: Text.ElideRight
@@ -606,7 +564,7 @@ Item {
                         Text {
                             Layout.fillWidth: true
                             text: cardSlot.hasRow ? (cardSlot.rowObj.fileName || "") : ""
-                            color: root.th ? root.th.textPrimary : "#151515"
+                            color: root.th ? root.th.textPrimary : "transparent"
                             font.family: root.th ? root.th.fontFamily : "Microsoft YaHei UI"
                             font.pixelSize: root.th ? root.th.fsBodySmall : 13
                             font.bold: cardSlot.kind === "bad" || cardSlot.isCurrent
@@ -627,9 +585,10 @@ Item {
                                 var total = cardSlot.rowObj.checkTotal || 0
                                 return issues > 0 ? ("异常 " + issues + " 项") : ("共 " + total + " 项")
                             }
-                            color: (cardSlot.hasRow && (cardSlot.rowObj.issueTotal || 0) > 0)
-                                   ? (root.th ? root.th.badFg : "#D8323B")
-                                   : (root.th ? root.th.textSecondary : "#66666A")
+                            color: !root.th
+                                   ? "transparent"
+                                   : ((cardSlot.hasRow && (cardSlot.rowObj.issueTotal || 0) > 0)
+                                      ? root.th.badFg : root.th.textSecondary)
                             font.family: root.th ? root.th.fontFamily : "Microsoft YaHei UI"
                             font.pixelSize: root.th ? root.th.fsCaption : 12
                             horizontalAlignment: Text.AlignRight
@@ -671,19 +630,19 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: root.th ? root.th.gapS : 8
             y: Math.max(root.topPad, root.currentDeckHeight - root.cardHeight) + (root.cardHeight - height) / 2
-            color: badgeMouse.containsMouse
-                   ? (root.th ? root.th.brand : "#16A35B")
-                   : (root.th ? root.th.brandSoft : "#E5F6EB")
+            color: !root.th
+                   ? "transparent"
+                   : (badgeMouse.containsMouse ? root.th.brand : root.th.brandSoft)
             border.width: 1
-            border.color: root.th ? root.th.brandLine : "#8ACFA4"
+            border.color: root.th ? root.th.brandLine : "transparent"
 
             Text {
                 id: badgeLabel
                 anchors.centerIn: parent
                 text: "↑ +" + root.hiddenCount + " 条"
-                color: badgeMouse.containsMouse
-                       ? (root.th ? root.th.glassText : "#FFFFFF")
-                       : (root.th ? root.th.brandStrong : "#2B2A24")
+                color: !root.th
+                       ? "transparent"
+                       : (badgeMouse.containsMouse ? root.th.glassText : root.th.brandStrong)
                 font.family: root.th ? root.th.fontFamily : "Microsoft YaHei UI"
                 font.pixelSize: root.th ? root.th.fsMicro : 11
                 font.bold: true
