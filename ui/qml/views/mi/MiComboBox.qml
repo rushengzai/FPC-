@@ -39,7 +39,8 @@ ComboBox {
         rightPadding: 26
         readOnly: !root.editable
         selectByMouse: root.editable
-        font: root.font
+        font.family: root.font.family
+        font.pixelSize: root.font.pixelSize
         color: root.th ? root.th.textPrimary : "#151515"
         selectionColor: root.th ? root.th.brandSoft : "#E5F6EB"
         selectedTextColor: root.th ? root.th.textPrimary : "#151515"
@@ -69,6 +70,7 @@ ComboBox {
     }
 
     delegate: ItemDelegate {
+        id: itemDel
         width: root.width
         implicitHeight: 34
         highlighted: root.highlightedIndex === index
@@ -76,18 +78,19 @@ ComboBox {
             text: root.textRole
                   ? (typeof modelData === "object" && modelData ? (modelData[root.textRole] || "") : String(modelData || ""))
                   : String(modelData || "")
-            color: highlighted
+            color: itemDel.highlighted
                    ? (root.th ? root.th.brand : "#16A35B")
                    : (root.th ? root.th.textPrimary : "#151515")
-            font: root.font
-            font.bold: highlighted
+            font.family: root.font.family
+            font.pixelSize: root.font.pixelSize
+            font.bold: itemDel.highlighted
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
         }
         background: Rectangle {
-            color: highlighted
+            color: itemDel.highlighted
                    ? (root.th ? root.th.brandSoft : "#E5F6EB")
-                   : (hovered ? (root.th ? root.th.surfaceHover : "#EEF8F1") : "transparent")
+                   : (itemDel.hovered ? (root.th ? root.th.surfaceHover : "#EEF8F1") : "transparent")
         }
     }
 
