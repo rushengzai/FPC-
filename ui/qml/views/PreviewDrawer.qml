@@ -18,6 +18,7 @@ Drawer {
     edge: Qt.RightEdge
     width: Math.min(540, Math.max(440, hostWidth * 0.40))
     height: hostHeight
+    interactive: false
     modal: false
     dim: false
     closePolicy: Popup.CloseOnEscape

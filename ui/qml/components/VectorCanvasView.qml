@@ -67,6 +67,7 @@ Item {
             anchors.fill: parent
             enabled: root.visible && canvas.hasScene
             hoverEnabled: true
+            preventStealing: true
             acceptedButtons: Qt.LeftButton
             property bool panning: false
             property real lastX: 0
