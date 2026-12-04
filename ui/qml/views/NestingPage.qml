@@ -1,7 +1,6 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
-import FPCInspect 1.0
 import "../components"
 
 Flickable {
@@ -239,15 +238,16 @@ Flickable {
                     radius: root.th.radiusControl
                     clip: true
 
-                    DxfCanvas {
+                    VectorCanvasView {
                         id: nestingCanvas
                         anchors.fill: parent
-                        anchors.margins: 1
-                        bridge: root.api
+                        th: root.th
+                        api: root.api
                         sceneKey: "nesting"
                         revision: root.api ? root.api.nestingSceneRevision : 0
                         darkBackground: root.darkBackground
-                        visible: hasScene
+                        onToggleBackground: root.toggleBackground()
+                        onRequestFullscreen: if (root.api) root.openVectorFullscreen("nesting", root.api.nestingSceneRevision)
                     }
 
                     Text {
@@ -257,109 +257,6 @@ Flickable {
                         visible: !nestingCanvas.hasScene
                         font.family: root.th.fontFamily
                         font.pixelSize: root.th.fsBodySmall
-                    }
-
-                    MouseArea {
-                        id: nestingCanvasInteraction
-                        anchors.fill: parent
-                        enabled: nestingCanvas.hasScene
-                        hoverEnabled: true
-                        acceptedButtons: Qt.LeftButton
-                        property bool panning: false
-                        property real lastX: 0
-                        property real lastY: 0
-                        cursorShape: panning ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-                        onPressed: {
-                            panning = true
-                            lastX = mouse.x
-                            lastY = mouse.y
-                        }
-                        onPositionChanged: {
-                            if (!panning)
-                                return
-                            nestingCanvas.panBy(mouse.x - lastX, mouse.y - lastY)
-                            lastX = mouse.x
-                            lastY = mouse.y
-                        }
-                        onReleased: panning = false
-                        onCanceled: panning = false
-                        onDoubleClicked: nestingCanvas.resetView()
-                        onWheel: {
-                            wheel.accepted = true
-                            var factor = wheel.angleDelta.y > 0 ? 1.2 : (1.0 / 1.2)
-                            nestingCanvas.zoomBy(factor, wheel.x, wheel.y)
-                        }
-                    }
-
-                    Rectangle {
-                        id: nestingToolbar
-                        visible: nestingCanvas.hasScene
-                        z: 2
-                        anchors { top: parent.top; right: parent.right; margins: root.th.gapS }
-                        height: 32
-                        width: toolbarRow.implicitWidth + root.th.gapM
-                        radius: root.th.radiusControl
-                        color: root.th.glassBg
-                        border.width: 1
-                        border.color: root.th.glassBorder
-
-                        RowLayout {
-                            id: toolbarRow
-                            anchors.centerIn: parent
-                            spacing: root.th.gapXs
-
-                            Text {
-                                text: Math.round(nestingCanvas.zoom * 100) + "%"
-                                color: root.th.glassText
-                                font.family: root.th.fontFamily
-                                font.pixelSize: root.th.fsCaption
-                                font.bold: true
-                                Layout.leftMargin: root.th.gapXs
-                                Layout.rightMargin: root.th.gapXs
-                            }
-
-                            Repeater {
-                                model: [
-                                    { label: "−", action: "out" },
-                                    { label: "+", action: "in" },
-                                    { label: "复位", action: "reset" },
-                                    { label: root.darkBackground ? "浅底" : "深底", action: "bg" },
-                                    { label: "全屏", action: "full" }
-                                ]
-                                delegate: Rectangle {
-                                    implicitWidth: Math.max(24, actionText.implicitWidth + root.th.gapS)
-                                    implicitHeight: 24
-                                    radius: root.th.radiusMenu
-                                    color: actionArea.containsMouse ? root.th.glassHighlight : "transparent"
-                                    Text {
-                                        id: actionText
-                                        anchors.centerIn: parent
-                                        text: modelData.label
-                                        color: root.th.glassText
-                                        font.family: root.th.fontFamily
-                                        font.pixelSize: root.th.fsCaption
-                                    }
-                                    MouseArea {
-                                        id: actionArea
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            if (modelData.action === "out")
-                                                nestingCanvas.zoomAtCenter(1.0 / 1.25)
-                                            else if (modelData.action === "in")
-                                                nestingCanvas.zoomAtCenter(1.25)
-                                            else if (modelData.action === "reset")
-                                                nestingCanvas.resetView()
-                                            else if (modelData.action === "bg")
-                                                root.toggleBackground()
-                                            else if (modelData.action === "full" && root.api)
-                                                root.openVectorFullscreen("nesting", root.api.nestingSceneRevision)
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }

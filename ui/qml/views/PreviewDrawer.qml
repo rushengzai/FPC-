@@ -1,7 +1,6 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
-import FPCInspect 1.0
 import "../components"
 
 Drawer {
@@ -48,7 +47,7 @@ Drawer {
             return
         }
         if (vectorAvailable)
-            vectorSwitchAnim.restart()
+            drawerVectorCanvas.playSwitchAnim()
     }
 
     onOpened: {
@@ -58,9 +57,7 @@ Drawer {
     }
     onClosed: {
         requested = false
-        vectorSwitchAnim.stop()
-        drawerVectorWrap.x = 0
-        drawerVectorWrap.opacity = 1
+        drawerVectorCanvas.stopSwitchAnim()
     }
 
     background: Rectangle {
@@ -164,54 +161,17 @@ Drawer {
             clip: true
 
             // 原生 Qt 矢量画布（带屏幕恒定红圈标错，仅抽屉打开/请求时按需加载）
-            Item {
-                id: drawerVectorWrap
-                width: parent.width
-                height: parent.height
+            VectorCanvasView {
+                id: drawerVectorCanvas
+                anchors.fill: parent
                 visible: root.vectorAvailable
-
-                DxfCanvas {
-                    id: drawerVectorCanvas
-                    anchors.fill: parent
-                    anchors.margins: 1
-                    bridge: root.api
-                    sceneKey: (root.opened || root.requested) && root.vectorAvailable ? "preview" : ""
-                    revision: root.vectorRevision
-                    darkBackground: root.darkBackground
-                    visible: hasScene
-                }
-
-                MouseArea {
-                    id: drawerVectorInteraction
-                    anchors.fill: parent
-                    enabled: root.vectorAvailable && drawerVectorCanvas.hasScene
-                    hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton
-                    property bool panning: false
-                    property real lastX: 0
-                    property real lastY: 0
-                    cursorShape: panning ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-                    onPressed: {
-                        panning = true
-                        lastX = mouse.x
-                        lastY = mouse.y
-                    }
-                    onPositionChanged: {
-                        if (!panning)
-                            return
-                        drawerVectorCanvas.panBy(mouse.x - lastX, mouse.y - lastY)
-                        lastX = mouse.x
-                        lastY = mouse.y
-                    }
-                    onReleased: panning = false
-                    onCanceled: panning = false
-                    onDoubleClicked: drawerVectorCanvas.resetView()
-                    onWheel: {
-                        wheel.accepted = true
-                        var factor = wheel.angleDelta.y > 0 ? 1.2 : (1.0 / 1.2)
-                        drawerVectorCanvas.zoomBy(factor, wheel.x, wheel.y)
-                    }
-                }
+                th: root.th
+                api: root.api
+                sceneKey: (root.opened || root.requested) && root.vectorAvailable ? "preview" : ""
+                revision: root.vectorRevision
+                darkBackground: root.darkBackground
+                onToggleBackground: root.toggleBackground()
+                onRequestFullscreen: if (root.api) root.requestVectorFullscreen("preview", root.vectorRevision)
             }
 
             // 位图回退路径（非矢量场景但存在静态预览文件时）
@@ -242,78 +202,6 @@ Drawer {
                 font.family: root.th.fontFamily
                 font.pixelSize: root.th.fsBodySmall
             }
-
-            // 右上角轻量矢量工具浮条
-            Rectangle {
-                id: drawerToolbar
-                visible: root.vectorAvailable && drawerVectorCanvas.hasScene
-                z: 2
-                anchors { top: parent.top; right: parent.right; margins: root.th.gapS }
-                height: 32
-                width: drawerToolbarRow.implicitWidth + root.th.gapM
-                radius: root.th.radiusControl
-                color: root.th.glassBg
-                border.width: 1
-                border.color: root.th.glassBorder
-
-                RowLayout {
-                    id: drawerToolbarRow
-                    anchors.centerIn: parent
-                    spacing: root.th.gapXs
-
-                    Text {
-                        text: Math.round(drawerVectorCanvas.zoom * 100) + "%"
-                        color: root.th.glassText
-                        font.family: root.th.fontFamily
-                        font.pixelSize: root.th.fsCaption
-                        font.bold: true
-                        Layout.leftMargin: root.th.gapXs
-                        Layout.rightMargin: root.th.gapXs
-                    }
-
-                    Repeater {
-                        model: [
-                            { label: "−", action: "out" },
-                            { label: "+", action: "in" },
-                            { label: "复位", action: "reset" },
-                            { label: root.darkBackground ? "浅底" : "深底", action: "bg" },
-                            { label: "全屏", action: "full" }
-                        ]
-                        delegate: Rectangle {
-                            implicitWidth: Math.max(24, toolText.implicitWidth + root.th.gapS)
-                            implicitHeight: 24
-                            radius: root.th.radiusMenu
-                            color: toolMouse.containsMouse ? root.th.glassHighlight : "transparent"
-                            Text {
-                                id: toolText
-                                anchors.centerIn: parent
-                                text: modelData.label
-                                color: root.th.glassText
-                                font.family: root.th.fontFamily
-                                font.pixelSize: root.th.fsCaption
-                            }
-                            MouseArea {
-                                id: toolMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    if (modelData.action === "out")
-                                        drawerVectorCanvas.zoomAtCenter(1.0 / 1.25)
-                                    else if (modelData.action === "in")
-                                        drawerVectorCanvas.zoomAtCenter(1.25)
-                                    else if (modelData.action === "reset")
-                                        drawerVectorCanvas.resetView()
-                                    else if (modelData.action === "bg")
-                                        root.toggleBackground()
-                                    else if (modelData.action === "full" && root.api)
-                                        root.requestVectorFullscreen("preview", root.vectorRevision)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         RowLayout {
@@ -338,11 +226,5 @@ Drawer {
                 }
             }
         }
-    }
-
-    ParallelAnimation {
-        id: vectorSwitchAnim
-        NumberAnimation { target: drawerVectorWrap; property: "x"; from: 24; to: 0; duration: 180; easing.type: Easing.OutCubic }
-        NumberAnimation { target: drawerVectorWrap; property: "opacity"; from: 0.72; to: 1.0; duration: 180; easing.type: Easing.OutCubic }
     }
 }

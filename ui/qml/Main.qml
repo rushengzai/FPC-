@@ -6,7 +6,7 @@ import Qt.labs.settings 1.0
 import "components"
 import "views"
 
-/* 第一版交互样板。只使用 bridge、fileModel 和 checkModel 三个后端入口。 */
+/* 主窗口视图：通过 bridge、fileModel 和 checkModel 三个桥接对象驱动文件复核与自动拼版。 */
 ApplicationWindow {
     id: win
     width: 1360

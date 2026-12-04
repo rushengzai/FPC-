@@ -1,7 +1,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
-import FPCInspect 1.0
+import "../components"
 
 Popup {
     id: root
@@ -61,44 +61,16 @@ Popup {
         visible: root.vectorMode
         clip: true
 
-        DxfCanvas {
+        VectorCanvasView {
             id: fullVectorCanvas
             anchors.fill: parent
-            bridge: root.api
+            th: root.th
+            api: root.api
             sceneKey: root.vectorMode ? root.sceneKey : ""
             revision: root.vectorMode ? root.sceneRevision : 0
             darkBackground: root.darkBackground
-        }
-
-        MouseArea {
-            anchors.fill: parent
-            enabled: root.vectorMode && fullVectorCanvas.hasScene
-            hoverEnabled: true
-            acceptedButtons: Qt.LeftButton
-            property bool panning: false
-            property real lastX: 0
-            property real lastY: 0
-            cursorShape: panning ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-            onPressed: {
-                panning = true
-                lastX = mouse.x
-                lastY = mouse.y
-            }
-            onPositionChanged: {
-                if (!panning)
-                    return
-                fullVectorCanvas.panBy(mouse.x - lastX, mouse.y - lastY)
-                lastX = mouse.x
-                lastY = mouse.y
-            }
-            onReleased: panning = false
-            onCanceled: panning = false
-            onDoubleClicked: fullVectorCanvas.resetView()
-            onWheel: {
-                wheel.accepted = true
-                var factor = wheel.angleDelta.y > 0 ? 1.2 : (1.0 / 1.2)
-                fullVectorCanvas.zoomBy(factor, wheel.x, wheel.y)
-            }
+            canvasMargin: 0
+            showToolbar: false
         }
     }
 
