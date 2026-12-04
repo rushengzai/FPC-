@@ -174,7 +174,7 @@ class TestRenderTransparentBackground(unittest.TestCase):
             )
             out = Path(td) / "transparent.png"
 
-            self.assertEqual(render_dxf(path, [], out), out)
+            self.assertEqual(render_dxf(path, [], out, emit_svg=True), out)
             with Image.open(out) as image:
                 self.assertEqual(image.mode, "RGBA")
                 self.assertEqual(image.getpixel((0, 0))[3], 0)

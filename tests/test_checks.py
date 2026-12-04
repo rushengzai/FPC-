@@ -178,7 +178,7 @@ class TestDocReuse(unittest.TestCase):
                           lambda msp: msp.add_lwpolyline([(0, 0), (10, 0), (10, 10)], close=True))
             doc = ezdxf.readfile(str(p))
             out = Path(td) / "r.png"
-            self.assertEqual(render_dxf(p, [], out, doc=doc), out)
+            self.assertEqual(render_dxf(p, [], out, doc=doc, emit_svg=True), out)
             self.assertTrue(out.exists())
             self.assertTrue(out.with_suffix(".svg").exists())
 

@@ -59,7 +59,7 @@ class TestQmlTimeRange(unittest.TestCase):
             probe.write_bytes(b"ok")
             probe.unlink()
 
-    def test_preview_source_prefers_vector_file(self):
+    def test_preview_source_returns_fallback_png_even_with_old_svg(self):
         import tempfile
         from types import SimpleNamespace
 
@@ -71,7 +71,7 @@ class TestQmlTimeRange(unittest.TestCase):
             bridge = self._bridge()
             result = SimpleNamespace(preview=png)
             with mock.patch.object(bridge, "_current_result", return_value=result):
-                self.assertTrue(bridge.previewSource.endswith("preview.svg"))
+                self.assertTrue(bridge.previewSource.endswith("preview.png"))
 
     def test_nesting_scene_revision_and_memory_scene(self):
         import tempfile

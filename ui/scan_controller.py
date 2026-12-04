@@ -44,12 +44,13 @@ class Worker(QObject):
             return bool(thread is not None and thread.isInterruptionRequested())
 
         try:
+            preview_dir = Path(self.preview_dir) if self.preview_dir is not None else None
             if self.items is not None:
-                results = check_items(self.items, self.connector, Path(self.preview_dir),
+                results = check_items(self.items, self.connector, preview_dir,
                                       board_width=self.board_width, progress_cb=_on_progress,
                                       cancel_check=_is_cancelled)
             else:
-                results = scan_and_check(self.root, self.connector, Path(self.preview_dir),
+                results = scan_and_check(self.root, self.connector, preview_dir,
                                          self.minutes, board_width=self.board_width,
                                          progress_cb=_on_progress, cancel_check=_is_cancelled)
         except ScanCancelledError:

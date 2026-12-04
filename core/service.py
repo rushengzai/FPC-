@@ -4,6 +4,7 @@ import hashlib
 import logging
 import re
 import time
+from copy import copy
 from collections import Counter
 from pathlib import Path
 
@@ -335,6 +336,15 @@ def _render_preview(model: str, path: Path, issues: list[Issue], preview_dir: Pa
         return None
 
 
+def render_fallback_preview(result: FileResult, preview_dir: Path) -> Path | None:
+    if result.kind != "jg" or not result.issues:
+        return None
+    preview = _render_preview(result.model, result.path, result.issues, preview_dir)
+    if preview is not None:
+        result.preview = preview
+    return preview
+
+
 def _cached_doc(cache: dict, path: Path):
     """同一个 DXF 在一次扫描里只解析一次，供实心/整板/镜像等检查复用。"""
     hit = cache.get(path)
@@ -469,27 +479,28 @@ def _cacheable_result(result: FileResult) -> bool:
     return not any(issue.error_kind in ("transient_io", "internal") for issue in result.issues)
 
 
-def _cached_result(key):
+def _cached_result(key, expect_preview=False):
     """命中返回缓存的 FileResult；preview 非空但文件已不在（用户清过输出目录）视为未命中。"""
     if key is None:
         return None
     hit = _result_cache.get(key)
     if hit is None:
         return None
-    if hit.preview is not None and not hit.preview.exists():
+    if expect_preview and hit.preview is not None and not hit.preview.exists():
         del _result_cache[key]
         return None
-    if hit.kind == "jg" and hit.status == "bad" and hit.preview is None:
+    if expect_preview and hit.kind == "jg" and hit.status == "bad" and hit.preview is None:
         del _result_cache[key]
         return None
-    return hit
+    return copy(hit)
 
 
 def _store_result(key, result):
     """写入结果缓存并按 LRU 淘汰最久未用的键；stat 失败（key 为 None）不写。"""
     if key is None:
         return
-    _result_cache[key] = result
+    # 每轮的回退图由预览线程按需生成，界面更新 preview 时不能污染扫描缓存。
+    _result_cache[key] = copy(result)
 
 
 def check_items(items, connector_mode: bool = False, preview_dir: Path | None = None,
@@ -558,7 +569,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                                  connector_target, glyph_key, board_key, board_width,
                                  ref_board_size)
                if kind in ("jg", "gerber") else None)
-        hit = _cached_result(key)
+        hit = _cached_result(key, expect_preview=preview_dir is not None)
         if hit is not None:
             results.append(hit)
             if kind == "jg":

@@ -9,18 +9,19 @@
 from __future__ import annotations
 
 import logging
+from copy import copy
 import tempfile
 import time
 from pathlib import Path
 
-from PySide2.QtCore import Property, QObject, QUrl, Signal, Slot
+from PySide2.QtCore import Property, QObject, QRunnable, QThreadPool, Qt, QUrl, Signal, Slot
 from PySide2.QtGui import QDesktopServices
 from PySide2.QtWidgets import QApplication, QFileDialog
 
 import config
 from app_common import fpc_app_version
 from core.lru import LRUCache
-from core import nesting, vector_scene
+from core import nesting, service, vector_scene
 from ui import status
 from ui.autostart import set_autostart
 from ui.qml_bridge.models import CheckListModel, FileListModel
@@ -51,7 +52,32 @@ def _preview_directory() -> Path:
     raise OSError("没有可写的预览图目录")
 
 
+class _PreviewTask(QRunnable):
+    def __init__(self, request_id, key, result, completed):
+        super().__init__()
+        self.request_id = request_id
+        self.key = key
+        # render_fallback_preview 会写 preview。后台只操作快照，主线程校验请求后再发布。
+        self.result = copy(result)
+        self.completed = completed
+
+    def run(self):
+        scene = preview = None
+        try:
+            scene = vector_scene.load_file_vector_scene(self.result.path, self.result.issues)
+        except Exception:
+            logger.exception("复核预览场景加载失败：%s", self.result.path)
+            if self.result.kind == "jg":
+                try:
+                    preview = service.render_fallback_preview(self.result, _preview_directory())
+                except Exception:
+                    logger.exception("回退预览生成失败：%s", self.result.path)
+        self.completed.emit(self.request_id, self.key, scene, preview)
+
+
 class AppBridge(QObject):
+    previewSceneChanged = Signal()
+    _previewCompleted = Signal(int, object, object, object)
     scanDirChanged = Signal()
     shippingModeChanged = Signal()
     boardWidthChanged = Signal()
@@ -96,6 +122,12 @@ class AppBridge(QObject):
         self._preview_scene_revision = 0
         self._has_preview_scene = False
         self._preview_scene_cache = LRUCache(16)
+        self._preview_pool = QThreadPool(self)
+        self._preview_pool.setMaxThreadCount(1)
+        self._scene_req_id = 0
+        self._preview_loading = False
+        self._scene_requested = False
+        self._previewCompleted.connect(self._on_preview_ready, Qt.QueuedConnection)
         self._nesting_unit_width = 0.0
         self._nesting_unit_height = 0.0
         self._nesting_result = {}
@@ -278,26 +310,26 @@ class AppBridge(QObject):
     def currentStatusKind(self):
         return self.files.row_data(self._current).get("statusKind", "na")
 
-    @Property(str, notify=currentChanged)
+    @Property(bool, notify=previewSceneChanged)
+    def previewLoading(self):
+        return self._preview_loading
+
+    @Property(str, notify=previewSceneChanged)
     def previewSource(self):
         result = self._current_result()
-        if result is None or result.preview is None:
+        if self._scanning or result is None or result.preview is None:
             return ""
         try:
-            preview = result.preview
-            vector_preview = preview.with_suffix(".svg")
-            if vector_preview.exists():
-                preview = vector_preview
-            return QUrl.fromLocalFile(str(preview)).toString()
+            return QUrl.fromLocalFile(str(result.preview)).toString()
         except Exception:
             logger.warning("解析预览路径失败：%s", result.preview, exc_info=True)
             return ""
 
-    @Property(int, notify=currentChanged)
+    @Property(int, notify=previewSceneChanged)
     def previewSceneRevision(self):
         return self._preview_scene_revision
 
-    @Property(bool, notify=currentChanged)
+    @Property(bool, notify=previewSceneChanged)
     def hasPreviewScene(self):
         return self._has_preview_scene
 
@@ -428,34 +460,80 @@ class AppBridge(QObject):
             self.nestingChanged.emit()
             self.errorOccurred.emit(str(exc))
 
-    def get_vector_scene(self, key):
-        key = str(key)
-        if key == "nesting":
-            return self._vector_scenes.get("nesting")
-        if key != "preview" or not self._has_preview_scene:
-            return None
-        result = self._current_result()
-        if result is None or result.kind not in _PREVIEW_KINDS or result.status not in ("bad", "error"):
-            return None
+    @staticmethod
+    def _preview_key(result):
         try:
-            stat = Path(result.path).stat()
+            stat = result.path.stat()
         except OSError:
-            logger.warning("复核预览文件状态读取失败：%s", result.path,
-                           exc_info=True)
+            logger.warning("复核预览文件状态读取失败：%s", result.path, exc_info=True)
             return None
         markers = vector_scene.collect_issue_markers(result.issues)
-        cache_key = (str(result.path), stat.st_mtime_ns, stat.st_size, markers)
-        cached = self._preview_scene_cache.get(cache_key)
+        return (str(result.path), stat.st_mtime_ns, stat.st_size, markers)
+
+    def _invalidate_preview_request(self):
+        self._scene_req_id += 1
+        self._preview_pool.clear()
+        self._scene_requested = False
+        self._preview_loading = False
+
+    @Slot()
+    def requestPreviewScene(self):
+        result = self._current_result()
+        if (self._scans.shutting_down or self._scanning or self._preview_loading
+                or result is None or result.kind not in _PREVIEW_KINDS
+                or result.status not in ("bad", "error")):
+            return
+        key = self._preview_key(result)
+        self._scene_requested = True
+        cached = self._preview_scene_cache.get(key)
         if cached is not None:
-            return cached
-        try:
-            scene = vector_scene.load_file_vector_scene(
-                result.path, result.issues)
-        except Exception:
-            logger.warning("复核预览场景加载失败：%s", result.path,
-                           exc_info=True)
+            self._has_preview_scene = True
+            self.previewSceneChanged.emit()
+            return
+        if result.preview is not None and result.preview.is_file():
+            self._has_preview_scene = False
+            self.previewSceneChanged.emit()
+            return
+        self._scene_req_id += 1
+        self._preview_loading = True
+        self._preview_pool.start(_PreviewTask(self._scene_req_id, key, result, self._previewCompleted))
+        self.previewSceneChanged.emit()
+
+    @Slot(int, object, object, object)
+    def _on_preview_ready(self, request_id, key, scene, preview):
+        if request_id != self._scene_req_id or self._scans.shutting_down:
+            return
+        self._preview_loading = False
+        self._has_preview_scene = scene is not None
+        if scene is not None and key is not None:
+            self._preview_scene_cache.put(key, scene)
+        result = self._current_result()
+        if result is not None:
+            result.preview = preview
+        self._preview_scene_revision += 1
+        self.previewSceneChanged.emit()
+
+    def get_vector_scene(self, key):
+        if key == "nesting":
+            return self._vector_scenes.get("nesting")
+        if key != "preview" or not self._has_preview_scene or self._preview_loading:
             return None
-        self._preview_scene_cache[cache_key] = scene
+        result = self._current_result()
+        if result is None:
+            return None
+        cache_key = self._preview_key(result)
+        if cache_key is None:
+            return None
+        scene = self._preview_scene_cache.get(cache_key)
+        if scene is not None or self._scene_requested:
+            return scene
+        # 保留直接调用的同步接口；抽屉请求已派发后只读取缓存。
+        try:
+            scene = vector_scene.load_file_vector_scene(result.path, result.issues)
+        except Exception:
+            logger.exception("复核预览场景加载失败：%s", result.path)
+            return None
+        self._preview_scene_cache.put(cache_key, scene)
         return scene
 
     @Slot()
@@ -487,13 +565,15 @@ class AppBridge(QObject):
     def _set_current(self, row):
         if row == self._current and row != -1:
             return
+        self._invalidate_preview_request()
         self._current = row
         result = self.files.result_at(row)
         self.checks.set_checks(result.checks if result is not None else [])
         self._has_preview_scene = bool(
             result is not None and result.kind in _PREVIEW_KINDS and
-            result.status in ("bad", "error"))
+            result.status in ("bad", "error") and result.preview is None)
         self._preview_scene_revision += 1
+        self.previewSceneChanged.emit()
         self.currentChanged.emit()
 
     # ------------------------------------------------------------ 命令
@@ -574,8 +654,10 @@ class AppBridge(QObject):
         if not root or not Path(root).is_dir():
             self.errorOccurred.emit("路径无效：请选择存在的扫描目录。")
             return
+        self._invalidate_preview_request()
         self._has_preview_scene = False
         self._preview_scene_revision += 1
+        self.previewSceneChanged.emit()
         self.currentChanged.emit()
         self._scan_progress = 0.0
         self._scan_indeterminate = True
@@ -588,21 +670,11 @@ class AppBridge(QObject):
         self.scanningChanged.emit()
         self._refresh_summary("扫描中…")
         self.checks.set_checks([])
-        try:
-            preview_dir = _preview_directory()
-        except OSError as exc:
-            self._scanning = False
-            self._scan_indeterminate = False
-            self._scan_stage_text = ""
-            self.scanProgressChanged.emit()
-            self.scanningChanged.emit()
-            self.errorOccurred.emit("预览图目录不可写：%s" % exc)
-            return
         worker = Worker(
             root,
             self._shipping == "panel",
             self._time_range,
-            str(preview_dir),
+            None,
             scan_id=self._scans.next_scan_id(),
             board_width=self._board_width,
         )
@@ -684,6 +756,7 @@ class AppBridge(QObject):
         self._scan_indeterminate = False
         self._scan_stage_text = ""
         self._scanning = False
+        self._invalidate_preview_request()
         self._has_preview_scene = False
         self._preview_scene_revision += 1
         self.scanProgressChanged.emit()
@@ -736,6 +809,7 @@ class AppBridge(QObject):
         self._scan_indeterminate = False
         self._scan_stage_text = "已取消扫描"
         self._scanning = False
+        self._invalidate_preview_request()
         self._has_preview_scene = False
         self._preview_scene_revision += 1
         self.scanProgressChanged.emit()
@@ -745,6 +819,8 @@ class AppBridge(QObject):
     def shutdown(self):
         try:
             self._scans.shutting_down = True
+            self._invalidate_preview_request()
+            self._preview_pool.waitForDone()
             self._scans.wait_current_task(5000)
         except Exception:
             logger.exception("应用退出停止扫描线程失败")

@@ -38,11 +38,14 @@ def _figure_size(doc) -> tuple[float, float]:
             PREVIEW_FIGURE_MIN,
             min(PREVIEW_FIGURE_MAX, PREVIEW_FIGURE_BASE * aspect),
         ), PREVIEW_FIGURE_BASE
+    except ValueError:
+        return PREVIEW_FIGURE_BASE, PREVIEW_FIGURE_BASE
     except Exception:
+        logger.exception("读取预览图边界失败")
         return PREVIEW_FIGURE_BASE, PREVIEW_FIGURE_BASE
 
 
-def render_dxf(path: Path, issues: list[Issue], out_png: Path, doc=None) -> Path | None:
+def render_dxf(path: Path, issues: list[Issue], out_png: Path, doc=None, emit_svg: bool = False) -> Path | None:
     """把 DXF 画成图片，红圈标出错误位置。
 
     doc 可传入已解析的 ezdxf 文档，避免为出预览图重复读取同一个文件。
@@ -71,16 +74,14 @@ def render_dxf(path: Path, issues: list[Issue], out_png: Path, doc=None) -> Path
                 ax.plot(x, y, "o", ms=14, mfc="none", mec="red", mew=2)
         # PNG 作为栅格回退预览，300 DPI 能减少放大时的像素化。
         fig.savefig(out_png, dpi=PREVIEW_DPI, transparent=True)
-        # 同时输出 SVG。SVG 使用同一张图和同一组问题标记，放大时保持线条和曲线清晰。
-        # SVG 失败不影响已有的 PNG 预览，兼容旧环境中缺少 SVG 支持的情况。
-        try:
-            fig.savefig(out_png.with_suffix(".svg"), format="svg", transparent=True)
-        except Exception:
-            logger.warning("SVG 预览生成失败，将继续使用 PNG：%s", out_png,
-                           exc_info=True)
+        if emit_svg:
+            try:
+                fig.savefig(out_png.with_suffix(".svg"), format="svg", transparent=True)
+            except Exception:
+                logger.exception("SVG 预览生成失败，将继续使用 PNG：%s", out_png)
         return out_png
-    except Exception as exc:
-        logger.warning("DXF 预览生成失败：%s", exc)
+    except Exception:
+        logger.exception("DXF 预览生成失败：%s", path)
         return None
     finally:
         # 失败路径也要释放图形资源，避免常驻监控长期运行时积累 figure
@@ -88,4 +89,4 @@ def render_dxf(path: Path, issues: list[Issue], out_png: Path, doc=None) -> Path
             if fig is not None:
                 plt.close(fig)
         except Exception:
-            pass
+            logger.exception("释放预览图失败")
