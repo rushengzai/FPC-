@@ -190,7 +190,7 @@ class TestQmlPreviewScene(unittest.TestCase):
             self.assertIsNotNone(scene)
             self.assertIn((10.0, 20.0), scene.markers)
 
-    def test_preview_scene_only_applies_to_bad_jg_and_revision_refreshes(self):
+    def test_jg_preview_depends_on_status_and_revision_refreshes(self):
         import tempfile
         from helpers import make_dxf_doc
 
@@ -216,18 +216,55 @@ class TestQmlPreviewScene(unittest.TestCase):
             self.assertFalse(bridge.hasPreviewScene)
             self.assertIsNone(bridge.get_vector_scene("preview"))
 
-            gerber = self._result(source, "gerber", "bad")
-            bridge._results = [gerber]
-            bridge.files.set_results([gerber])
-            bridge._current = -1
-            bridge.selectRow(0)
-            self.assertFalse(bridge.hasPreviewScene)
-            self.assertIsNone(bridge.get_vector_scene("preview"))
-
             bridge._current = -1
             before_rescan = bridge.previewSceneRevision
             bridge._set_current(-1)
             self.assertGreater(bridge.previewSceneRevision, before_rescan)
+
+    def test_gerber_preview_status_markers_and_cache(self):
+        import tempfile
+        from core import vector_scene
+
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "preview.gbr"
+            source.write_text(
+                "%FSLAX24Y24*%\n%MOMM*%\n%ADD10C,0.100*%\nD10*\n"
+                "X0Y0D02*\nX200000Y100000D01*\nM02*\n", encoding="ascii")
+            invalid = source.with_name("invalid.gbr")
+            invalid.write_text("M02*\n", encoding="ascii")
+            bridge = self._bridge()
+            results = [self._result(source, "gerber", status) for status in ("bad", "error", "ok")]
+            results.extend((self._result(source.with_suffix(".drl"), "drl", "bad"),
+                            self._result(invalid, "gerber", "error")))
+            bridge._results = results
+            bridge.files.set_results(results)
+
+            with mock.patch.object(vector_scene, "load_file_vector_scene",
+                                   wraps=vector_scene.load_file_vector_scene) as loader:
+                bridge.selectRow(0)
+                self.assertTrue(bridge.hasPreviewScene)
+                self.assertEqual(loader.call_count, 0)
+                scene = bridge.get_vector_scene("preview")
+                self.assertIsInstance(scene, vector_scene.VectorScene)
+                self.assertEqual(scene.markers, ((3.0, 4.0),))
+
+                bridge.selectRow(1)
+                self.assertTrue(bridge.hasPreviewScene)
+                self.assertIs(bridge.get_vector_scene("preview"), scene)
+
+                for row in (2, 3):
+                    bridge.selectRow(row)
+                    self.assertFalse(bridge.hasPreviewScene)
+                    self.assertIsNone(bridge.get_vector_scene("preview"))
+
+                bridge.selectRow(0)
+                self.assertIs(bridge.get_vector_scene("preview"), scene)
+                self.assertEqual(loader.call_count, 1)
+
+            bridge.selectRow(4)
+            self.assertTrue(bridge.hasPreviewScene)
+            with self.assertLogs("ui.qml_bridge.bridge", level="WARNING"):
+                self.assertIsNone(bridge.get_vector_scene("preview"))
 
 
 @unittest.skipUnless(AppBridge is not None, "QML 桥接层不可用：%s" % (IMPORT_ERROR,))

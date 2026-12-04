@@ -28,6 +28,7 @@ from ui.scan_controller import ScanController, Worker
 
 SHIPPING_MODES = ("panel", "single")
 TIME_RANGE_VALUES = (0, 7, 30)
+_PREVIEW_KINDS = ("jg", "gerber")
 logger = logging.getLogger(__name__)
 
 
@@ -433,7 +434,7 @@ class AppBridge(QObject):
         if key != "preview" or not self._has_preview_scene:
             return None
         result = self._current_result()
-        if result is None or result.kind != "jg" or result.status not in ("bad", "error"):
+        if result is None or result.kind not in _PREVIEW_KINDS or result.status not in ("bad", "error"):
             return None
         try:
             stat = Path(result.path).stat()
@@ -493,7 +494,7 @@ class AppBridge(QObject):
         result = self.files.result_at(row)
         self.checks.set_checks(result.checks if result is not None else [])
         self._has_preview_scene = bool(
-            result is not None and result.kind == "jg" and
+            result is not None and result.kind in _PREVIEW_KINDS and
             result.status in ("bad", "error"))
         self._preview_scene_revision += 1
         self.currentChanged.emit()
