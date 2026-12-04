@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from copy import copy
 import tempfile
 import time
@@ -24,7 +25,7 @@ from core.lru import LRUCache
 from core import nesting, service, vector_scene
 from ui import status
 from ui.autostart import set_autostart
-from ui.qml_bridge.models import CheckListModel, FileListModel
+from ui.qml_bridge.models import CheckListModel, FileFilterProxyModel, FileListModel
 from ui.scan_controller import ScanController, Worker
 
 SHIPPING_MODES = ("panel", "single")
@@ -110,7 +111,6 @@ class AppBridge(QObject):
         self._scan_stage_text = ""
         self._scan_cancelled = False
         self._scans = ScanController(self)
-        self._previous = []
         self._results = []
         self._status_counts = {}
         self._current = -1
@@ -127,6 +127,7 @@ class AppBridge(QObject):
         self._scene_req_id = 0
         self._preview_loading = False
         self._scene_requested = False
+        self._ready_scene = None
         self._previewCompleted.connect(self._on_preview_ready, Qt.QueuedConnection)
         self._nesting_unit_width = 0.0
         self._nesting_unit_height = 0.0
@@ -138,6 +139,8 @@ class AppBridge(QObject):
         self._app_version = self._resolve_app_version()
         self._intro_available = False
         self.files = FileListModel(self)
+        self.filtered_files = FileFilterProxyModel(self)
+        self.filtered_files.setSourceModel(self.files)
         self.checks = CheckListModel(self)
         self._load_last_root()
 
@@ -145,6 +148,7 @@ class AppBridge(QObject):
         try:
             cfg = config.load()
         except Exception:
+            logger.exception("加载设置失败")
             cfg = dict(config.DEFAULT)
         last = cfg.get("last_root") or ""
         if last:
@@ -187,6 +191,11 @@ class AppBridge(QObject):
             self._shipping = value
             self.shippingModeChanged.emit()
 
+    def _board_width_options(self):
+        return list(config.BOARD_WIDTH_OPTIONS)
+
+    boardWidthOptions = Property("QVariantList", _board_width_options, constant=True)
+
     @Property(float, notify=boardWidthChanged)
     def boardWidth(self):
         return self._board_width
@@ -194,7 +203,7 @@ class AppBridge(QObject):
     @boardWidth.setter
     def boardWidth(self, value):
         value = float(value)
-        if abs(value - self._board_width) > 1e-6:
+        if math.isfinite(value) and value > 0 and value != self._board_width:
             self._board_width = value
             self.boardWidthChanged.emit()
 
@@ -357,14 +366,6 @@ class AppBridge(QObject):
     def nestingSource(self):
         return self._nesting_source
 
-    @Property(str, notify=nestingChanged)
-    def nestingPreview(self):
-        return ""
-
-    @Property(str, notify=nestingChanged)
-    def nestingPreviewPng(self):
-        return ""
-
     @Property(int, notify=nestingChanged)
     def nestingSceneRevision(self):
         return self._nesting_scene_revision
@@ -409,6 +410,7 @@ class AppBridge(QObject):
         try:
             width, height, _source, _extents = nesting.inspect_source(Path(str(path)))
         except Exception as exc:
+            logger.exception("拼版操作失败")
             self.errorOccurred.emit(str(exc))
             return
         self._nesting_source = str(path)
@@ -453,6 +455,7 @@ class AppBridge(QObject):
             self.nestingChanged.emit()
             self.noticeOccurred.emit("拼版完成")
         except Exception as exc:
+            logger.exception("生成拼版失败")
             self._nesting_plan = None
             self._nesting_result = {}
             self._vector_scenes.pop("nesting", None)
@@ -474,6 +477,7 @@ class AppBridge(QObject):
         self._scene_req_id += 1
         self._preview_pool.clear()
         self._scene_requested = False
+        self._ready_scene = None
         self._preview_loading = False
 
     @Slot()
@@ -487,12 +491,13 @@ class AppBridge(QObject):
         self._scene_requested = True
         cached = self._preview_scene_cache.get(key)
         if cached is not None:
-            self._has_preview_scene = True
-            self.previewSceneChanged.emit()
+            if self._ready_scene is not cached:
+                self._ready_scene = cached
+                self._has_preview_scene = True
+                self._preview_scene_revision += 1
+                self.previewSceneChanged.emit()
             return
         if result.preview is not None and result.preview.is_file():
-            self._has_preview_scene = False
-            self.previewSceneChanged.emit()
             return
         self._scene_req_id += 1
         self._preview_loading = True
@@ -504,12 +509,11 @@ class AppBridge(QObject):
         if request_id != self._scene_req_id or self._scans.shutting_down:
             return
         self._preview_loading = False
+        self._ready_scene = scene
         self._has_preview_scene = scene is not None
         if scene is not None and key is not None:
             self._preview_scene_cache.put(key, scene)
-        result = self._current_result()
-        if result is not None:
-            result.preview = preview
+        self.files.set_preview(self._current, preview)
         self._preview_scene_revision += 1
         self.previewSceneChanged.emit()
 
@@ -518,6 +522,8 @@ class AppBridge(QObject):
             return self._vector_scenes.get("nesting")
         if key != "preview" or not self._has_preview_scene or self._preview_loading:
             return None
+        if self._scene_requested:
+            return self._ready_scene
         result = self._current_result()
         if result is None:
             return None
@@ -525,7 +531,7 @@ class AppBridge(QObject):
         if cache_key is None:
             return None
         scene = self._preview_scene_cache.get(cache_key)
-        if scene is not None or self._scene_requested:
+        if scene is not None:
             return scene
         # 保留直接调用的同步接口；抽屉请求已派发后只读取缓存。
         try:
@@ -545,6 +551,7 @@ class AppBridge(QObject):
             nesting.export_plan(self._nesting_plan, Path(self._nesting_source))
             self.noticeOccurred.emit("已覆盖导出：%s" % self._nesting_source)
         except Exception as exc:
+            logger.exception("拼版操作失败")
             self.errorOccurred.emit(str(exc))
 
     # ------------------------------------------------------------ 内部
@@ -555,11 +562,16 @@ class AppBridge(QObject):
         return self._status_counts.get(kind, 0)
 
     def _refresh_summary(self, prefix=""):
-        if not self._results:
+        if self._scanning:
+            self._summary = "正在扫描文件…"
+        elif prefix or not self._results:
             self._summary = prefix or "尚未扫描"
         else:
             self._summary = "共扫描 %d 个文件，合格 %d 个，不合格 %d 个" % (
                 len(self._results), self._count("ok"), self._count("bad"))
+            for kind, label in (("warn", "待复核"), ("na", "不适用")):
+                if self._count(kind):
+                    self._summary += f"，{label} {self._count(kind)} 个"
         self.summaryChanged.emit()
 
     def _set_current(self, row):
@@ -584,12 +596,10 @@ class AppBridge(QObject):
         if chosen:
             self.scanDir = chosen
 
-    @Slot()
-    def browseDefaultScanDir(self):
-        start = self._settings_default_path or str(Path.home())
-        chosen = QFileDialog.getExistingDirectory(None, "选择默认扫描路径", start)
-        if chosen:
-            self.settingsDefaultPath = chosen
+    @Slot(str, result=str)
+    def browseDefaultScanDir(self, current_path=""):
+        start = current_path or self._settings_default_path or str(Path.home())
+        return QFileDialog.getExistingDirectory(None, "选择默认扫描路径", start)
 
     @Slot(str, int, bool, result=bool)
     def saveSettings(self, default_path, notify_index, auto_start):
@@ -609,6 +619,7 @@ class AppBridge(QObject):
         try:
             auto_ok = set_autostart(bool(auto_start))
         except Exception:
+            logger.exception("保存开机启动设置失败")
             auto_ok = False
         self.settingsDefaultPath = path
         self._settings_notify = notify
@@ -654,11 +665,8 @@ class AppBridge(QObject):
         if not root or not Path(root).is_dir():
             self.errorOccurred.emit("路径无效：请选择存在的扫描目录。")
             return
-        self._invalidate_preview_request()
-        self._has_preview_scene = False
-        self._preview_scene_revision += 1
-        self.previewSceneChanged.emit()
-        self.currentChanged.emit()
+        self._scanning = True
+        self._clear_preview()
         self._scan_progress = 0.0
         self._scan_indeterminate = True
         self._scan_done = 0
@@ -666,9 +674,8 @@ class AppBridge(QObject):
         self._scan_stage_text = "正在扫描目录…"
         self._scan_cancelled = False
         self.scanProgressChanged.emit()
-        self._scanning = True
         self.scanningChanged.emit()
-        self._refresh_summary("扫描中…")
+        self._refresh_summary()
         self.checks.set_checks([])
         worker = Worker(
             root,
@@ -678,28 +685,21 @@ class AppBridge(QObject):
             scan_id=self._scans.next_scan_id(),
             board_width=self._board_width,
         )
-        if not self._scans.launch(worker, "scan", self._on_done, self._on_failed,
+        if not self._scans.launch(worker, self._on_done, self._on_failed,
                                   on_progress=self._on_progress,
                                   on_cancelled=self._on_cancelled):
-            self._scanning = False
-            self._scan_indeterminate = False
-            self._scan_stage_text = ""
-            self.scanProgressChanged.emit()
-            self.scanningChanged.emit()
+            self._end_scan()
+            self._refresh_summary("扫描失败")
             self.errorOccurred.emit("扫描任务未能启动。")
 
     @Slot()
     def cancelScan(self):
         if not self._scanning and not self._scans.busy:
             return
-        self._scan_cancelled = True
-        self._scan_indeterminate = False
-        self._scan_stage_text = "已取消扫描"
-        self._scanning = False
         self._scans.request_interruption()
         self._scans.invalidate_active_scan()
-        self.scanProgressChanged.emit()
-        self.scanningChanged.emit()
+        self._end_scan("已取消扫描", cancelled=True, clear_preview=True)
+        self._refresh_summary()
         self.noticeOccurred.emit("已取消扫描")
 
     @Slot(int)
@@ -749,19 +749,28 @@ class AppBridge(QObject):
         self._scan_stage_text = str(stage_text or "")
         self.scanProgressChanged.emit()
 
+    def _clear_preview(self):
+        self._invalidate_preview_request()
+        self._has_preview_scene = False
+        self._preview_scene_revision += 1
+        self.previewSceneChanged.emit()
+        self.currentChanged.emit()
+
+    def _end_scan(self, stage_text="", cancelled=False, clear_preview=False):
+        self._scan_stage_text = stage_text
+        self._scan_cancelled = cancelled
+        self._scan_indeterminate = False
+        self._scanning = False
+        if clear_preview:
+            self._clear_preview()
+        self.scanProgressChanged.emit()
+        self.scanningChanged.emit()
+
     def _on_failed(self, scan_id, message):
         self._scans.finish()
         if scan_id != self._scans.active_scan:
             return
-        self._scan_indeterminate = False
-        self._scan_stage_text = ""
-        self._scanning = False
-        self._invalidate_preview_request()
-        self._has_preview_scene = False
-        self._preview_scene_revision += 1
-        self.scanProgressChanged.emit()
-        self.currentChanged.emit()
-        self.scanningChanged.emit()
+        self._end_scan(clear_preview=True)
         self._refresh_summary("扫描失败")
         self.errorOccurred.emit("扫描失败：%s" % message)
 
@@ -772,23 +781,17 @@ class AppBridge(QObject):
         results = list(results or [])
         if results or self._scan_total > 0:
             self._scan_progress = 1.0
-            self._scan_indeterminate = False
             self._scan_done = max(self._scan_done, len(results))
             self._scan_total = max(self._scan_total, len(results))
-            self._scan_stage_text = "扫描完成"
+            stage = "扫描完成"
         else:
             self._scan_progress = 0.0
-            self._scan_indeterminate = False
             self._scan_done = 0
             self._scan_total = 0
-            self._scan_stage_text = ""
-        self._scan_cancelled = False
-        self._scanning = False
-        self.scanProgressChanged.emit()
-        self.scanningChanged.emit()
-        labels = status.compare_rounds(self._previous, results)
+            stage = ""
+        self._end_scan(stage)
+        labels = status.compare_rounds(self._results, results)
         self._results = results
-        self._previous = list(results)
         self.files.set_results(results, labels)
         self._status_counts = self.files.status_counts()
         self._scanned_at = time.strftime("%H:%M:%S")
@@ -796,7 +799,6 @@ class AppBridge(QObject):
         self._current = -1
         first = status.first_actionable_row(results)
         self._set_current(first if first >= 0 else (0 if results else -1))
-        self.currentChanged.emit()
         self.scanCompleted.emit(results)
         if results:
             self.noticeOccurred.emit("扫描完成，共 %d 个文件" % len(results))
@@ -805,16 +807,8 @@ class AppBridge(QObject):
         self._scans.finish()
         if scan_id != self._scans.active_scan:
             return
-        self._scan_cancelled = True
-        self._scan_indeterminate = False
-        self._scan_stage_text = "已取消扫描"
-        self._scanning = False
-        self._invalidate_preview_request()
-        self._has_preview_scene = False
-        self._preview_scene_revision += 1
-        self.scanProgressChanged.emit()
-        self.currentChanged.emit()
-        self.scanningChanged.emit()
+        self._end_scan("已取消扫描", cancelled=True, clear_preview=True)
+        self._refresh_summary()
 
     def shutdown(self):
         try:

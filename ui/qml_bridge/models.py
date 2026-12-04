@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from PySide2.QtCore import QAbstractListModel, QModelIndex, Qt, Slot
+from PySide2.QtCore import Property, QAbstractListModel, QModelIndex, QSortFilterProxyModel, Qt, Signal, Slot
 
 from core.models import FileResult
 from ui import status
@@ -51,14 +51,17 @@ def check_counts(result: FileResult) -> tuple[int, int]:
     return len(executed), len(abnormal)
 
 
-def check_details(result: FileResult) -> list[dict[str, str]]:
-    """把文件已有检查结果投影成 QML 行内展开所需的字段。"""
-    return [{
+def project_check(item):
+    return {
         "name": item.name,
         "verdict": VERDICT_TEXT.get(item.verdict, item.verdict),
         "verdictKind": VERDICT_KIND.get(item.verdict, "warn"),
         "evidence": item.evidence or item.reason or "",
-    } for item in list(getattr(result, "checks", []) or [])]
+    }
+
+
+def check_details(result: FileResult) -> list[dict[str, str]]:
+    return [project_check(item) for item in getattr(result, "checks", ()) or ()]
 
 
 class FileListModel(QAbstractListModel):
@@ -131,6 +134,14 @@ class FileListModel(QAbstractListModel):
         self._snapshots = snapshots
         self.endResetModel()
 
+    def set_preview(self, row, preview):
+        result = self.result_at(row)
+        if result is not None and result.preview != preview:
+            result.preview = preview
+            self._snapshots[row]["preview"] = str(preview) if preview else ""
+            index = self.index(row, 0)
+            self.dataChanged.emit(index, index, [self.PreviewRole])
+
     def status_counts(self):
         return Counter(row["statusKind"] for row in self._snapshots)
 
@@ -152,6 +163,46 @@ class FileListModel(QAbstractListModel):
             "partNo", "version", "fileName", "statusText", "statusKind", "checkTotal", "issueTotal")}
 
 
+class FileFilterProxyModel(QSortFilterProxyModel):
+    statusFilterChanged = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._status_filter = ""
+
+    @Property(str, notify=statusFilterChanged)
+    def statusFilter(self):
+        return self._status_filter
+
+    @statusFilter.setter
+    def statusFilter(self, value):
+        value = value if value in ("ok", "bad", "warn", "na") else ""
+        if value != self._status_filter:
+            self._status_filter = value
+            self.invalidateFilter()
+            self.statusFilterChanged.emit()
+
+    def filterAcceptsRow(self, row, parent):
+        if not self._status_filter:
+            return True
+        model = self.sourceModel()
+        return model.data(model.index(row, 0, parent), model.StatusKindRole) == self._status_filter
+
+    @Slot(int, result=int)
+    def sourceRow(self, proxy_row):
+        return self.mapToSource(self.index(proxy_row, 0)).row()
+
+    @Slot(int, result=int)
+    def proxyRow(self, source_row):
+        model = self.sourceModel()
+        return self.mapFromSource(model.index(source_row, 0)).row() if model is not None else -1
+
+    @Slot(int, result="QVariantMap")
+    def row_data(self, proxy_row):
+        model = self.sourceModel()
+        return model.row_data(self.sourceRow(proxy_row)) if model is not None else {}
+
+
 class CheckListModel(QAbstractListModel):
     """当前文件的检查项明细。"""
 
@@ -163,6 +214,7 @@ class CheckListModel(QAbstractListModel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._rows = []
+        self._roles = {role: name.decode("ascii") for role, name in self.roleNames().items()}
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self._rows)
@@ -178,18 +230,9 @@ class CheckListModel(QAbstractListModel):
     def data(self, index, role=Qt.DisplayRole):
         if not index.isValid() or not (0 <= index.row() < len(self._rows)):
             return None
-        item = self._rows[index.row()]
-        if role == self.NameRole:
-            return item.name
-        if role == self.VerdictRole:
-            return VERDICT_TEXT.get(item.verdict, item.verdict)
-        if role == self.VerdictKindRole:
-            return VERDICT_KIND.get(item.verdict, "warn")
-        if role == self.EvidenceRole:
-            return item.evidence or item.reason or ""
-        return None
+        return self._rows[index.row()].get(self._roles.get(role))
 
     def set_checks(self, checks):
         self.beginResetModel()
-        self._rows = list(checks or [])
+        self._rows = [project_check(item) for item in checks or []]
         self.endResetModel()

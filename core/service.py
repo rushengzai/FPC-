@@ -331,7 +331,7 @@ def _render_preview(model: str, path: Path, issues: list[Issue], preview_dir: Pa
         key = hashlib.md5(f"{model}|{path}".encode("utf-8")).hexdigest()[:8]
         out = preview_dir / f"{model}_{path.stem}_{key}.png"
         return render_dxf(path, issues, out, doc=doc)
-    except Exception as exc:
+    except Exception:
         logger.warning("文件预览生成失败：%s", path, exc_info=True)
         return None
 
@@ -427,8 +427,8 @@ def _dxf_board_size_for_model(jg_paths, load=None, sizes=None) -> tuple[float, f
                 sizes[path] = size
             if size is not None:
                 return size
-        except Exception as exc:
-            logger.warning("读取 JG 基准尺寸失败：%s (%s)", path, exc)
+        except Exception:
+            logger.exception("读取 JG 基准尺寸失败：%s", path)
     return None
 
 
@@ -540,49 +540,43 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
     for model, version, path, kind, all_drl in items:
         if cancel_check and cancel_check():
             raise ScanCancelledError("扫描已取消")
-        connector_target = None
-        # 只有 gko1 的判定依赖同目录 gko2；gko2、普通 gko 和单 PCS 都不枚举兄弟目录。
-        if kind == "jg" and connector_mode and "gko1" in _layer_tokens(path.stem):
-            connector_target = _is_connector_target(
-                path, checks.sibling_dxf_names(path.parent, sibling_cache))
-        board_ref = None
-        board_key = None
-        if glyph_reference is not None:
-            reference = glyph_reference
-            glyph_key = tuple((round(p[0], 6), round(p[1], 6)) for p in glyph_reference)
-        elif kind == "jg" and (_is_bottom(path.name) or _is_top(path.stem)):
-            reference, glyph_key = _paired_glyph_reference(path, load_reference)
-        else:
-            reference = None
-            glyph_key = None
-        board_reason = ""
-        if kind == "jg" and (_is_bottom(path.name) or _is_top(path.stem)):
-            board_ref, board_key, board_reason = _board_reference(path, load_reference)
-        ref_board_size = None
-        if kind in ("gerber", "drl"):
-            ref_key = (model, version, str(path.parent))
-            if ref_key not in ref_board_cache:
-                ref_board_cache[ref_key] = _dxf_board_size_for_model(
-                    _related_jg_paths(path), load_reference, pin_sizes)
-            ref_board_size = ref_board_cache[ref_key]
-        key = (_result_cache_key(model, version, path, kind, connector_mode, preview_dir,
-                                 connector_target, glyph_key, board_key, board_width,
-                                 ref_board_size)
-               if kind in ("jg", "gerber") else None)
-        hit = _cached_result(key, expect_preview=preview_dir is not None)
-        if hit is not None:
-            results.append(hit)
-            if kind == "jg":
-                pending[path] -= 1
-                if pending[path] <= 0:
-                    docs.pop(path, None)
-            done += 1
-            if progress_cb is not None:
-                progress_cb(done, total, f"正在检查 {done} / {total} 个文件")
-            continue
+        key = None
+        hit = None
         res = FileResult(model=model, version=version, path=path, kind=kind)
         try:
-            if kind == "jg":
+            connector_target = None
+            # 只有 gko1 的判定依赖同目录 gko2；gko2、普通 gko 和单 PCS 都不枚举兄弟目录。
+            if kind == "jg" and connector_mode and "gko1" in _layer_tokens(path.stem):
+                connector_target = _is_connector_target(
+                    path, checks.sibling_dxf_names(path.parent, sibling_cache))
+            board_ref = None
+            board_key = None
+            if glyph_reference is not None:
+                reference = glyph_reference
+                glyph_key = tuple((round(p[0], 6), round(p[1], 6)) for p in glyph_reference)
+            elif kind == "jg" and (_is_bottom(path.name) or _is_top(path.stem)):
+                reference, glyph_key = _paired_glyph_reference(path, load_reference)
+            else:
+                reference = None
+                glyph_key = None
+            board_reason = ""
+            if kind == "jg" and (_is_bottom(path.name) or _is_top(path.stem)):
+                board_ref, board_key, board_reason = _board_reference(path, load_reference)
+            ref_board_size = None
+            if kind in ("gerber", "drl"):
+                ref_key = (model, version, str(path.parent))
+                if ref_key not in ref_board_cache:
+                    ref_board_cache[ref_key] = _dxf_board_size_for_model(
+                        _related_jg_paths(path), load_reference, pin_sizes)
+                ref_board_size = ref_board_cache[ref_key]
+            key = (_result_cache_key(model, version, path, kind, connector_mode, preview_dir,
+                                     connector_target, glyph_key, board_key, board_width,
+                                     ref_board_size)
+                   if kind in ("jg", "gerber") else None)
+            hit = _cached_result(key, expect_preview=preview_dir is not None)
+            if hit is not None:
+                res = hit
+            elif kind == "jg":
                 doc, dxf_error = _cached_doc(docs, path)
                 if dxf_error is not None:
                     # 解析失败只报一次：跳过全部规则和预览，避免重复 error 和二次解析
@@ -638,7 +632,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                 pending[path] -= 1
                 if pending[path] <= 0:
                     docs.pop(path, None)
-        if kind in ("jg", "gerber") and _cacheable_result(res):
+        if hit is None and kind in ("jg", "gerber") and _cacheable_result(res):
             _store_result(key, res)
         results.append(res)
         done += 1

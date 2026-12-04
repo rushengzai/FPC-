@@ -58,3 +58,16 @@ class TestReviewFixes(unittest.TestCase):
                 self.assertEqual(rule.call_count, 2)
             self.assertEqual(result.status, "error")
             self.assertEqual(status.file_status_text(result), "无法判定 · 需人工复核")
+
+    def test_reference_failure_is_isolated_before_rule_dispatch(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "m-ct.dxf"
+            path.touch()
+            items = [("M", "A0", path, "jg", []),
+                     ("M", "A0", path.with_suffix(".gbr"), "gerber", [])]
+            with mock.patch.object(service, "_board_reference", side_effect=RuntimeError("reference")), \
+                    mock.patch.object(checks, "check_board_gerber", return_value=([], "")), \
+                    self.assertLogs("core.service", "ERROR"):
+                bad, good = service.check_items(items)
+            self.assertEqual(bad.issues[0].error_kind, "internal")
+            self.assertEqual(good.status, "ok")

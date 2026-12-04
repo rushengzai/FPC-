@@ -1,6 +1,7 @@
 """实心、顶/底层板向与点阵字形镜像、文字打散检查。"""
 from __future__ import annotations
 
+import logging
 import math
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -24,6 +25,9 @@ from .dxf_io import (
 )
 
 
+logger = logging.getLogger(__name__)
+
+
 # ------------------------------------------------------------------ 1 实心
 def _solid_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
     if doc is None:
@@ -39,7 +43,8 @@ def _solid_from_doc(doc, dxf_error=None) -> tuple[list[Issue], str]:
                 if pts:
                     points.append(pts[0])
     except Exception as exc:
-        return [Issue("error", f"读取实体失败：{exc}")], ""
+        logger.exception("读取实心检查的实体失败")
+        return [Issue("error", f"读取实体失败：{exc}", error_kind="internal")], ""
     issues = []
     if found:
         detail = "，".join(f"{k}×{v}" for k, v in sorted(found.items()))
@@ -59,7 +64,11 @@ def check_solid(path: Path) -> list[Issue]:
 def _position_mirror_from_doc(doc, side="bottom", dxf_error=None, visible_points=None):
     if doc is None:
         return _parse_error(dxf_error), ""
-    points = _visible_points(doc) if visible_points is None else visible_points
+    try:
+        points = _visible_points(doc) if visible_points is None else visible_points
+    except Exception as exc:
+        logger.exception("读取位置镜像检查的实体失败")
+        return [Issue("error", f"读取实体失败：{exc}", error_kind="internal")], ""
     if not points:
         return [Issue("error", "文件里没有可识别的图形")], ""
     xs = [p[0] for p in points]
@@ -924,7 +933,8 @@ def _text_break_from_doc(doc, dxf_error=None, geometry=None) -> tuple[list[Issue
         try:
             geometry = _text_geometry(doc)
         except Exception as exc:
-            return [Issue("error", f"读取实体失败：{exc}")], ""
+            logger.exception("读取文字打散检查的实体失败")
+            return [Issue("error", f"读取实体失败：{exc}", error_kind="internal")], ""
     all_points, buckets = geometry.points, geometry.buckets
     unsupported = geometry.unsupported
     if geometry.text_found:

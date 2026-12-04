@@ -33,6 +33,7 @@ def create_engine(bridge: AppBridge) -> QQmlApplicationEngine:
     ctx = engine.rootContext()
     ctx.setContextProperty("bridge", bridge)
     ctx.setContextProperty("fileModel", bridge.files)
+    ctx.setContextProperty("filteredFileModel", bridge.filtered_files)
     ctx.setContextProperty("checkModel", bridge.checks)
     engine.load(QUrl.fromLocalFile(str(ROOT / "ui" / "qml" / "Main.qml")))
     return engine

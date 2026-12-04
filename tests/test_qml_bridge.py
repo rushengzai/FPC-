@@ -30,6 +30,42 @@ class TestQmlTimeRange(unittest.TestCase):
         with mock.patch.object(AppBridge, "_load_last_root"):
             return AppBridge()
 
+    def test_browse_uses_draft_and_only_returns_selection(self):
+        bridge = self._bridge()
+        original = bridge.settingsDefaultPath
+        with mock.patch("ui.qml_bridge.bridge.QFileDialog.getExistingDirectory",
+                        side_effect=["new", ""]) as dialog:
+            self.assertEqual(bridge.browseDefaultScanDir(""), "new")
+            self.assertEqual(dialog.call_args.args[-1], original)
+            self.assertEqual(bridge.browseDefaultScanDir("draft"), "")
+            self.assertEqual(dialog.call_args.args[-1], "draft")
+        self.assertEqual(bridge.settingsDefaultPath, original)
+        self.assertEqual(bridge.boardWidthOptions, [250, 260])
+        bridge.boardWidth = 272.25
+        self.assertEqual(bridge.boardWidth, 272.25)
+
+    def test_proxy_mapping_and_summary_share_status_counts(self):
+        from core.models import FileResult, CheckDetail
+        bridge = self._bridge()
+        proxy = bridge.filtered_files
+        rows = [FileResult("M", "A0", Path(f"{i}.dxf"), "jg", verdict)
+                for i, verdict in enumerate(("ok", "bad", "error", "ok"))]
+        rows[3].checks = [CheckDetail("检查", "skip")]
+        bridge._on_done(bridge._scans.active_scan, rows)
+        self.assertEqual(bridge.summary, "共扫描 4 个文件，合格 1 个，不合格 1 个，待复核 1 个，不适用 1 个")
+        for kind, source in (("bad", 1), ("warn", 2), ("na", 3), ("ok", 0)):
+            proxy.statusFilter = kind
+            self.assertEqual(proxy.rowCount(), 1)
+            self.assertEqual(proxy.sourceRow(0), source)
+            self.assertEqual(proxy.proxyRow(source), 0)
+            self.assertEqual(proxy.proxyRow((source + 1) % 4), -1)
+            self.assertEqual(proxy.row_data(0), bridge.files.row_data(source))
+            self.assertEqual(proxy.row_data(1), {})
+        proxy.statusFilter = ""
+        self.assertEqual(proxy.rowCount(), 4)
+        self.assertEqual(proxy.sourceRow(3), 3)
+        self.assertEqual(proxy.proxyRow(-1), -1)
+
     def test_days_are_converted_to_service_minutes(self):
         bridge = self._bridge()
 
@@ -369,10 +405,11 @@ class TestQmlScanProgress(unittest.TestCase):
             bridge = self._bridge()
             bridge.scanDir = td
             with mock.patch("ui.qml_bridge.bridge._preview_directory",
-                            return_value=Path(td)), \
+                            side_effect=AssertionError("扫描期不需要预览目录")), \
                     mock.patch.object(bridge._scans, "launch", return_value=True):
                 bridge.startScan()
 
+            self.assertEqual(bridge.summary, "正在扫描文件…")
             self.assertTrue(bridge.scanning)
             self.assertEqual(bridge.scanProgress, 0.0)
             self.assertTrue(bridge.scanIndeterminate)

@@ -66,8 +66,6 @@ class Worker(QObject):
 class ScanController(QObject):
     """当前后台任务的所有权：同一时间最多一个 QThread。"""
 
-    state_changed = Signal()
-
     def __init__(self, owner: QObject):
         super().__init__(owner)
         self._owner = owner
@@ -75,21 +73,12 @@ class ScanController(QObject):
         self._active_scan = 0
         self._thread = None  # type: QThread | None
         self._worker = None  # type: QObject | None
-        self._task_kind = ""
         self._shutting_down = False
 
     # ------------------------------------------------------------ 状态
     @property
     def active_scan(self) -> int:
         return self._active_scan
-
-    @property
-    def task_kind(self) -> str:
-        return self._task_kind
-
-    @property
-    def thread(self):
-        return self._thread
 
     @property
     def busy(self) -> bool:
@@ -118,11 +107,10 @@ class ScanController(QObject):
             self._thread.requestInterruption()
 
     # ------------------------------------------------------------ 生命周期
-    def launch(self, worker, kind: str, on_finished, on_failed, on_progress=None,
+    def launch(self, worker, on_finished, on_failed, on_progress=None,
                on_cancelled=None) -> bool:
         if self._thread is not None or self._shutting_down:
             return False
-        self._task_kind = kind
         self._worker = worker
         thread = QThread(self._owner)
         self._thread = thread
@@ -158,14 +146,11 @@ class ScanController(QObject):
         if thread is self._thread:
             self._thread = None
             self._worker = None
-            self._task_kind = ""
-            self.state_changed.emit()
 
     def wait_current_task(self, timeout_ms: int = 10000) -> None:
         """退出前停止并等待当前后台任务，避免销毁仍在运行的 QThread。"""
         thread = self._thread
         self._thread = None
-        self._task_kind = ""
         if thread is not None:
             thread.requestInterruption()
             thread.quit()
