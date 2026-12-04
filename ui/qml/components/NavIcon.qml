@@ -24,6 +24,22 @@ Canvas {
         ctx.lineCap = "round"
         ctx.lineJoin = "round"
 
+        if (kind === "mi") {
+            ctx.strokeRect(4, 3, 16, 18)
+            ctx.beginPath()
+            ctx.moveTo(7.5, 7.5)
+            ctx.lineTo(16.5, 7.5)
+            ctx.moveTo(7.5, 11.5)
+            ctx.lineTo(13.5, 11.5)
+            ctx.moveTo(7.5, 15.5)
+            ctx.lineTo(16.5, 15.5)
+            ctx.stroke()
+            ctx.beginPath()
+            ctx.arc(16, 11.5, 1.2, 0, Math.PI * 2)
+            ctx.fill()
+            return
+        }
+
         if (kind === "nesting") {
             ctx.beginPath()
             ctx.arc(6.5, 5.5, 2.5, 0, Math.PI * 2)

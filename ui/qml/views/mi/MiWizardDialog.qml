@@ -1,0 +1,415 @@
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
+import "../../components"
+
+/* 新建 MI 向导弹窗：填表头核心字段 + 按物料类型勾选/配置多份辅料 -> 自动 4 层合成草稿 */
+ModalDialog {
+    id: root
+    property var miApi
+    property real hostHeight: 860
+    property var libraryData: ({})
+
+    signal draftGenerated(var draftDoc)
+    signal toastRequested(string message)
+
+    preferredWidth: 820
+    height: Math.min(720, Math.max(480, hostHeight - 80))
+
+    property var materialCounts: ({})
+    property int countsVersion: 0
+
+    function dictList(key, fallback) {
+        var dicts = (libraryData && libraryData.param_dicts) ? libraryData.param_dicts : null
+        var arr = (dicts && Array.isArray(dicts[key]) && dicts[key].length > 0) ? dicts[key] : fallback
+        return arr
+    }
+
+    function materialTypes() {
+        return (libraryData && Array.isArray(libraryData.material_types)) ? libraryData.material_types : []
+    }
+
+    function getCount(typeKey) {
+        var dummy = countsVersion
+        var v = materialCounts[typeKey]
+        return (v !== undefined && v !== null) ? v : 0
+    }
+
+    function setCount(typeKey, nextVal, allowMultiple) {
+        var clamped = Math.max(0, Math.min(allowMultiple ? 10 : 1, nextVal))
+        var next = JSON.parse(JSON.stringify(materialCounts || {}))
+        next[typeKey] = clamped
+        materialCounts = next
+        countsVersion += 1
+    }
+
+    function openFresh() {
+        modelNoField.text = ""
+        customerCodeField.text = ""
+        customerNameField.text = ""
+        authorField.text = "刘红军"
+        reviewerField.text = "刘红军"
+        var btList = dictList("board_types", ["双面板", "单面板", "通用基础"])
+        var doubleIdx = btList.indexOf("双面板")
+        boardTypeCombo.currentIndex = doubleIdx >= 0 ? doubleIdx : 0
+        levelCombo.currentIndex = 0
+        stageCombo.currentIndex = 0
+        batchCombo.currentIndex = 0
+
+        var initCounts = {}
+        var types = materialTypes()
+        for (var i = 0; i < types.length; i++) {
+            var t = types[i]
+            initCounts[t.key] = (t.default_count !== undefined && t.default_count !== null) ? t.default_count : 0
+        }
+        materialCounts = initCounts
+        countsVersion += 1
+        open()
+        modelNoField.forceActiveFocus()
+    }
+
+    function submitGenerate() {
+        if (!miApi)
+            return
+        var modelNo = modelNoField.text.trim()
+        if (!modelNo) {
+            toastRequested("请先填写生产型号（厂内料号）")
+            modelNoField.forceActiveFocus()
+            return
+        }
+        var now = new Date()
+        var dateStr = now.getFullYear() + "." + (now.getMonth() + 1) + "." + now.getDate()
+        var payload = {
+            header: {
+                model_no: modelNo,
+                board_type: boardTypeCombo.currentText || "通用基础",
+                customer_code: customerCodeField.text.trim(),
+                customer_name: customerNameField.text.trim(),
+                customer_level: levelCombo.currentText || "A类客户",
+                stage: stageCombo.currentText || "样  品",
+                batch_type: batchCombo.currentText || "首批",
+                author: authorField.text.trim(),
+                author_date: dateStr,
+                reviewer: reviewerField.text.trim()
+            },
+            material_counts: materialCounts
+        }
+        var res = JSON.parse(miApi.generateDraft(JSON.stringify(payload)))
+        if (res.ok && res.data) {
+            close()
+            draftGenerated(res.data)
+        } else {
+            toastRequested(res.error || "生成 MI 草稿失败")
+        }
+    }
+
+    contentItem: ColumnLayout {
+        spacing: root.th.gapM
+
+        RowLayout {
+            Layout.fillWidth: true
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                Text {
+                    text: "新建 MI 流程卡"
+                    color: root.th.textPrimary
+                    font.family: root.th.fontFamily
+                    font.pixelSize: root.th.fsSection
+                    font.bold: true
+                }
+                Text {
+                    text: "按板类主框架 → 勾选物料联动 → 客户专属规则自动合成；可复数辅料支持直接选多份"
+                    color: root.th.textTertiary
+                    font.family: root.th.fontFamily
+                    font.pixelSize: root.th.fsCaption
+                }
+            }
+            AppButton {
+                th: root.th
+                implicitWidth: 68
+                implicitHeight: 30
+                text: "关闭"
+                onClicked: root.close()
+            }
+        }
+
+        Flickable {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: width
+            contentHeight: wizardBody.implicitHeight + root.th.gapS
+            clip: true
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+            ColumnLayout {
+                id: wizardBody
+                width: parent.width - 10
+                spacing: root.th.gapL
+
+                /* ---- 区块 1：基本信息 ---- */
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: basicGrid.implicitHeight + root.th.gapL * 2
+                    radius: root.th.radiusControl
+                    color: root.th.surfaceSubtle
+                    border.width: 1
+                    border.color: root.th.border
+
+                    GridLayout {
+                        id: basicGrid
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: root.th.gapL }
+                        columns: 3
+                        columnSpacing: root.th.gapM
+                        rowSpacing: root.th.gapM
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { text: "生产型号 *"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
+                            InputField {
+                                id: modelNoField
+                                Layout.fillWidth: true
+                                th: root.th
+                                placeholderText: "如 1S0001A0"
+                                onAccepted: root.submitGenerate()
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { text: "产品板类（决定主流程框架）"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
+                            MiComboBox {
+                                id: boardTypeCombo
+                                th: root.th
+                                Layout.fillWidth: true
+                                implicitHeight: 36
+                                model: root.dictList("board_types", ["双面板", "单面板", "通用基础"])
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { text: "客户编码（自动叠加专属规则）"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
+                            InputField {
+                                id: customerCodeField
+                                Layout.fillWidth: true
+                                th: root.th
+                                placeholderText: "如 206 / 028 / 213（可留空）"
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { text: "客户名称"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
+                            InputField { id: customerNameField; Layout.fillWidth: true; th: root.th; placeholderText: "如 B3702 天线" }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { text: "客户级别"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
+                            MiComboBox {
+                                id: levelCombo
+                                th: root.th
+                                Layout.fillWidth: true
+                                implicitHeight: 36
+                                model: root.dictList("customer_levels", ["A类客户", "B类客户", "C类客户"])
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: root.th.gapS
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Text { text: "生产阶段"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
+                                MiComboBox {
+                                    id: stageCombo
+                                    th: root.th
+                                    Layout.fillWidth: true
+                                    implicitHeight: 36
+                                    model: root.dictList("stages", ["样  品", "量  产"])
+                                }
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Text { text: "批次"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
+                                MiComboBox {
+                                    id: batchCombo
+                                    th: root.th
+                                    Layout.fillWidth: true
+                                    implicitHeight: 36
+                                    model: root.dictList("batch_types", ["首批", "返单"])
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { text: "编制人"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
+                            InputField { id: authorField; Layout.fillWidth: true; th: root.th; text: "刘红军" }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { text: "审核人"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
+                            InputField { id: reviewerField; Layout.fillWidth: true; th: root.th; text: "刘红军" }
+                        }
+                    }
+                }
+
+                /* ---- 区块 2：物料预选与同类型多辅料步进器 ---- */
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: root.th.gapS
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            text: "本次产品涉及的物料与份数"
+                            color: root.th.textPrimary
+                            font.family: root.th.fontFamily
+                            font.pixelSize: root.th.fsBody
+                            font.bold: true
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "（可复数辅料点 + 可添加多份，如电磁膜×2 自动生成电磁膜1/电磁膜2及两张独立辅料卡）"
+                            color: root.th.textTertiary
+                            font.family: root.th.fontFamily
+                            font.pixelSize: root.th.fsCaption
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: 3
+                        columnSpacing: root.th.gapS
+                        rowSpacing: root.th.gapS
+
+                        Repeater {
+                            model: root.materialTypes()
+                            delegate: Rectangle {
+                                property int curCount: root.getCount(modelData.key)
+                                property bool active: curCount > 0
+                                Layout.fillWidth: true
+                                implicitHeight: 62
+                                radius: root.th.radiusControl
+                                color: active ? root.th.brandSoft : root.th.surface
+                                border.width: active ? 1.5 : 1
+                                border.color: active ? root.th.brand : root.th.border
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: root.th.gapM
+                                    anchors.rightMargin: root.th.gapS
+                                    spacing: root.th.gapS
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: modelData.name
+                                            color: root.th.textPrimary
+                                            font.family: root.th.fontFamily
+                                            font.pixelSize: root.th.fsBodySmall
+                                            font.bold: active
+                                            elide: Text.ElideRight
+                                        }
+                                        RowLayout {
+                                            spacing: 4
+                                            Text {
+                                                text: modelData.has_lot_card ? "含辅料LOT卡" : "仅BOM"
+                                                color: modelData.has_lot_card ? root.th.infoFg : root.th.textTertiary
+                                                font.family: root.th.fontFamily
+                                                font.pixelSize: root.th.fsMicro
+                                            }
+                                            Text {
+                                                visible: !!modelData.allow_multiple
+                                                text: "· 可多份"
+                                                color: root.th.okFg
+                                                font.family: root.th.fontFamily
+                                                font.pixelSize: root.th.fsMicro
+                                            }
+                                        }
+                                    }
+
+                                    /* 单选型：勾选开关 */
+                                    AppButton {
+                                        visible: !modelData.allow_multiple
+                                        th: root.th
+                                        implicitWidth: 56
+                                        implicitHeight: 30
+                                        primary: active
+                                        text: active ? "已选" : "选择"
+                                        onClicked: root.setCount(modelData.key, active ? 0 : 1, false)
+                                    }
+
+                                    /* 复数型：- 0 + 步进器 */
+                                    RowLayout {
+                                        visible: !!modelData.allow_multiple
+                                        spacing: 4
+                                        AppButton {
+                                            th: root.th
+                                            implicitWidth: 28
+                                            implicitHeight: 28
+                                            text: "-"
+                                            enabled: curCount > 0
+                                            onClicked: root.setCount(modelData.key, curCount - 1, true)
+                                        }
+                                        Text {
+                                            Layout.preferredWidth: 22
+                                            horizontalAlignment: Text.AlignHCenter
+                                            text: String(curCount)
+                                            color: active ? root.th.brand : root.th.textSecondary
+                                            font.family: root.th.fontFamily
+                                            font.pixelSize: root.th.fsBody
+                                            font.bold: true
+                                        }
+                                        AppButton {
+                                            th: root.th
+                                            implicitWidth: 28
+                                            implicitHeight: 28
+                                            text: "+"
+                                            onClicked: root.setCount(modelData.key, curCount + 1, true)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /* ---- 底部动作 ---- */
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: root.th.gapS
+            Text {
+                Layout.fillWidth: true
+                text: "提示：若库中无对应板类框架，系统将自动加载「通用基础框架」作为起点"
+                color: root.th.textTertiary
+                font.family: root.th.fontFamily
+                font.pixelSize: root.th.fsCaption
+            }
+            AppButton { th: root.th; text: "取消"; onClicked: root.close() }
+            AppButton {
+                th: root.th
+                primary: true
+                text: "生成 MI 草稿"
+                onClicked: root.submitGenerate()
+            }
+        }
+    }
+}

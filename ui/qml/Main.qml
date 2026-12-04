@@ -27,6 +27,7 @@ ApplicationWindow {
     property QtObject theme: th
     // 直接绑定上下文属性，避免启动首帧出现 null 绑定 TypeError
     readonly property var api: bridge
+    readonly property var miApi: miBridge
     readonly property var fileData: fileModel
     readonly property var filteredFileData: filteredFileModel
     readonly property var checkData: checkModel
@@ -154,6 +155,13 @@ ApplicationWindow {
                             active: win.activePage === 1
                             onClicked: win.activePage = 1
                         }
+                        NavButton {
+                            th: win.theme
+                            text: "MI 流程卡"
+                            iconKind: "mi"
+                            active: win.activePage === 2
+                            onClicked: win.activePage = 2
+                        }
                     }
 
                     Item { Layout.fillHeight: true }
@@ -225,6 +233,16 @@ ApplicationWindow {
                         onToggleBackground: userSettings.previewDarkBackground = !userSettings.previewDarkBackground
                         onOpenVectorFullscreen: win.openVectorFullscreen(sceneKey, revision)
                         onRequestExportConfirm: nestingConfirm.open()
+                    }
+
+                    MiPage {
+                        th: win.theme
+                        miApi: win.miApi
+                        hostWidth: win.width
+                        hostHeight: win.height
+                        darkMode: userSettings.darkMode
+                        onToggleDarkMode: win.setDarkMode(nextDark, originItem)
+                        onToastRequested: toast.show(message)
                     }
                 }
             }
@@ -419,6 +437,12 @@ ApplicationWindow {
             if (previewDrawer.requested)
                 previewDrawer.close()
         }
+        function onErrorOccurred(message) { toast.show(message) }
+        function onNoticeOccurred(message) { toast.show(message) }
+    }
+
+    Connections {
+        target: miApi
         function onErrorOccurred(message) { toast.show(message) }
         function onNoticeOccurred(message) { toast.show(message) }
     }
