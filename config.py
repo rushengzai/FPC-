@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
+import time
+import uuid
 from pathlib import Path
 
 APP_NAME = "FPCInspect"
 logger = logging.getLogger(__name__)
+_last_save_error: str = ""
 
 # ---- 用户设置（可在设置页修改） ----
 DEFAULT = {
@@ -85,11 +89,57 @@ def load() -> dict:
     return _validated(raw)
 
 
+def _describe_save_error(exc: BaseException) -> str:
+    winerror = getattr(exc, "winerror", None)
+    error_number = getattr(exc, "errno", None)
+    # Windows 也可能把共享冲突映射为 PermissionError，优先使用具体错误码。
+    if winerror in (32, 33):
+        return "配置文件正被其他程序占用"
+    if error_number == errno.ENOSPC or winerror == 112:
+        return "磁盘空间不足"
+    if isinstance(exc, PermissionError) or winerror == 5 or error_number == errno.EACCES:
+        return "无写入权限或被安全软件拦截（如火绒/360）"
+    return str(exc).strip() or exc.__class__.__name__
+
+
+def _is_retryable_save_error(exc: BaseException) -> bool:
+    return isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 32, 33)
+
+
+def last_save_error(consume: bool = False) -> str:
+    """读取最近一次保存失败的原因，可在读取后清除。"""
+    global _last_save_error
+    reason = _last_save_error
+    if consume:
+        _last_save_error = ""
+    return reason
+
+
 def save(data: dict) -> bool:
-    """写入设置；返回是否真正写盘成功（供界面显示真实结果）。"""
+    """原子替换配置文件，并在短暂占用或拒绝访问时重试。"""
+    global _last_save_error
+    _last_save_error = ""
     try:
-        _config_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        return True
+        payload = json.dumps(data, ensure_ascii=False, indent=2)
+        for delay in (0.05, 0.1, None):
+            tmp = None
+            try:
+                target = _config_path()
+                tmp = target.with_name(f"{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+                tmp.write_text(payload, encoding="utf-8")
+                os.replace(str(tmp), str(target))
+            except Exception as exc:
+                if tmp is not None:
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+                if delay is None or not _is_retryable_save_error(exc):
+                    raise
+                time.sleep(delay)
+            else:
+                return True
     except Exception as exc:
+        _last_save_error = _describe_save_error(exc)
         logger.warning("配置写入失败：%s", exc, exc_info=True)
         return False

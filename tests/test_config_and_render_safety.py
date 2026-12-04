@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -58,6 +60,81 @@ class TestConfigValidation(unittest.TestCase):
         for bad in ("{\"minutes\": 30, ", "[]", "null"):
             with self.subTest(bad=bad), tempfile.TemporaryDirectory() as td:
                 self.assertEqual(self._load(td, bad), dict(config.DEFAULT))
+
+
+class TestConfigSaveSafety(unittest.TestCase):
+    def setUp(self):
+        config.last_save_error(consume=True)
+        self.addCleanup(config.last_save_error, consume=True)
+
+    def test_save_writes_valid_json_atomically_without_leaving_tmp_files(self):
+        data = {"last_root": "C:/工程资料", "auto_start": False}
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "config.json"
+            with mock.patch("config._config_path", return_value=target), \
+                    mock.patch("config.os.replace", wraps=os.replace) as replace:
+                self.assertTrue(config.save(data))
+            temporary, destination = map(Path, replace.call_args.args)
+            self.assertEqual(replace.call_count, 1)
+            self.assertEqual(temporary.parent, target.parent)
+            self.assertNotEqual(temporary, target)
+            self.assertEqual(destination, target)
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), data)
+            self.assertEqual(list(target.parent.iterdir()), [target])
+            self.assertEqual(config.last_save_error(), "")
+
+    def test_save_retries_transient_permission_error_and_succeeds(self):
+        real_replace = os.replace
+        attempts = []
+        with tempfile.TemporaryDirectory() as td:
+            target = _write_config(td, {"minutes": 7})
+            original = target.read_bytes()
+
+            def replace_after_lock(source, destination):
+                self.assertEqual(target.read_bytes(), original)
+                temporary = Path(source)
+                self.assertEqual(json.loads(temporary.read_text(encoding="utf-8")), {"minutes": 30})
+                attempts.append(temporary)
+                if len(attempts) == 1:
+                    raise PermissionError("locked")
+                self.assertFalse(attempts[0].exists())
+                real_replace(source, destination)
+
+            with mock.patch("config._config_path", return_value=target), \
+                    mock.patch("config.os.replace", side_effect=replace_after_lock), \
+                    mock.patch("config.time.sleep") as sleep:
+                self.assertTrue(config.save({"minutes": 30}))
+            self.assertEqual(len(set(attempts)), 2)
+            sleep.assert_called_once_with(0.05)
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"minutes": 30})
+            self.assertEqual(list(target.parent.iterdir()), [target])
+            self.assertEqual(config.last_save_error(), "")
+
+    def test_save_failure_preserves_existing_file_and_records_reason(self):
+        lock = PermissionError(errno.EACCES, "sharing violation")
+        lock.winerror = 32
+        cases = (
+            (PermissionError("blocked"), "安全软件", [mock.call(0.05), mock.call(0.1)]),
+            (lock, "正被其他程序占用", [mock.call(0.05), mock.call(0.1)]),
+            (OSError(errno.ENOSPC, "full"), "磁盘空间不足", []),
+        )
+        for exc, expected_reason, waits in cases:
+            with self.subTest(reason=expected_reason), tempfile.TemporaryDirectory() as td:
+                target = _write_config(td, {"minutes": 7})
+                original = target.read_bytes()
+                with mock.patch("config._config_path", return_value=target), \
+                        mock.patch("config.os.replace", side_effect=exc) as replace, \
+                        mock.patch("config.time.sleep") as sleep, \
+                        self.assertLogs("config", level="WARNING") as log:
+                    self.assertFalse(config.save({"minutes": 30}))
+                self.assertEqual(replace.call_count, len(waits) + 1)
+                self.assertEqual(sleep.call_args_list, waits)
+                self.assertIsNotNone(log.records[0].exc_info)
+                self.assertEqual(target.read_bytes(), original)
+                self.assertEqual(list(target.parent.iterdir()), [target])
+                self.assertIn(expected_reason, config.last_save_error())
+                self.assertIn(expected_reason, config.last_save_error(consume=True))
+                self.assertEqual(config.last_save_error(), "")
 
 
 class TestPreviewFilename(unittest.TestCase):

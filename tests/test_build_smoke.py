@@ -33,6 +33,14 @@ def _make_valid_green(base: Path) -> Path:
 
 
 class TestBuildSmoke(unittest.TestCase):
+    def test_installer_run_entry_uses_runasoriginaluser(self):
+        script = (ROOT / "build" / "installer.iss").read_text(encoding="utf-8-sig")
+        run_section = script.split("[Run]", 1)[1].split("\n[", 1)[0]
+        app_entry, = (line for line in run_section.splitlines()
+                      if line.startswith('Filename:') and "{#MyAppExeName}" in line)
+        flags = app_entry.split("Flags:", 1)[1].split()
+        self.assertIn("runasoriginaluser", flags)
+
     def test_valid_green_bundle_passes(self):
         with tempfile.TemporaryDirectory() as td:
             green = _make_valid_green(Path(td) / "FPCInspect")

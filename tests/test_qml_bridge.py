@@ -339,6 +339,19 @@ class TestQmlSettingsAndIntro(unittest.TestCase):
             self.assertFalse(bridge.saveSettings("C:/FPC", 0, False))
         self.assertTrue(any("设置文件写入失败" in message for message in errors))
 
+    def test_failed_settings_save_includes_config_error_reason(self):
+        bridge = self._bridge()
+        errors = []
+        bridge.errorOccurred.connect(errors.append)
+        reason = "无写入权限或被安全软件拦截（如火绒/360）"
+        with mock.patch("ui.qml_bridge.bridge.config.load", return_value={}), \
+                mock.patch("ui.qml_bridge.bridge.config.save", return_value=False), \
+                mock.patch("ui.qml_bridge.bridge.config.last_save_error", return_value=reason) as last_error, \
+                mock.patch("ui.qml_bridge.bridge.set_autostart", return_value=True):
+            self.assertFalse(bridge.saveSettings("C:/FPC", 0, False))
+        self.assertEqual(errors, [f"设置保存失败：设置文件写入失败（{reason}）"])
+        last_error.assert_called_once_with(consume=True)
+
     def test_mark_intro_seen_persists_current_version(self):
         bridge = self._bridge()
         self.assertTrue(bridge.appVersion)
@@ -357,6 +370,20 @@ class TestQmlSettingsAndIntro(unittest.TestCase):
                 mock.patch("ui.qml_bridge.bridge.config.save", return_value=False):
             self.assertFalse(bridge.markIntroSeen())
         self.assertTrue(bridge.introAvailable)
+
+    def test_failed_intro_save_includes_config_error_reason(self):
+        bridge = self._bridge()
+        bridge._intro_available = True
+        errors = []
+        bridge.errorOccurred.connect(errors.append)
+        reason = "无写入权限或被安全软件拦截（如火绒/360）"
+        with mock.patch("ui.qml_bridge.bridge.config.load", return_value={}), \
+                mock.patch("ui.qml_bridge.bridge.config.save", return_value=False), \
+                mock.patch("ui.qml_bridge.bridge.config.last_save_error", return_value=reason) as last_error:
+            self.assertFalse(bridge.markIntroSeen())
+        self.assertEqual(errors, [f"功能介绍确认记录写入失败（{reason}），下次启动仍会显示。"])
+        self.assertTrue(bridge.introAvailable)
+        last_error.assert_called_once_with(consume=True)
 
 
 @unittest.skipUnless(FileListModel is not None, "QML 文件模型不可用：%s" % (IMPORT_ERROR,))

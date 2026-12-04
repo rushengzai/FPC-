@@ -630,7 +630,8 @@ class AppBridge(QObject):
         if not saved or not auto_ok:
             problems = []
             if not saved:
-                problems.append("设置文件写入失败")
+                reason = config.last_save_error(consume=True)
+                problems.append("设置文件写入失败（%s）" % reason if reason else "设置文件写入失败")
             if not auto_ok:
                 problems.append("开机自启动注册失败")
             self.errorOccurred.emit("设置保存失败：%s" % "；".join(problems))
@@ -649,7 +650,11 @@ class AppBridge(QObject):
             versions.append(self._app_version)
         cfg["seen_intro_versions"] = versions
         if not config.save(cfg):
-            self.errorOccurred.emit("功能介绍确认记录写入失败，下次启动仍会显示。")
+            reason = config.last_save_error(consume=True)
+            message = "功能介绍确认记录写入失败"
+            if reason:
+                message += "（%s）" % reason
+            self.errorOccurred.emit(message + "，下次启动仍会显示。")
             return False
         if self._intro_available:
             self._intro_available = False
