@@ -286,7 +286,7 @@ class TestBottomCombined(unittest.TestCase):
         """底层镜像本身仍按位置+文字两条口径判定。
 
         cb/ym-2 同时命中文字打散检查，夹具补足顶部打散小圆；缺文字标记的
-        底层明细仍由 test_p1p2_fixes 的单元用例覆盖。
+        底层明细仍由 test_config_and_render_safety 的单元用例覆盖。
         """
         from core.service import check_items
 

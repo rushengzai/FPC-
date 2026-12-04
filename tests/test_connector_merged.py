@@ -1,4 +1,4 @@
-"""T004 回归：合并 GKO 文件的跨图层连接位识别。"""
+"""验证合并 GKO 的跨层连片单元、闭合轮廓、共享端点与歧义配对。"""
 
 from __future__ import annotations
 

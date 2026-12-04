@@ -1,4 +1,4 @@
-"""T019 回归：整板 DXF 阵列内部漏图。"""
+"""验证整板 DXF 阵列内部缺图、边缘单元和非阵列图形。"""
 
 from __future__ import annotations
 

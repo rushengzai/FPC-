@@ -1,4 +1,4 @@
-"""T016/T018 补验证：真实样本板向、GKO 变更缓存、同批/单扫隔离。"""
+"""验证相对 GKO 的板向、参考缓存失效，以及单文件与批量检查的结论。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,146 @@ from core import checks, service
 from core.models import CHECK_NAMES
 from core.service import check_items
 from helpers import make_dxf_doc
+
+
+HOLES = [(2.5, 3.5), (247.5, 3.5), (247.5, 146.5), (2.5, 146.5), (15.5, 3.5)]
+
+
+def _build_orientation_board(td, name, points, board_mirror=False):
+    def build(doc):
+        msp = doc.modelspace()
+        if board_mirror:
+            msp.add_lwpolyline([(-250, 0), (0, 0), (0, 150), (-250, 150)], close=True)
+        else:
+            msp.add_lwpolyline([(0, 0), (250, 0), (250, 150), (0, 150)], close=True)
+        for x, y in points:
+            msp.add_circle((x, y), 1.005)
+    return make_dxf_doc(td, name, build)
+
+
+def _transform(points, mirror=False, rotate=False):
+    out = []
+    for x, y in points:
+        if mirror:
+            x = -x
+        if rotate:
+            x, y = 250 - x, 150 - y
+        out.append((x, y))
+    return out
+
+
+def _scan_orientation(path: Path):
+    service._result_cache.clear()
+    service._pair_ref_cache.clear()
+    service._board_ref_cache.clear()
+    result = check_items([("M", "A0", path, "jg", [])], False, None, None)[0]
+    return result, {c.name: c for c in result.checks}
+
+
+class TestBoardOrientation(unittest.TestCase):
+    def test_ct_same_and_cb_mirrored(self):
+        with tempfile.TemporaryDirectory() as td:
+            _build_orientation_board(td, "M-gko.dxf", HOLES)
+            _build_orientation_board(td, "M-ct.dxf", HOLES)
+            _build_orientation_board(td, "M-cb.dxf", _transform(HOLES, mirror=True), board_mirror=True)
+            result_ct, details_ct = _scan_orientation(Path(td) / "M-ct.dxf")
+            result_cb, details_cb = _scan_orientation(Path(td) / "M-cb.dxf")
+        self.assertIn("板向相对基准同向", details_ct[CHECK_NAMES["ct_mirror"]].evidence)
+        self.assertIn("板向相对基准镜像", details_cb[CHECK_NAMES["mirror"]].evidence)
+
+    def test_rotated_180_gko_still_same(self):
+        with tempfile.TemporaryDirectory() as td:
+            _build_orientation_board(td, "M-gko.dxf", _transform(HOLES, rotate=True))
+            _build_orientation_board(td, "M-ct.dxf", HOLES)
+            _result, details = _scan_orientation(Path(td) / "M-ct.dxf")
+        self.assertIn("板向相对基准同向", details[CHECK_NAMES["ct_mirror"]].evidence)
+
+    def test_symmetric_holes_cannot_orient(self):
+        with tempfile.TemporaryDirectory() as td:
+            _build_orientation_board(td, "M-gko.dxf", HOLES[:4])
+            _build_orientation_board(td, "M-ct.dxf", HOLES)
+            _result, details = _scan_orientation(Path(td) / "M-ct.dxf")
+        self.assertIn("板向无法定向", details[CHECK_NAMES["ct_mirror"]].evidence)
+
+    def test_missing_gko_reports_reason(self):
+        with tempfile.TemporaryDirectory() as td:
+            _build_orientation_board(td, "M-ct.dxf", HOLES)
+            _result, details = _scan_orientation(Path(td) / "M-ct.dxf")
+        self.assertIn("板向无法定向", details[CHECK_NAMES["ct_mirror"]].evidence)
+
+
+REF = ([(i * 0.5, 0.0) for i in range(11)] + [(0.0, i * 0.5) for i in range(1, 7)])
+
+
+def _glyphs(x0, y0):
+    out = []
+    for i in range(4):
+        for x, y in REF:
+            out.append((x0 + i * 6.5 + x, y0 + y))
+    return out
+
+
+def _build_glyph_board(td, name, holes, glyph_pts, board_min, board_max):
+    def build(doc):
+        msp = doc.modelspace()
+        msp.add_lwpolyline([(board_min, 0), (board_max, 0),
+                            (board_max, 150), (board_min, 150)], close=True)
+        for x, y in holes:
+            msp.add_circle((x, y), 1.005)
+        for x, y in glyph_pts:
+            msp.add_circle((x, y), 0.2)
+    return make_dxf_doc(td, name, build)
+
+
+def _mirror(points):
+    return [(-x, y) for x, y in points]
+
+
+def _scan_layers(paths):
+    service._result_cache.clear()
+    service._pair_ref_cache.clear()
+    service._board_ref_cache.clear()
+    results = check_items([("M", "A0", p, "jg", []) for p in paths], False, None, None)
+    return {r.path.name: ({c.name: c for c in r.checks}, r.status) for r in results}
+
+
+class TestIsolation(unittest.TestCase):
+    def _fixtures(self, td, with_gko=True, gko_points=None, gko_w=250.0):
+        ct_glyph = _glyphs(100.0, 140.0)
+        cb_glyph = _mirror(ct_glyph)
+        _build_glyph_board(td, "M-ct.dxf", HOLES, ct_glyph, 0.0, 250.0)
+        _build_glyph_board(td, "M-cb.dxf", _mirror(HOLES), cb_glyph, -250.0, 0.0)
+        if with_gko:
+            _build_glyph_board(td, "M-gko.dxf", gko_points if gko_points is not None else HOLES,
+                   [], 0.0, gko_w)
+
+    def test_board_orientation_opposite_fails_top_mirror(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._fixtures(td)
+            # CT 的孔组相对 GKO 镜像（板向与顶层“同向”要求相反）
+            _build_glyph_board(td, "M-ct.dxf", _mirror(HOLES), _glyphs(100.0, 140.0), 0.0, 250.0)
+            details, _status = _scan_layers([Path(td) / "M-ct.dxf"])["M-ct.dxf"]
+        self.assertEqual(details[CHECK_NAMES["ct_mirror"]].verdict, "fail")
+        self.assertIn("板向与工艺要求相反", details[CHECK_NAMES["ct_mirror"]].evidence)
+
+    def test_single_pcs_gko_does_not_affect_layers(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._fixtures(td, gko_points=[(2.5, 3.5), (55.5, 3.5), (2.5, 146.5), (55.5, 146.5)],
+                           gko_w=60.0)
+            res = _scan_layers([Path(td) / "M-gko.dxf", Path(td) / "M-ct.dxf",
+                         Path(td) / "M-cb.dxf"])
+        self.assertNotEqual(res["M-gko.dxf"][1], "ok")
+        self.assertEqual(res["M-ct.dxf"][1], "ok")
+        self.assertEqual(res["M-cb.dxf"][1], "ok")
+        self.assertIn("板向不参与判定", res["M-ct.dxf"][0][CHECK_NAMES["ct_mirror"]].evidence)
+
+    def test_missing_gko_keeps_isolated_results(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._fixtures(td, with_gko=False)
+            details, status = _scan_layers([Path(td) / "M-ct.dxf"])["M-ct.dxf"]
+        self.assertEqual(status, "ok")
+        self.assertIn("板向无法定向", details[CHECK_NAMES["ct_mirror"]].evidence)
+
 
 BASE = Path(r"C:/Users/Administrator/Desktop/测试")
 HAS_42988 = (BASE / "4S42988A0 CT.dxf").exists() and (BASE / "4S42988A0 CB.dxf").exists()

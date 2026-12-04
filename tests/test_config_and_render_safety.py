@@ -1,14 +1,4 @@
-"""P1/P2 修复回归：配置校验、预览文件名、文字标记缺失、figure 释放。
-
-对应修复：
-- config.load() 逐项校验，非法值/损坏 JSON 回退默认。
-- core.service._render_preview 预览文件名带完整路径哈希。
-- core.checks 的 CT/底层文字镜像在无文字小圆时说明“文字标记缺失”。
-- core.render.render_dxf 失败路径也关闭 figure。
-
-所有夹具都在临时目录生成，monkeypatch 掉 config._config_path，
-不读写真实用户配置。
-"""
+"""配置校验、预览文件命名与绘图资源释放，以及文字标记缺失时的检查结果。"""
 
 from __future__ import annotations
 
