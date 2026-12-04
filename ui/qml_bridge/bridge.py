@@ -11,7 +11,6 @@ from __future__ import annotations
 import logging
 import tempfile
 import time
-from collections import OrderedDict
 from pathlib import Path
 
 from PySide2.QtCore import Property, QObject, QUrl, Signal, Slot
@@ -20,6 +19,7 @@ from PySide2.QtWidgets import QApplication, QFileDialog
 
 import config
 from app_common import fpc_app_version
+from core.lru import LRUCache
 from core import nesting, vector_scene
 from ui import status
 from ui.autostart import set_autostart
@@ -95,7 +95,7 @@ class AppBridge(QObject):
         self._vector_scenes = {}
         self._preview_scene_revision = 0
         self._has_preview_scene = False
-        self._preview_scene_cache = OrderedDict()
+        self._preview_scene_cache = LRUCache(16)
         self._nesting_unit_width = 0.0
         self._nesting_unit_height = 0.0
         self._nesting_result = {}
@@ -447,7 +447,6 @@ class AppBridge(QObject):
         cache_key = (str(result.path), stat.st_mtime_ns, stat.st_size, markers)
         cached = self._preview_scene_cache.get(cache_key)
         if cached is not None:
-            self._preview_scene_cache.move_to_end(cache_key)
             return cached
         try:
             scene = vector_scene.load_file_vector_scene(
@@ -457,9 +456,6 @@ class AppBridge(QObject):
                            exc_info=True)
             return None
         self._preview_scene_cache[cache_key] = scene
-        self._preview_scene_cache.move_to_end(cache_key)
-        while len(self._preview_scene_cache) > 16:
-            self._preview_scene_cache.popitem(last=False)
         return scene
 
     @Slot()

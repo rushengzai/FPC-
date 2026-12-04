@@ -96,7 +96,7 @@ class TestDrillPinSpans(unittest.TestCase):
     def test_1to1_drill_ignores_tool_check_hole_outside_pin_rect(self):
         bottom_holes = [(2.5, 2.5), (247.5, 2.5), (15.5, 2.5), (55.752, 2.351)]
         reference_pins = bottom_holes + [(247.5, 310.5), (2.5, 310.5)]
-        self.assertEqual(checks._pin_spans(reference_pins), (245.0, 308.0, 245.0))
+        self.assertEqual(checks._pin_spans(reference_pins), (245.0, 308.0))
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

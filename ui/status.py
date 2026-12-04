@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from core.models import CHECK_NAMES
+
 READ_FAILED = "读取失败"
 BAD = "不合格"
 REVIEW = "无法判定 · 需人工复核"
@@ -77,7 +79,7 @@ def detail_summary(result, round_label: str = "") -> str:
 def _connector_skipped(previous, current) -> bool:
     old = {check.name: check.verdict for check in getattr(previous, "checks", []) or []}
     return any(
-        check.name == "连接位检查"
+        check.name == CHECK_NAMES["connector"]
         and check.verdict == "skip"
         and old.get(check.name) in ("pass", "fail")
         for check in getattr(current, "checks", []) or []

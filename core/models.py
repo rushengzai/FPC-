@@ -16,7 +16,6 @@ CHECK_NAMES = {
     "drill": "钻带逐孔比对",
 }
 
-CHECK_VERDICTS = ("pass", "fail", "error", "skip")
 
 
 @dataclass

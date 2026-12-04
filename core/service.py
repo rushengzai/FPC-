@@ -4,10 +4,12 @@ import hashlib
 import logging
 import re
 import time
-from collections import Counter, OrderedDict
+from collections import Counter
 from pathlib import Path
 
+import config
 from . import checks
+from .lru import LRUCache
 from .models import CHECK_NAMES, CheckDetail, FileResult, Issue
 from .render import PREVIEW_DPI, render_dxf
 from .scanner import collect_models, is_gko_name as _is_gko, layer_tokens as _layer_tokens
@@ -60,58 +62,34 @@ def _is_connector_target(path: Path, siblings: tuple | None = None) -> bool:
     return True
 
 
-def _combine_ct_issues(pos_issues: list[Issue], text_issues: list[Issue]) -> list[Issue]:
-    """顶层镜像两条口径并行：都合格才合格，任一条不合格即不合格。
-
-    两条结论不一致时，说明里要写清楚哪条判了镜像、哪条判了正常。
-    """
-    errors = [i for i in pos_issues + text_issues if i.rule == "error"]
-    if errors:
-        return errors
-    if not pos_issues and not text_issues:
-        return []
-    points = []
-    for issue in (pos_issues + text_issues):
-        points.extend(issue.points[:1])
-    if pos_issues and text_issues:
-        message = "顶层镜像（两条口径均判定为镜像）：位置判定 - " + pos_issues[0].message + "；文字判定 - " + text_issues[0].message
-    elif text_issues:
-        message = "顶层镜像（位置判定正常，但文字判定为镜像）：" + text_issues[0].message
-    else:
-        message = "顶层镜像（文字判定正常，但位置判定为镜像）：" + pos_issues[0].message
-    return [Issue("ct_mirror", message, points[:2])]
-
-
-def _combine_bottom_issues(pos_issues: list[Issue], text_issues: list[Issue],
-                           glyph=None) -> list[Issue]:
-    """底层镜像两条口径并行：位置和文字都正常才算合格，任一条判未镜像即不合格。
-
-    glyph 为字形证据 (issues, evidence)：不为 None 时按方案 A 以字形为准——
-    字形正确则通过（位置只作提示），字形错误则不通过，证据不足的 error 直接透传。
-    两条结论不一致时，说明里要写清楚哪条判了正常、哪条判了未镜像。
-    无法解析、没有可识别图形这类“判定不了”的原始错误直接透传，不包装成镜像结论。
-    """
+def _combine_mirror_issues(side, pos_issues, text_issues, glyph=None):
     if glyph is not None:
-        glyph_issues, _glyph_evidence = glyph
-        if glyph_issues:
-            return glyph_issues
-        return []
-    errors = [i for i in pos_issues + text_issues if i.rule == "error"]
-    if errors:
+        return glyph[0]
+    issues = pos_issues + text_issues
+    errors = [issue for issue in issues if issue.rule == "error"]
+    if errors or not issues:
         return errors
-    if not pos_issues and not text_issues:
-        return []
-    points = []
-    for issue in (pos_issues + text_issues):
-        points.extend(issue.points[:1])
+    top = side == "top"
+    label, verdict = ("顶层镜像", "镜像") if top else ("底层镜像", "未镜像")
     if pos_issues and text_issues:
-        message = ("底层镜像（两条口径均判定为未镜像）：位置判定 - " + pos_issues[0].message
-                   + "；文字判定 - " + text_issues[0].message)
+        message = (f"{label}（两条口径均判定为{verdict}）：位置判定 - {pos_issues[0].message}"
+                   f"；文字判定 - {text_issues[0].message}")
     elif text_issues:
-        message = "底层镜像（位置判定正常，但文字判定未镜像）：" + text_issues[0].message
+        reason = "位置判定正常，但文字判定为镜像" if top else "位置判定正常，但文字判定未镜像"
+        message = f"{label}（{reason}）：{text_issues[0].message}"
     else:
-        message = "底层镜像（位置判定未镜像）：" + pos_issues[0].message
-    return [Issue("mirror", message, points[:2])]
+        reason = "文字判定正常，但位置判定为镜像" if top else "位置判定未镜像"
+        message = f"{label}（{reason}）：{pos_issues[0].message}"
+    points = [issue.points[0] for issue in issues if issue.points]
+    return [Issue("ct_mirror" if top else "mirror", message, points[:2])]
+
+
+def _combine_ct_issues(pos_issues, text_issues):
+    return _combine_mirror_issues("top", pos_issues, text_issues)
+
+
+def _combine_bottom_issues(pos_issues, text_issues, glyph=None):
+    return _combine_mirror_issues("bottom", pos_issues, text_issues, glyph)
 
 
 def _detail(name: str, issues: list[Issue], evidence: str = "", skip_reason: str = "") -> CheckDetail:
@@ -143,25 +121,12 @@ def _parse_failure_checks(dxf_error, kind: str, path: Path | None = None) -> lis
     return details
 
 
-_pair_ref_cache = OrderedDict()
-_board_ref_cache = OrderedDict()
+# 进程内多轮扫描共享参考，分别只保留最近 128 个文件指纹，限制常驻内存。
+_pair_ref_cache = LRUCache(128)
+_board_ref_cache = LRUCache(128)
 _PAIR_LAYER = re.compile(r"(?<![a-z0-9])(ym-?2|ym-?1|cb|ct)(?![a-z0-9])", re.I)
 _PAIR_NAMES = {"ct": "cb", "cb": "ct", "ym1": "ym2", "ym2": "ym1",
                "ym-1": "ym-2", "ym-2": "ym-1"}
-
-
-def _reference_get(cache, key):
-    if key in cache:
-        cache.move_to_end(key)
-        return cache[key]
-    return None
-
-
-def _reference_put(cache, key, value):
-    cache[key] = value
-    cache.move_to_end(key)
-    if len(cache) > 128:
-        cache.popitem(last=False)
 
 
 def _paired_glyph_reference(path: Path, load=None):
@@ -191,7 +156,7 @@ def _paired_glyph_reference(path: Path, load=None):
             logger.warning("无法读取字形参考状态 %s：%s", cand_path, exc)
             continue
         cache_key = (str(cand_path), st.st_mtime_ns, st.st_size)
-        cached = _reference_get(_pair_ref_cache, cache_key)
+        cached = _pair_ref_cache.get(cache_key)
         if cached is not None:
             return cached, ("pair",) + cache_key
         doc, error = (load or checks.load_dxf)(cand_path)
@@ -201,7 +166,7 @@ def _paired_glyph_reference(path: Path, load=None):
         pts = checks._marker_centers(doc)
         if len(pts) < checks.TEXT_CIRCLE_MIN:
             continue
-        _reference_put(_pair_ref_cache, cache_key, pts)
+        _pair_ref_cache.put(cache_key, pts)
         return pts, ("pair",) + cache_key
     return None, None
 
@@ -234,7 +199,7 @@ def _board_reference(path: Path, load=None):
     except OSError:
         return None, None, "GKO 状态不可读，板向无法定向"
     cache_key = (str(gko), st.st_mtime_ns, st.st_size)
-    cached = _reference_get(_board_ref_cache, cache_key)
+    cached = _board_ref_cache.get(cache_key)
     if cached is None:
         doc, error = (load or checks.load_dxf)(gko)
         if error is not None or doc is None:
@@ -247,15 +212,46 @@ def _board_reference(path: Path, load=None):
         if width < checks.config.BOARD_MIN_WIDTH:
             return None, None, "GKO 为单 PCS（宽度不足整板），板向不参与判定"
         cached = checks._circle_features(doc, checks._find_text_bands(doc, checks._bbox(visible)))
-        _reference_put(_board_ref_cache, cache_key, cached)
+        _board_ref_cache.put(cache_key, cached)
     return cached, ("board",) + cache_key, ""
+
+
+def _run_mirror_check(doc, side, geometry, glyph_reference, board_ref, board_reason):
+    top = side == "top"
+    rule = "ct_mirror" if top else "mirror"
+    pos, pos_ev = checks._position_mirror_from_doc(doc, side, visible_points=geometry.points)
+    text, text_ev = checks._text_mirror_from_doc(doc, side, geometry)
+    glyph = checks._glyph_mirror_from_doc(doc, glyph_reference, "顶层" if top else "底层",
+                                        geometry.points, geometry.bands)
+    combined = _combine_mirror_issues(side, pos, text, glyph)
+    if combined:
+        evidence = ""
+    elif glyph is not None:
+        evidence = f"{glyph[1]}；{checks._x_region_label(doc, visible_points=geometry.points)}"
+    else:
+        evidence = f"{pos_ev}；{text_ev}"
+    board_kind, board_ev = (checks._board_orientation_from_doc(doc, board_ref, geometry.bands)
+                            if board_ref is not None else (None, board_reason))
+    if board_ev:
+        if combined:
+            combined[0].message += f"；{board_ev}"
+        else:
+            evidence += f"；{board_ev}"
+    issues = list(combined)
+    if board_kind is not None and board_kind != ("同向" if top else "镜像"):
+        extra = Issue(rule, f"板向与工艺要求相反（{board_ev}）")
+        combined = [extra] + combined
+        issues.append(extra)
+    return issues, _detail(CHECK_NAMES[rule], combined, evidence)
 
 
 def _jg_checks(doc, path, connector_mode: bool,
               connector_target: bool | None = None,
               glyph_reference=None, board_ref=None,
               board_reason="", board_width=None, pins=None) -> tuple[list[Issue], list[CheckDetail]]:
-    """DXF 的检查项明细：按触发条件执行，不执行的项写明原因。"""
+    """CT/CB、YM、EMI 和 GKO 查实心与整板，其余类型仅查重线。
+    GKO 免查重线，连片模式下的目标 GKO 查连接位；CT/CB、YM 等文字层另查镜像和打散。
+    """
     issues: list[Issue] = []
     details: list[CheckDetail] = []
     full_scope = _jg_full_scope(path)
@@ -284,75 +280,15 @@ def _jg_checks(doc, path, connector_mode: bool,
         issues += dup_issues
         details.append(_detail(CHECK_NAMES["dup"], dup_issues, dup_ev))
 
-    if full_scope and _is_bottom(path.name):
-        pos, pos_ev = checks._mirror_from_doc(doc, visible_points=geometry.points)
-        text, text_ev = checks._bottom_text_mirror_from_doc(doc, geometry=geometry)
-        glyph = checks._bottom_glyph_mirror_from_doc(
-            doc, glyph_reference, visible_points=geometry.points, text_bands=geometry.bands)
-        combined = _combine_bottom_issues(pos, text, glyph)
-        issues += combined
-        if glyph is not None:
-            glyph_issues, glyph_ev = glyph
-            if glyph_issues:
-                evidence = ""
-            else:
-                evidence = f"{glyph_ev}；{checks._x_region_label(doc, visible_points=geometry.points)}"
-        elif combined:
-            evidence = ""
-        elif text_ev.startswith("文字标记缺失"):
-            evidence = f"{pos_ev}；{text_ev}"
-        elif geometry.bands:
-            evidence = f"{pos_ev}；{text_ev}"
+    for side, rule, applies, skip in (
+            ("bottom", "mirror", _is_bottom(path.name), "非底层文件，不检查底层镜像"),
+            ("top", "ct_mirror", _is_top(path.stem), "非顶层文件（CT/YM-1），不检查顶层镜像")):
+        if full_scope and applies:
+            found, detail = _run_mirror_check(doc, side, geometry, glyph_reference, board_ref, board_reason)
+            issues.extend(found)
+            details.append(detail)
         else:
-            # 有图形但识别不出点阵字带时，不把位置判据描述成“文字方向正常”
-            evidence = f"{pos_ev}；未识别到点阵字带，仅按位置判定"
-        board_kind, board_ev = (checks._board_orientation_from_doc(doc, board_ref, geometry.bands)
-                                if board_ref is not None else (None, board_reason))
-        if board_ev:
-            if combined:
-                combined[0].message = combined[0].message + f"；{board_ev}"
-            else:
-                evidence = (evidence + "；" if evidence else "") + board_ev
-        if board_kind is not None and board_kind != "镜像":
-            extra = Issue("mirror", f"板向与工艺要求相反（{board_ev}）")
-            combined.insert(0, extra)
-            issues.append(extra)
-        details.append(_detail(CHECK_NAMES["mirror"], combined, evidence))
-    elif not full_scope:
-        details.append(_detail(CHECK_NAMES["mirror"], [], skip_reason="该 JG 类型只检查重线"))
-    else:
-        details.append(_detail(CHECK_NAMES["mirror"], [], skip_reason="非底层文件，不检查底层镜像"))
-
-    if full_scope and _is_top(path.stem):
-        pos, pos_ev = checks._ct_mirror_from_doc(doc, visible_points=geometry.points)
-        text, text_ev = checks._ct_text_mirror_from_doc(doc, geometry=geometry)
-        glyph = checks._bottom_glyph_mirror_from_doc(
-            doc, glyph_reference, "顶层", geometry.points, geometry.bands)
-        if glyph is not None:
-            glyph_issues, glyph_ev = glyph
-            combined = glyph_issues
-            evidence = "" if combined else f"{glyph_ev}；{checks._x_region_label(doc, visible_points=geometry.points)}"
-        else:
-            combined = _combine_ct_issues(pos, text)
-            evidence = f"{pos_ev}；{text_ev}" if not combined else ""
-        issues += combined
-        board_kind, board_ev = (checks._board_orientation_from_doc(doc, board_ref, geometry.bands)
-                                if board_ref is not None else (None, board_reason))
-        if board_ev:
-            if combined:
-                combined[0].message = combined[0].message + f"；{board_ev}"
-            else:
-                evidence = (evidence + "；" if evidence else "") + board_ev
-        if board_kind is not None and board_kind != "同向":
-            extra = Issue("ct_mirror", f"板向与工艺要求相反（{board_ev}）")
-            combined.insert(0, extra)
-            issues.append(extra)
-        details.append(_detail(CHECK_NAMES["ct_mirror"], combined, evidence))
-    elif not full_scope:
-        details.append(_detail(CHECK_NAMES["ct_mirror"], [], skip_reason="该 JG 类型只检查重线"))
-    else:
-        details.append(_detail(CHECK_NAMES["ct_mirror"], [],
-                               skip_reason="非顶层文件（CT/YM-1），不检查顶层镜像"))
+            details.append(_detail(CHECK_NAMES[rule], [], skip_reason=skip if full_scope else "该 JG 类型只检查重线"))
 
     if full_scope and _is_text_target(path.stem):
         text_break, text_break_ev = checks._text_break_from_doc(doc, geometry=geometry)
@@ -453,13 +389,14 @@ _RESULT_CACHE_LIMIT = 256
 #
 # 线程安全：ScanController 保证同一时间最多一个扫描线程（ui/scan_controller.py），
 # 缓存的读写都在该线程内完成，所以普通 OrderedDict 即可，不需要加锁。
-_result_cache = OrderedDict()
+_result_cache = LRUCache(_RESULT_CACHE_LIMIT)
 
 
 def _pin_board_size(pins):
+    # 只用整板尺度的孔距推算尺寸，孔心距两侧板边的余量都要加回。
     spans = checks._pin_spans(pins)
-    if spans is not None and spans[0] >= 225.0:
-        return round(spans[0] + 5.0, 3), round(spans[1] + 5.0, 3)
+    if spans is not None and spans[0] >= config.BOARD_PIN_MIN_SPAN:
+        return round(spans[0] + config.BOARD_PIN_EDGE_TOTAL, 3), round(spans[1] + config.BOARD_PIN_EDGE_TOTAL, 3)
     return None
 
 
@@ -545,7 +482,6 @@ def _cached_result(key):
     if hit.kind == "jg" and hit.status == "bad" and hit.preview is None:
         del _result_cache[key]
         return None
-    _result_cache.move_to_end(key)
     return hit
 
 
@@ -554,9 +490,6 @@ def _store_result(key, result):
     if key is None:
         return
     _result_cache[key] = result
-    _result_cache.move_to_end(key)
-    while len(_result_cache) > _RESULT_CACHE_LIMIT:
-        _result_cache.popitem(last=False)
 
 
 def check_items(items, connector_mode: bool = False, preview_dir: Path | None = None,
@@ -668,7 +601,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
                 res.status = _status(issues)
                 res.checks = [_detail(CHECK_NAMES["gerber"], issues, evidence)]
             else:
-                if "FR4" in path.name.upper():
+                if checks.is_fr4_drill(path.name):
                     res.status = "ok"
                     res.checks = [CheckDetail(CHECK_NAMES["drill"], "skip", reason="局部补强钻带不查比例")]
                 else:
@@ -704,7 +637,7 @@ def check_items(items, connector_mode: bool = False, preview_dir: Path | None = 
 
 
 def scan_and_check(root: str, connector_mode: bool = False, preview_dir: Path | None = None,
-                   minutes=None, board_width: float = 250.0, progress_cb=None,
+                   minutes=None, board_width: float = config.BOARD_WIDTH, progress_cb=None,
                    cancel_check=None) -> list[FileResult]:
     minutes = _validate_minutes(minutes)
     cutoff = None if minutes is None else time.time() - minutes * 60

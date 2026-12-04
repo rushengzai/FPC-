@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections import Counter, defaultdict
-from functools import lru_cache
+from collections import Counter
 from pathlib import Path
 
 import config
@@ -52,15 +51,10 @@ def _ensure_gerbonara_moire_support() -> None:
 _ensure_gerbonara_moire_support()
 
 FILL_TYPES = config.FILL_TYPES
-RATIO_RE = re.compile(r"X\+(\d+(?:\.\d+)?)Y\+(\d+(?:\.\d+)?)", re.IGNORECASE)
-# 通用涨缩声明。钻带允许单轴、负值和任意轴顺序，Gerber 字符菲林也复用
-# 同一组 token 解析，但保留上面的 RATIO_RE 兼容旧调用方的两个捕获组。
 AXIS_RATIO_RE = re.compile(
     r"(?:(?<![a-z])|(?<=\d))([xy])([+-]\d+(?:\.\d+)?)(?!\d)",
     re.IGNORECASE,
 )
-GAP_MIN = config.CONNECTOR_GAP_MIN
-GAP_MAX = config.CONNECTOR_GAP_MAX
 
 
 # ------------------------------------------------------------------ 工具

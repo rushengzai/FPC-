@@ -9,11 +9,11 @@ import config
 from ..models import Issue
 from ..scanner import layer_tokens
 from .geom import UnionFind, iter_grid_pairs
-from .dxf_io import GAP_MAX, GAP_MIN, _entity_hidden, _parse_error, load_dxf
+from .dxf_io import _entity_hidden, _parse_error, load_dxf
 
 
 # ------------------------------------------------------------------ 6 连接位
-GAP_CELL = 0.5  # mm，端点网格边长；大于 GAP_MAX，相邻 3×3 桶即可覆盖全部可能配对
+GAP_CELL = 0.5  # mm，端点网格边长；大于 config.CONNECTOR_GAP_MAX，相邻 3×3 桶即可覆盖全部可能配对
 
 # 连片模式下，连接位尺寸只用于判定是否需要人工复核。标准尺寸仍由
 # ``config.CONNECTOR_GAP_MIN/MAX`` 控制，扫描范围放宽到常见的 0.02~5mm。
@@ -216,6 +216,7 @@ def _endpoints_by_layer_meta(doc):
 
 
 def _endpoints_by_layer(doc):
+    # 兼容只读取端点的检查调用。
     """一次遍历模型空间，按图层收集轮廓实体端点：{layer: [((x1,y1),(x2,y2)), ...]}。"""
     return _endpoints_by_layer_meta(doc)[0]
 
@@ -223,13 +224,13 @@ def _endpoints_by_layer(doc):
 def _find_gaps(ents, lo=None, hi=None):
     """返回同一图层内的实体间断口：[(gx, gy, ent_a_index, ent_b_index)]。
 
-    端点按 GAP_CELL 网格分桶，只比较同桶和相邻 8 个桶；GAP_MAX < GAP_CELL，
-    距离在 [GAP_MIN, GAP_MAX] 内的两个端点必然落在 3×3 范围内，不会漏配。
+    端点按 GAP_CELL 网格分桶，只比较同桶和相邻 8 个桶；config.CONNECTOR_GAP_MAX < GAP_CELL，
+    距离在 [config.CONNECTOR_GAP_MIN, config.CONNECTOR_GAP_MAX] 内的两个端点必然落在 3×3 范围内，不会漏配。
     结果按端点序号排序，与逐对比较的旧实现顺序一致。
     lo/hi 可临时放宽范围（用于诊断连接位尺寸超差）。
     """
-    lo = GAP_MIN if lo is None else lo
-    hi = GAP_MAX if hi is None else hi
+    lo = config.CONNECTOR_GAP_MIN if lo is None else lo
+    hi = config.CONNECTOR_GAP_MAX if hi is None else hi
     eps = []
     for idx, (p1, p2) in enumerate(ents):
         eps.append((p1[0], p1[1], idx))
@@ -333,7 +334,7 @@ def _merged_connector_groups(by_layer, layers, closed_by_layer=None, include_sin
             if gi == gj:
                 continue
             d = math.hypot(x2 - x, y2 - y)
-            if GAP_MIN <= d <= GAP_MAX:
+            if config.CONNECTOR_GAP_MIN <= d <= config.CONNECTOR_GAP_MAX:
                 candidates.append((d, epos, epos2, (x + x2) / 2,
                                    (y + y2) / 2, gi, gj))
         for _d, epos, epos2, _mx, _my, _ga, _gb in candidates:
@@ -380,7 +381,7 @@ def _merged_connector_groups(by_layer, layers, closed_by_layer=None, include_sin
         if ly == ly2 or gi == gj or epos2 in paired_eps:
             continue
         d = math.hypot(x2 - x, y2 - y)
-        if not GAP_MIN <= d <= GAP_MAX:
+        if not config.CONNECTOR_GAP_MIN <= d <= config.CONNECTOR_GAP_MAX:
             continue
         ux, uy = (x2 - x) / d, (y2 - y) / d
         if (tangent[0] * ux + tangent[1] * uy < COLLINEAR_DOT_MIN
@@ -456,8 +457,7 @@ def _merged_connector_from_doc(doc, gko_path, meta=None):
         return None
     units, _gaps, ambiguous = _merged_connector_groups(by_layer, layers, closed)
     if ambiguous:
-        return [Issue("connector",
-                      "连接位配对有歧义：相关跨层单元存在多个候选端点对，无法确定唯一方案，需人工确认")], "", True
+        return [_ambiguous_connector_issue()], "", True
     if not units:
         return [Issue("connector", "合并 GKO 中没有找到跨图层构成的连片单元，不能连片出货")], "", False
     min_per_unit = config.CONNECTOR_MIN_PER_UNIT
@@ -466,7 +466,7 @@ def _merged_connector_from_doc(doc, gko_path, meta=None):
     if short:
         return [Issue("connector",
                       f"有 {len(short)} 个连片单元连接位不足 {min_per_unit} 个"
-                      f"（共 {len(units)} 个单元、{total} 个 {GAP_MIN:.2f}~{GAP_MAX:.2f}mm 断口）")], "", False
+                      f"（共 {len(units)} 个单元、{total} 个 {config.CONNECTOR_GAP_MIN:.2f}~{config.CONNECTOR_GAP_MAX:.2f}mm 断口）")], "", False
     dists = [d for u in units for d in u["dists"]]
     return [], (f"{len(units)} 个连片单元、{total} 个断口"
                 f"（{min(dists):.3f}~{max(dists):.3f}mm，平均 {total / len(units):.1f} 个/单元）"), False
@@ -510,19 +510,102 @@ def _single_layer_connector(ents, gaps, min_per_unit):
     units, avg = _estimate_units(len(comp_gaps), len(gaps))
     dists = [_pair_min_dist(ents[a], ents[b]) for _gx, _gy, a, b in gaps]
     if avg < min_per_unit:
-        return [Issue("connector",
-                      f"有连片单元连接位不足 {min_per_unit} 个"
-                      f"（共 {units} 个单元、{len(gaps)} 个断口，平均 {avg:.1f} 个/单元）")], units, dists, avg
+        return [_insufficient_connector_issue(units, len(gaps), avg)], units, dists, avg
     return [], units, dists, avg
 
 
+def _insufficient_connector_issue(units, gaps, avg=None):
+    average = "" if avg is None else f"，平均 {avg:.1f} 个/单元"
+    return Issue("connector", f"有连片单元连接位不足 {config.CONNECTOR_MIN_PER_UNIT} 个"
+                 f"（共 {units} 个单元、{gaps} 个断口{average}）")
+
+
+def _ambiguous_connector_issue():
+    return Issue("connector", "连接位配对有歧义：相关跨层单元存在多个候选端点对，无法确定唯一方案，需人工确认")
+
+
+def _check_merged_connector(doc, path, meta, flex_gaps, non_std):
+    merged = _merged_connector_from_doc(doc, path, meta)
+    if merged is None:
+        return None
+    issues, evidence, ambiguous = merged
+    if not issues and not non_std and len(flex_gaps) < config.CONNECTOR_MIN_PER_UNIT:
+        return [_insufficient_connector_issue(1, len(flex_gaps))], ""
+    # 孤立辅助层上的非标间隙不改变跨层连片单元的结论。
+    if ambiguous or not any(gap["layer_a"] != gap["layer_b"] for gap in non_std):
+        return issues, evidence
+    return None
+
+
+def _nonstandard_connector_review(flex_gaps, non_std):
+    min_gap = min(flex_gaps, key=lambda gap: gap["dist"])
+    max_gap = max(flex_gaps, key=lambda gap: gap["dist"])
+    distribution = Counter(round(gap["dist"], 3) for gap in flex_gaps)
+    dist_summary = "、".join(
+        f"{distance:.3f}mm×{count}"
+        for distance, count in distribution.most_common(5)
+    )
+    points = [min_gap["mid"]]
+    abnormal = sorted(
+        non_std,
+        key=lambda gap: min(
+            abs(gap["dist"] - config.CONNECTOR_GAP_MIN),
+            abs(gap["dist"] - config.CONNECTOR_GAP_MAX),
+        ),
+        reverse=True,
+    )
+    for gap in abnormal:
+        point = gap["mid"]
+        if point not in points:
+            points.append(point)
+        if len(points) >= 20:
+            break
+    return [Issue(
+        "error",
+        f"检测到 {len(flex_gaps)} 处连接位，存在非标准尺寸（最小 {min_gap['dist']:.3f}mm，"
+        f"最大 {max_gap['dist']:.3f}mm；主要分布：{dist_summary}），超出 "
+        f"{config.CONNECTOR_GAP_MIN:.2f}~{config.CONNECTOR_GAP_MAX:.2f}mm 标准范围，请人工复核是否符合标准",
+        points,
+    )], ""
+
+
+def _flex_connector_summary(gaps, label):
+    if len(gaps) < config.CONNECTOR_MIN_PER_UNIT:
+        return [_insufficient_connector_issue(1, len(gaps))], ""
+    distances = [gap["dist"] for gap in gaps]
+    return [], f"{label}、{len(gaps)} 个断口（{min(distances):.3f}~{max(distances):.3f}mm）"
+
+
+def _check_single_layer_connector(layer, ents, gaps, scan):
+    issues, units, dists, avg = _single_layer_connector(ents, gaps, config.CONNECTOR_MIN_PER_UNIT)
+    if issues:
+        return issues, ""
+    return [], (f"扫描图层：{scan}；使用 {layer} 层；{units} 个连片单元、{len(gaps)} 个断口"
+                f"（{min(dists):.3f}~{max(dists):.3f}mm，平均 {avg:.1f} 个/单元）")
+
+
+def _check_multi_layer_connector(active_layers, valid, by_layer, closed, flex_gaps, scan):
+    layers = [layer for layer in active_layers if by_layer.get(layer)]
+    units, _, ambiguous = _merged_connector_groups(by_layer, layers, closed, include_single=True)
+    if ambiguous:
+        return [_ambiguous_connector_issue()], ""
+    if not units:
+        if not valid:
+            return _flex_connector_summary(flex_gaps, f"{len(active_layers)} 个图层")
+        names = "、".join(layer for layer, _, _ in valid)
+        return [Issue("connector", f"合并 GKO 中没有找到连片单元（有效图层：{names}），不能连片出货")], ""
+    total = sum(unit["gaps"] for unit in units)
+    count, avg = _estimate_units(len(units), total)
+    if avg < config.CONNECTOR_MIN_PER_UNIT:
+        return [_insufficient_connector_issue(count, total, avg)], ""
+    dists = [d for unit in units for d in unit["dists"]] or [gap["dist"] for gap in flex_gaps]
+    prefix = f"扫描图层：{scan}；使用 {len(active_layers)} 个有效图层（{'、'.join(active_layers)}）；" if valid else ""
+    return [], (f"{prefix}{count} 个连片单元、{total} 个断口"
+                f"（{min(dists):.3f}~{max(dists):.3f}mm，平均 {avg:.1f} 个/单元）")
+
+
 def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> tuple[list[Issue], str]:
-    """空图层先报无法判定，有实体却无柔性断口则不能连片。
-    无编号多层 GKO 优先核算跨层单元，保留歧义与孤立辅助层的处理。
-    确认参与判定的非标断口转人工复核，并定位最小间隙。
-    余下标准断口按单层分量或多层连通单元估算连接位数。
-    所有路径使用本次读取的端点，避免重复扫描模型空间。
-    """
+    """先识别参与检查的图层和物理断口，再按跨层、非标、标准路径判定。"""
     if doc is None:
         return _parse_error(dxf_error, "无法解析 GKO"), ""
     stats, by_layer, closed = _connector_stats(doc)
@@ -554,127 +637,20 @@ def _connector_from_doc(doc, dxf_error=None, gko_path=None) -> tuple[list[Issue]
                if gap["dist"] < config.CONNECTOR_GAP_MIN
                or gap["dist"] > config.CONNECTOR_GAP_MAX]
     path = gko_path or Path("")
-    stem = path.stem.lower()
-    numbered = bool(layer_tokens(stem) & {"gko1", "gko2", "gko3"})
-    merged = None
-    if not numbered:
-        merged = _merged_connector_from_doc(doc, path, (by_layer, closed))
-        if merged is not None and not merged[0]:
-            if not non_std:
-                if len(flex_gaps) < config.CONNECTOR_MIN_PER_UNIT:
-                    return [Issue(
-                        "connector",
-                        f"有连片单元连接位不足 {config.CONNECTOR_MIN_PER_UNIT} 个"
-                        f"（共 1 个单元、{len(flex_gaps)} 个断口）",
-                    )], ""
-                return merged[:2]
-        elif merged is not None and (not non_std
-                                     or merged[2]):
-            return merged[:2]
-        if merged is not None and non_std:
-            cross_non_std = [gap for gap in non_std
-                             if gap["layer_a"] != gap["layer_b"]]
-            if not cross_non_std:
-                return merged[:2]
+    if not layer_tokens(path.stem.lower()) & {"gko1", "gko2", "gko3"}:
+        merged = _check_merged_connector(doc, path, (by_layer, closed), flex_gaps, non_std)
+        if merged is not None:
+            return merged
     if non_std:
-        min_gap = min(flex_gaps, key=lambda gap: gap["dist"])
-        max_gap = max(flex_gaps, key=lambda gap: gap["dist"])
-        distribution = Counter(round(gap["dist"], 3) for gap in flex_gaps)
-        dist_summary = "、".join(
-            f"{distance:.3f}mm×{count}"
-            for distance, count in distribution.most_common(5)
-        )
-        points = [min_gap["mid"]]
-        abnormal = sorted(
-            non_std,
-            key=lambda gap: min(
-                abs(gap["dist"] - config.CONNECTOR_GAP_MIN),
-                abs(gap["dist"] - config.CONNECTOR_GAP_MAX),
-            ),
-            reverse=True,
-        )
-        for gap in abnormal:
-            point = gap["mid"]
-            if point not in points:
-                points.append(point)
-            if len(points) >= 20:
-                break
-        return [Issue(
-            "error",
-            f"检测到 {len(flex_gaps)} 处连接位，存在非标准尺寸（最小 {min_gap['dist']:.3f}mm，"
-            f"最大 {max_gap['dist']:.3f}mm；主要分布：{dist_summary}），超出 "
-            f"{config.CONNECTOR_GAP_MIN:.2f}~{config.CONNECTOR_GAP_MAX:.2f}mm 标准范围，请人工复核是否符合标准",
-            points,
-        )], ""
-
-    scan = "；".join(f"{ly}: {len(ents)} 实体/{len(gaps)} 断口"
-                     for ly, ents, gaps in stats)
-    valid = [ly for ly, ents, gaps in stats if ly in active_layers and ents and gaps]
-    min_per_unit = config.CONNECTOR_MIN_PER_UNIT
-    if not valid:
-        # ARC 或带 bulge 的折线不在旧统计表中。标准尺寸仍可按扫描出的
-        # 物理断口核验，避免把支持的新实体类型当成“无连接位”。
-        if len(active_layers) == 1:
-            if len(flex_gaps) < min_per_unit:
-                return [Issue("connector",
-                              f"有连片单元连接位不足 {min_per_unit} 个"
-                              f"（共 1 个单元、{len(flex_gaps)} 个断口）")], ""
-            return [], (f"使用 {active_layers[0]} 层；1 个连片单元、{len(flex_gaps)} 个断口"
-                        f"（{min(gap['dist'] for gap in flex_gaps):.3f}~"
-                        f"{max(gap['dist'] for gap in flex_gaps):.3f}mm）")
-        group_layers = [ly for ly in active_layers if ly in by_layer and by_layer[ly]]
-        units, _groups, ambiguous = _merged_connector_groups(
-            by_layer, group_layers, closed, include_single=True) if group_layers else ([], [], False)
-        if ambiguous:
-            return [Issue("connector",
-                          "连接位配对有歧义：相关跨层单元存在多个候选端点对，无法确定唯一方案，需人工确认")], ""
-        if not units:
-            if len(flex_gaps) < min_per_unit:
-                return [Issue("connector",
-                              f"有连片单元连接位不足 {min_per_unit} 个"
-                              f"（共 1 个单元、{len(flex_gaps)} 个断口）")], ""
-            return [], (f"{len(active_layers)} 个图层、{len(flex_gaps)} 个断口"
-                        f"（{min(gap['dist'] for gap in flex_gaps):.3f}~"
-                        f"{max(gap['dist'] for gap in flex_gaps):.3f}mm）")
-        total = sum(unit["gaps"] for unit in units)
-        dists = [distance for unit in units for distance in unit["dists"]]
-        if not dists:
-            dists = [gap["dist"] for gap in flex_gaps]
-        unit_count, avg = _estimate_units(len(units), total)
-        if avg < min_per_unit:
-            return [Issue("connector",
-                          f"有连片单元连接位不足 {min_per_unit} 个"
-                          f"（共 {unit_count} 个单元、{total} 个断口，平均 {avg:.1f} 个/单元）")], ""
-        return [], (f"{unit_count} 个连片单元、{total} 个断口"
-                    f"（{min(dists):.3f}~{max(dists):.3f}mm，平均 {avg:.1f} 个/单元）")
+        return _nonstandard_connector_review(flex_gaps, non_std)
+    scan = "；".join(f"{ly}: {len(ents)} 实体/{len(gaps)} 断口" for ly, ents, gaps in stats)
+    valid = [(ly, ents, gaps) for ly, ents, gaps in stats if ly in active_layers and ents and gaps]
     if len(valid) == 1:
-        layer = valid[0]
-        ents = by_layer[layer]
-        gaps = next(g for ly, _e, g in stats if ly == layer)
-        issues, units, dists, avg = _single_layer_connector(ents, gaps, min_per_unit)
-        if issues:
-            return issues, ""
-        return [], (f"扫描图层：{scan}；使用 {layer} 层；{units} 个连片单元、{len(gaps)} 个断口"
-                    f"（{min(dists):.3f}~{max(dists):.3f}mm，平均 {avg:.1f} 个/单元）")
-    group_layers = [ly for ly in active_layers if ly in by_layer and by_layer[ly]]
-    units, gaps, ambiguous = _merged_connector_groups(
-        by_layer, group_layers, closed, include_single=True)
-    if ambiguous:
-        return [Issue("connector",
-                      "连接位配对有歧义：相关跨层单元存在多个候选端点对，无法确定唯一方案，需人工确认")], ""
-    if not units:
-        return [Issue("connector",
-                      f"合并 GKO 中没有找到连片单元（有效图层：{'、'.join(valid)}），不能连片出货")], ""
-    total = sum(u["gaps"] for u in units)
-    unit_count, avg = _estimate_units(len(units), total)
-    dists = [d for u in units for d in u["dists"]]
-    if avg < min_per_unit:
-        return [Issue("connector",
-                      f"有连片单元连接位不足 {min_per_unit} 个"
-                      f"（共 {unit_count} 个单元、{total} 个断口，平均 {avg:.1f} 个/单元）")], ""
-    return [], (f"扫描图层：{scan}；使用 {len(active_layers)} 个有效图层（{'、'.join(active_layers)}）；"
-                f"{unit_count} 个连片单元、{total} 个断口"
-                f"（{min(dists):.3f}~{max(dists):.3f}mm，平均 {avg:.1f} 个/单元）")
+        return _check_single_layer_connector(*valid[0], scan)
+    if not valid and len(active_layers) == 1:
+        return _flex_connector_summary(flex_gaps, f"使用 {active_layers[0]} 层；1 个连片单元")
+    return _check_multi_layer_connector(active_layers, valid, by_layer, closed, flex_gaps, scan)
+
 
 def check_connector(gko_path: Path) -> list[Issue]:
     doc, exc = load_dxf(gko_path)

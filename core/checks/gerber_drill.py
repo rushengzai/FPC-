@@ -456,16 +456,24 @@ def _is_ratio_file(name: str) -> bool:
     return parse_drill_ratio(name) is not None
 
 
+def is_fr4_drill(name: str) -> bool:
+    return "FR4" in name.upper()
+
+
+def strip_ratio_tokens(name: str) -> str:
+    return AXIS_RATIO_RE.sub("", Path(name).stem).strip()
+
+
 def _drill_lot(name: str) -> str:
     """取料号：去掉比例标记后、第一个空格前的部分（大小写不敏感）。"""
-    stem = re.sub(r"(?:(?<![a-z])|(?<=\d))[xy][+-]\d+(?:\.\d+)?", "", Path(name).stem, flags=re.IGNORECASE).strip()
+    stem = strip_ratio_tokens(name)
     m = re.match(r"(\S+)", stem)
     return (m.group(1) if m else stem).upper()
 
 
 def _drill_base_stem(name: str) -> str:
     """去掉比例标记后的文件名主干，用于优先选择同名 1:1 文件。"""
-    return re.sub(r"(?:(?<![a-z])|(?<=\d))[xy][+-]\d+(?:\.\d+)?", "", Path(name).stem, flags=re.IGNORECASE).strip().lower()
+    return strip_ratio_tokens(name).lower()
 
 
 def _drl_root(path: Path) -> Path:
@@ -492,7 +500,7 @@ def _find_drill_base(path: Path, all_drill: list[Path]) -> Path | None:
     for other in all_drill or []:
         if _same_path(other, path):
             continue
-        if _is_ratio_file(other.name) or "FR4" in other.name.upper():
+        if _is_ratio_file(other.name) or is_fr4_drill(other.name):
             continue
         if _drill_lot(other.name) != lot:
             continue
@@ -570,13 +578,13 @@ def drill_ratio_factors(name: str) -> tuple[float, float] | None:
 
 
 def _drill_pin_holes(path: Path):
-    """复用同一文件指纹的孔位快照，优先取接近 2.01mm 的四角定位孔。"""
+    """兼容独立读取定位孔的调用，复用同一文件指纹的孔位快照，优先取接近 2.01mm 的四角定位孔。"""
     st = path.stat()
     return _drill_scan_cached(str(path), st.st_mtime_ns, st.st_size)[3]
 
 
 def _pin_spans(pins):
-    """返回四角定位孔矩形的宽边、高边及兼容的宽边字段。"""
+    """返回四角定位孔矩形的宽边和高边。"""
 
     rects = board_array._find_pin_rectangles(pins)
     if not rects:
@@ -585,15 +593,15 @@ def _pin_spans(pins):
     all_spans = {span for span, _ in rects}
     guided = {span for span, guides in rects if guides >= 1}
     candidates = guided or all_spans
-    standard_spans = [span for span in candidates if 225.0 <= span <= 280.0]
+    standard_spans = [span for span in candidates if config.BOARD_PIN_MIN_SPAN <= span <= 280.0]
     select_width = max if guided else min
     width_span = select_width(standard_spans or candidates)
     other_spans = [span for span in all_spans if abs(span - width_span) > 0.05]
     height_span = max(other_spans, default=width_span)
-    return width_span, height_span, width_span
+    return width_span, height_span
 
 
-def _linear_factor(base, actual, axis):
+def _linear_factor(base, actual):
     if len(base) < 2:
         return 1.0
     mean_b = sum(base) / len(base)
@@ -607,7 +615,7 @@ def _linear_factor(base, actual, axis):
 def check_drill(path: Path, all_drill: list[Path], board_width: float | None = None,
                 ref_board_size: tuple[float, float] | None = None) -> tuple[list[Issue], str]:
     name = path.name
-    if "FR4" in name.upper():
+    if is_fr4_drill(name):
         return [], ""  # 局部补强钻带不查比例（明细里标记为不适用）
     try:
         pins = []
@@ -624,13 +632,13 @@ def check_drill(path: Path, all_drill: list[Path], board_width: float | None = N
         spans = _pin_spans(pins) if board_width is not None else None
         if board_width is not None and spans:
             # 两侧孔心距边各 2.5mm。1:1 跨度允许 0.008mm，以识别误加的小幅涨缩。
-            expected = float(board_width) - 5.0
-            actual, other, _ = spans
+            expected = float(board_width) - config.BOARD_PIN_EDGE_TOTAL
+            actual, other = spans
             if abs(actual - expected) > 0.008:
                 return [Issue("ratio", f"1:1 钻带板宽或比例异常：定位孔宽边跨度实测 {actual:.3f}mm，1:1 要求 {expected:.3f}mm（疑似误加涨缩或板宽不符）")], ""
             if ref_board_size:
-                expected_h = float(ref_board_size[1]) - 5.0
-                if abs(other - expected_h) > 0.008 and abs(other - (float(ref_board_size[0]) - 5.0)) > 0.008:
+                expected_h = float(ref_board_size[1]) - config.BOARD_PIN_EDGE_TOTAL
+                if abs(other - expected_h) > 0.008 and abs(other - (float(ref_board_size[0]) - config.BOARD_PIN_EDGE_TOTAL)) > 0.008:
                     return [Issue("ratio", f"1:1 钻带高边定位孔跨度异常：实测 {other:.3f}mm，参考要求 {expected_h:.3f}mm")], ""
             return [], f"1:1 定位孔宽边跨度 {actual:.3f}mm，满足 {expected:.3f}mm 要求"
         xmin, _ymin, xmax, _ymax = bbox
@@ -653,13 +661,13 @@ def check_drill(path: Path, all_drill: list[Path], board_width: float | None = N
         spans = _pin_spans(pins)
         if not spans:
             return [Issue("error", f"无法判定：找不到同料号（{_drill_lot(name)}）的 1:1 钻带作基准，需人工确认")], ""
-        width_span, height_span, _ = spans
+        width_span, height_span = spans
         exp_dx, exp_dy, label = parsed
         fx, fy = factors
         if ref_board_size:
-            base_w, base_h = ref_board_size[0] - 5.0, ref_board_size[1] - 5.0
+            base_w, base_h = ref_board_size[0] - config.BOARD_PIN_EDGE_TOTAL, ref_board_size[1] - config.BOARD_PIN_EDGE_TOTAL
         elif board_width is not None:
-            base_w = float(board_width) - 5.0
+            base_w = float(board_width) - config.BOARD_PIN_EDGE_TOTAL
             estimate = height_span / max(fy, 1e-9)
             base_h = round(estimate) if abs(estimate - round(estimate)) <= 0.05 else estimate
         else:
@@ -699,8 +707,8 @@ def check_drill(path: Path, all_drill: list[Path], board_width: float | None = N
     base_y = [base_holes[bi][1] for bi, _ri, _d in pairs]
     actual_x = [holes[ri][0] for _bi, ri, _d in pairs]
     actual_y = [holes[ri][1] for _bi, ri, _d in pairs]
-    actual_dx = (_linear_factor(base_x, actual_x, "x") - 1.0) * 10000.0
-    actual_dy = (_linear_factor(base_y, actual_y, "y") - 1.0) * 10000.0
+    actual_dx = (_linear_factor(base_x, actual_x) - 1.0) * 10000.0
+    actual_dy = (_linear_factor(base_y, actual_y) - 1.0) * 10000.0
     x_span = max(base_x) - min(base_x) if base_x else 0.0
     y_span = max(base_y) - min(base_y) if base_y else 0.0
     coeff_bad = ((x_span >= 100.0 and abs(actual_dx - exp_dx) > DRILL_RATIO_TOL_10K) or

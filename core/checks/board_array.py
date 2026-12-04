@@ -22,7 +22,6 @@ from .dxf_io import (
 # ------------------------------------------------------------------ 3 整板（DXF）
 BOARD_PIN_RADIUS_MIN = 0.95
 BOARD_PIN_RADIUS_MAX = 1.05
-BOARD_PIN_EDGE = 2.5
 BOARD_WIDTH_SUSPECT = 300.0
 
 
@@ -428,7 +427,7 @@ def _board_edge_pin_points(doc, pins=None):
     """返回可靠板边定位孔组，供阵列检查排除工艺边孔。"""
     if pins is None:
         pins = _pins_from_doc(doc)
-    candidates = _find_pin_rectangle_records(pins, min_span=225.0, tol=0.05)
+    candidates = _find_pin_rectangle_records(pins, min_span=config.BOARD_PIN_MIN_SPAN, tol=0.05)
     if not candidates:
         return set()
     _span, _guides, a, b, c, _d = max(candidates, key=lambda item: (item[0], item[1]))
@@ -440,7 +439,7 @@ def _board_edge_pin_points(doc, pins=None):
     height = math.hypot(c[0] - ax, c[1] - ay)
     # 工艺边上的辅助孔可能比四角定位孔再向板内偏移数毫米，按定位孔中心
     # 向内扩展 3mm 覆盖这段工艺边，仍远小于正常板内阵列的间距。
-    edge_margin = BOARD_PIN_EDGE + 3.0
+    edge_margin = config.BOARD_PIN_EDGE + 3.0
     excluded = set()
     edge_candidates = list(pins)
     # 工艺边孔的半径不一定是 1.0mm。阵列检查只需排除位于已确认板边带内的
@@ -476,7 +475,7 @@ def _board_width_from_pins(doc, pins=None):
         pins = _pins_from_doc(doc)
     if len(pins) < 4:
         return None, "", "absent"
-    rects = [r for r in _find_pin_rectangles(pins) if r[0] >= 225.0]
+    rects = [r for r in _find_pin_rectangles(pins) if r[0] >= config.BOARD_PIN_MIN_SPAN]
     if not rects:
         return None, "未找到整板定位孔组（四角定位孔跨度不足），板宽无法从本图确认", "inconsistent"
     spans = sorted({r[0] for r in rects})
@@ -489,9 +488,9 @@ def _board_width_from_pins(doc, pins=None):
             return None, (f"定位孔候选冲突（跨度 {listed}mm），板宽无法从本图确认"), "inconsistent"
     else:
         span = spans[0]
-    width = span + 2 * BOARD_PIN_EDGE
+    width = span + config.BOARD_PIN_EDGE_TOTAL
     return width, (f"按定位孔中心距还原板宽 {width:.2f}mm"
-                   f"（四角孔距 {span:.2f}mm，孔径约 1.0mm，边距 {BOARD_PIN_EDGE:.2f}mm）"), "ok"
+                   f"（四角孔距 {span:.2f}mm，孔径约 1.0mm，边距 {config.BOARD_PIN_EDGE:.2f}mm）"), "ok"
 
 
 def _board_from_doc(doc, dxf_error=None, board_width=None,

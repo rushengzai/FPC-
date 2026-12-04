@@ -6,6 +6,7 @@ import copy
 import os
 import tempfile
 from dataclasses import dataclass
+import config
 from pathlib import Path
 from typing import Tuple
 
@@ -124,7 +125,7 @@ def make_plan(path: Path, spacing_x: float = 2.0, spacing_y: float = 2.0,
     if spacing_x < 0 or spacing_y < 0 or margin < 0:
         raise NestingError("间距和余量不能为负数")
     width, height, _source, _extents = source_data if source_data is not None else inspect_source(Path(path))
-    usable_width = 250.0 - margin * 2
+    usable_width = config.BOARD_WIDTH - margin * 2
     if usable_width <= 0 or width > usable_width + 1e-6:
         raise NestingError("图形宽度超过可用宽度，无法排一行")
     columns = int((usable_width + spacing_x + 1e-9) // (width + spacing_x))
@@ -147,7 +148,7 @@ def make_plan(path: Path, spacing_x: float = 2.0, spacing_y: float = 2.0,
         rows = 1
         board_height = height + margin * 2
     return NestingPlan(Path(path), width, height, margin, spacing_x, spacing_y,
-                       250.0, board_height, columns, rows, columns * rows,
+                       config.BOARD_WIDTH, board_height, columns, rows, columns * rows,
                        bool(mirrored))
 
 
@@ -243,14 +244,14 @@ def _add_hollow_solid(msp, entity, dx, dy, mirrored, mirror_sum):
                        dxfattribs={"layer": str(entity.dxf.get("layer", "0"))})
 
 
-def _add_frame(msp, height, mirrored):
+def _add_frame(msp, width, height, mirrored):
     # FRAME 与定位孔一起生成，导出校验依赖这里固定的 1 个框和 5 个孔。
-    points = [(0, 0), (250, 0), (250, height), (0, height)]
+    points = [(0, 0), (width, 0), (width, height), (0, height)]
     msp.add_lwpolyline(points, close=True, dxfattribs={"layer": "FRAME"})
     # (237, 5) 是防呆孔。模板孔半径为 1.5mm，检测成品四角定位孔采用约 1.0mm。
-    holes = [(5, 5), (245, 5), (5, height - 5), (245, height - 5), (237, 5)]
+    holes = [(5, 5), (width - 5, 5), (5, height - 5), (width - 5, height - 5), (width - 13, 5)]
     if mirrored:
-        holes = [(250 - x, y) for x, y in holes]
+        holes = [(width - x, y) for x, y in holes]
     for x, y in holes:
         msp.add_circle((x, y), 1.5, dxfattribs={"layer": "FRAME"})
 
@@ -263,7 +264,7 @@ def build_document(plan: NestingPlan, source_data=None):
     if not doc.layers.has_entry("FRAME"):
         doc.layers.new("FRAME")
     msp = doc.modelspace()
-    _add_frame(msp, plan.board_height, plan.mirrored)
+    _add_frame(msp, plan.board_width, plan.board_height, plan.mirrored)
     occupied_width = plan.columns * width + max(0, plan.columns - 1) * plan.spacing_x
     occupied_height = plan.rows * height + max(0, plan.rows - 1) * plan.spacing_y
     x_offset = (plan.board_width - occupied_width) / 2.0

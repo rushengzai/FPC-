@@ -19,6 +19,10 @@ DEFAULT = {
 
 # ---- 判定参数（集中配置） ----
 BOARD_WIDTH = 250.0
+BOARD_WIDTH_OPTIONS = (250.0, 260.0)
+BOARD_PIN_MIN_SPAN = 225.0
+BOARD_PIN_EDGE = 2.5
+BOARD_PIN_EDGE_TOTAL = 2 * BOARD_PIN_EDGE
 BOARD_MIN_WIDTH = 230.0
 DRILL_1TO1_RANGE = (244.0, 250.0)
 CONNECTOR_GAP_MIN = 0.30
@@ -45,7 +49,6 @@ def _config_path() -> Path:
 
 
 NOTIFY_MODES = ("balloon", "dialog", "off")
-_ALLOWED_NOTIFY = NOTIFY_MODES
 
 
 def _validated(raw: dict) -> dict:
@@ -61,7 +64,7 @@ def _validated(raw: dict) -> dict:
     if isinstance(auto, bool):
         data["auto_start"] = auto
     notify = raw.get("notify")
-    if notify in _ALLOWED_NOTIFY:
+    if notify in NOTIFY_MODES:
         data["notify"] = notify
     seen = raw.get("seen_intro_versions")
     if isinstance(seen, list):

@@ -82,9 +82,9 @@ class TestReferenceReuse(unittest.TestCase):
             cache.clear()
             self.addCleanup(cache.clear)
             for index in range(128):
-                service._reference_put(cache, index, [])
-            self.assertEqual(service._reference_get(cache, 0), [])
-            service._reference_put(cache, 128, [])
+                cache.put(index, [])
+            self.assertEqual(cache.get(0), [])
+            cache.put(128, [])
             self.assertEqual(len(cache), 128)
             self.assertIn(0, cache)
             self.assertNotIn(1, cache)

@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 import ezdxf
+import config
 
 from core import checks
 from core.render import render_dxf
@@ -685,7 +686,7 @@ class TestConnectorGapIndex(unittest.TestCase):
                 if a == b:
                     continue
                 d = math.hypot(x2 - x1, y2 - y1)
-                if checks.GAP_MIN <= d <= checks.GAP_MAX:
+                if config.CONNECTOR_GAP_MIN <= d <= config.CONNECTOR_GAP_MAX:
                     gaps.append(((x1 + x2) / 2, (y1 + y2) / 2, a, b))
         return gaps
 

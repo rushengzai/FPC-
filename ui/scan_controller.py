@@ -11,6 +11,7 @@ from pathlib import Path
 
 from PySide2.QtCore import QObject, QThread, Signal
 
+import config
 from core.service import ScanCancelledError, check_items, scan_and_check
 
 
@@ -24,7 +25,7 @@ class Worker(QObject):
     cancelled = Signal(int)
 
     def __init__(self, root=None, connector=False, minutes=None, preview_dir=None, items=None,
-                 scan_id=0, board_width=250.0):
+                 scan_id=0, board_width=config.BOARD_WIDTH):
         super().__init__()
         self.root = root
         self.connector = connector

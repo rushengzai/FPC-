@@ -56,25 +56,30 @@ def check_solid(path: Path) -> list[Issue]:
 
 
 # ------------------------------------------------------------------ 2 底层镜像
-def _mirror_from_doc(doc, dxf_error=None, visible_points=None) -> tuple[list[Issue], str]:
+def _position_mirror_from_doc(doc, side="bottom", dxf_error=None, visible_points=None):
     if doc is None:
         return _parse_error(dxf_error), ""
-    xs = []
-    ys = []
-    try:
-        for x, y in (_visible_points(doc) if visible_points is None else visible_points):
-            xs.append(x)
-            ys.append(y)
-    except Exception as exc:
-        return [Issue("error", f"读取实体失败：{exc}")], ""
-    if not xs:
+    points = _visible_points(doc) if visible_points is None else visible_points
+    if not points:
         return [Issue("error", "文件里没有可识别的图形")], ""
-    center = (sum(xs) / len(xs), sum(ys) / len(ys))
-    if max(xs) <= config.MIRROR_TOL:
+    xs = [p[0] for p in points]
+    center = (sum(xs) / len(xs), sum(y for _, y in points) / len(xs))
+    left = max(xs) <= config.MIRROR_TOL
+    right = min(xs) >= -config.MIRROR_TOL
+    if side == "top":
+        if left:
+            return [Issue("ct_mirror", "顶层资料被镜像了（图形在 0 的左侧）", [center])], ""
+        if right:
+            return [], "位置判定正常（图形在 x 轴正区）"
+        return [Issue("ct_mirror", "顶层资料镜像异常（图形跨越 x=0）", [center])], ""
+    if left:
         return [], "位置判定正常（图形在 x 轴负区）"
-    if min(xs) >= -config.MIRROR_TOL:
-        return [Issue("mirror", "底层资料没有做 x 轴镜像（图形在 0 的右侧）", [center])], ""
-    return [Issue("mirror", "镜像异常：图形跨越 x=0 两侧", [center])], ""
+    message = "底层资料没有做 x 轴镜像（图形在 0 的右侧）" if right else "镜像异常：图形跨越 x=0 两侧"
+    return [Issue("mirror", message, [center])], ""
+
+
+def _mirror_from_doc(doc, dxf_error=None, visible_points=None):
+    return _position_mirror_from_doc(doc, "bottom", dxf_error, visible_points)
 
 
 def check_mirror(path: Path) -> list[Issue]:
@@ -83,22 +88,8 @@ def check_mirror(path: Path) -> list[Issue]:
 
 
 # ------------------------------------------------------------------ 2b CT 位置镜像
-def _ct_mirror_from_doc(doc, dxf_error=None, visible_points=None) -> tuple[list[Issue], str]:
-    if doc is None:
-        return _parse_error(dxf_error), ""
-    try:
-        points = _visible_points(doc) if visible_points is None else visible_points
-    except Exception as exc:
-        return [Issue("error", f"读取实体失败：{exc}")], ""
-    if not points:
-        return [Issue("error", "文件里没有可识别的图形")], ""
-    xs = [p[0] for p in points]
-    center = (sum(xs) / len(xs), sum(p[1] for p in points) / len(points))
-    if max(xs) <= config.MIRROR_TOL:
-        return [Issue("ct_mirror", "顶层资料被镜像了（图形在 0 的左侧）", [center])], ""
-    if min(xs) < -config.MIRROR_TOL:
-        return [Issue("ct_mirror", "顶层资料镜像异常（图形跨越 x=0）", [center])], ""
-    return [], "位置判定正常（图形在 x 轴正区）"
+def _ct_mirror_from_doc(doc, dxf_error=None, visible_points=None):
+    return _position_mirror_from_doc(doc, "top", dxf_error, visible_points)
 
 
 def check_ct_mirror(path: Path) -> list[Issue]:
@@ -154,18 +145,24 @@ def _text_marker_xs(doc, geometry=None):
     return [point[0] for point in bands[0]["points"]], all_xs
 
 
-def _ct_text_mirror_from_doc(doc, geometry=None) -> tuple[list[Issue], str]:
-    """顶层文字标记（0.2mm 小圆拼接的料号字）正常位于图形右侧；跑到左侧说明整图被镜像。"""
+def _text_mirror_from_doc(doc, side="bottom", geometry=None):
     text_xs, all_xs = _text_marker_xs(doc, geometry)
     if not text_xs:
         return [], "文字标记缺失，仅按位置判定"
-    bbox_center = (min(all_xs) + max(all_xs)) / 2
-    text_center = sum(text_xs) / len(text_xs)
-    if text_center < bbox_center - 5.0:
-        return [Issue("ct_text_mirror",
-                      "顶层资料文字标记被镜像（料号文字跑到图形左侧）",
-                      [(text_center, 0.0)])], ""
-    return [], "文字判定正常（料号文字在图形右侧）"
+    center = sum(text_xs) / len(text_xs)
+    offset = center - (min(all_xs) + max(all_xs)) / 2
+    # 料号相对板中心留 5mm 判定余量，避免居中或略偏的文字误报。
+    if side == "top":
+        if offset < -5.0:
+            return [Issue("ct_text_mirror", "顶层资料文字标记被镜像（料号文字跑到图形左侧）", [(center, 0)])], ""
+        return [], "文字判定正常（料号文字在图形右侧）"
+    if offset > 5.0:
+        return [Issue("bottom_text_mirror", "底层资料文字标记未镜像（料号文字跑到图形右侧）", [(center, 0)])], ""
+    return [], "文字判定正常（料号文字在图形左侧）"
+
+
+def _ct_text_mirror_from_doc(doc, geometry=None):
+    return _text_mirror_from_doc(doc, "top", geometry)
 
 
 def check_ct_text_mirror(path: Path) -> list[Issue]:
@@ -176,18 +173,8 @@ def check_ct_text_mirror(path: Path) -> list[Issue]:
 
 
 # ------------------------------------------------------------------ 2d 底层文字镜像
-def _bottom_text_mirror_from_doc(doc, geometry=None) -> tuple[list[Issue], str]:
-    """底层文字标记（0.2mm 小圆拼接的料号字）正常位于图形左侧；跑到右侧说明整图没镜像。"""
-    text_xs, all_xs = _text_marker_xs(doc, geometry)
-    if not text_xs:
-        return [], "文字标记缺失，仅按位置判定"
-    bbox_center = (min(all_xs) + max(all_xs)) / 2
-    text_center = sum(text_xs) / len(text_xs)
-    if text_center > bbox_center + 5.0:
-        return [Issue("bottom_text_mirror",
-                      "底层资料文字标记未镜像（料号文字跑到图形右侧）",
-                      [(text_center, 0.0)])], ""
-    return [], "文字判定正常（料号文字在图形左侧）"
+def _bottom_text_mirror_from_doc(doc, geometry=None):
+    return _text_mirror_from_doc(doc, "bottom", geometry)
 
 
 def _marker_centers(doc):
@@ -431,6 +418,7 @@ def _split_glyph_characters(points):
         return [list(points)]
     step = sorted(steps)[len(steps) // 2]
     band_h = max(y for _x, y in points) - min(y for _x, y in points)
+    # 用 1.45 倍点距和 0.22 倍字高取较大者，避免把字符内的笔画间隙误切开。
     gap_thr = max(step * 1.45, band_h * 0.22)
     groups = []
     current = []
@@ -476,6 +464,7 @@ def _classify_glyph_pose(points, mirror, rot):
     decoded = []
     f1s = []
     dists = []
+    # 样本标定：0.85 才计入可辨朝向的字符，0.88 计入高置信匹配。
     chiral_x_hits = 0
     chiral_y_hits = 0
     for norm in valid:
@@ -497,6 +486,7 @@ def _classify_glyph_pose(points, mirror, rot):
     avg_f1 = sum(f1s) / len(f1s)
     avg_dist = sum(dists) / len(dists)
     exact_ratio = sum(1 for f1 in f1s if f1 >= 0.88) / len(f1s)
+    # 样本标定的综合分：平均覆盖和高置信字符占比加权，扣除模板距离。
     score = 0.55 * avg_f1 + 0.45 * exact_ratio - 0.6 * avg_dist
     return {
         "score": score,
@@ -620,7 +610,7 @@ def _match_ratio(source, target, tol=0.01):
     return hits / len(source)
 
 
-def _bottom_glyph_mirror_from_doc(doc, reference=None, label="底层", visible_points=None, text_bands=None):
+def _glyph_mirror_from_doc(doc, reference=None, label="底层", visible_points=None, text_bands=None):
     """按单图手性、配对参考、人工复核三级链判定字形镜像。"""
     if doc is None:
         return None
@@ -710,6 +700,8 @@ def _bottom_glyph_mirror_from_doc(doc, reference=None, label="底层", visible_p
 
 
 # ------------------------------------------------------------------ 2e 文字打散
+_bottom_glyph_mirror_from_doc = _glyph_mirror_from_doc
+
 def _text_insert_point(e):
     """TEXT/MTEXT 的插入点（WCS）；取不到时返回 None。"""
     try:
@@ -824,10 +816,6 @@ def _glyph_geometry(points, radius):
             or _nearest_neighbor_median(points) > max(1.2, 6.0 * radius)):
         return None
     return box, horizontal, vertical, tilted, theta
-
-
-def _cluster_has_glyph_geometry(points, radius):
-    return _glyph_geometry(points, radius) is not None
 
 
 def _band_candidate(points, radius, board):
