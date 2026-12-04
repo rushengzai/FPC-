@@ -4,3 +4,5 @@ ezdxf==1.1.4
 gerbonara==0.13.0
 matplotlib==3.7.5
 pyinstaller==5.13.2
+openpyxl==3.1.2
+et-xmlfile==1.1.0

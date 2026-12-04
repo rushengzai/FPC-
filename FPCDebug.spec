@@ -7,13 +7,13 @@ a = Analysis(
     pathex=['.'],
     binaries=[],
     datas=[('assets', 'assets')],
-    hiddenimports=['PySide2.QtQml', 'PySide2.QtQuick', 'PySide2.QtQuickControls2'],
+    hiddenimports=['PySide2.QtQml', 'PySide2.QtQuick', 'PySide2.QtQuickControls2',
+                   'openpyxl', 'sqlite3'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
     excludes=[],
     noarchive=False,
-    optimize=0,
 )
 a.datas.extend(Tree('ui/qml', prefix='ui/qml'))
 pyz = PYZ(a.pure)

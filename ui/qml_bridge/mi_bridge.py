@@ -1,0 +1,387 @@
+from __future__ import annotations
+
+import logging
+import re
+import sqlite3
+from functools import wraps
+
+from PySide2.QtCore import QObject, Property, Signal, Slot
+from PySide2.QtWidgets import QFileDialog
+
+from core.mi import MiError, MiStorage, pack_io, synthesizer
+from core.mi.models import (
+    json_text, mapping, normalize_aux, normalize_bom_items, normalize_document,
+    parse_json, required, resequence_steps, rows,
+)
+
+
+logger = logging.getLogger(__name__)
+_CANCELLED = {"ok": False, "error": "", "data": {"cancelled": True}}
+
+
+def _action(method):
+    @wraps(method)
+    def run(self, *args):
+        try:
+            data = method(self, *args)
+            if data is _CANCELLED:
+                return json_text(data)
+            return json_text({"ok": True, "error": "", "data": data})
+        except Exception as exc:
+            message = self._report_error(exc)
+            return json_text({"ok": False, "error": message, "data": None})
+    return run
+
+
+class MiBridge(QObject):
+    adminStateChanged = Signal()
+    libraryChanged = Signal()
+    documentsChanged = Signal()
+    errorOccurred = Signal(str)
+    noticeOccurred = Signal(str)
+
+    def __init__(self, parent=None, *, db_path=None):
+        super().__init__(parent)
+        self._db_path = db_path
+        self._storage = None
+        self._closed = False
+        self._is_admin = False
+        self._library = {}
+        self._library_json = "{}"
+        self._documents_json = "[]"
+        self._document_filters = ("", "")
+
+    def _report_error(self, exc):
+        if isinstance(exc, MiError):
+            message = str(exc)
+        else:
+            logger.exception("MI 流程卡操作失败")
+            if isinstance(exc, sqlite3.Error):
+                message = f"MI 数据库操作失败：{exc}"
+            elif isinstance(exc, OSError):
+                message = f"MI 文件操作失败：{exc}"
+            else:
+                message = "MI 操作失败，请查看应用日志"
+        self.errorOccurred.emit(message)
+        return message
+
+    def _database(self):
+        if self._closed:
+            raise MiError("MI 数据库已关闭")
+        if self._storage is None:
+            storage = MiStorage(self._db_path)
+            try:
+                library = storage.library_snapshot()
+                library_json = json_text(library)
+                documents_json = json_text(storage.list_documents(*self._document_filters))
+            except BaseException:
+                storage.close()
+                raise
+            self._storage = storage
+            self._library = library
+            self._library_json = library_json
+            self._documents_json = documents_json
+        return self._storage
+
+    def initialize(self):
+        try:
+            self._database()
+        except Exception as exc:
+            self._report_error(exc)
+
+    def shutdown(self):
+        self._closed = True
+        if self._storage is not None:
+            try:
+                self._storage.close()
+            except sqlite3.Error as exc:
+                self._report_error(exc)
+            finally:
+                self._storage = None
+
+    @Property(bool, notify=adminStateChanged)
+    def isAdmin(self):
+        return self._is_admin
+
+    @Property(str, notify=libraryChanged)
+    def libraryVersion(self):
+        if self._storage is None and not self._closed:
+            self.initialize()
+        return self._library.get("library_version", "")
+
+    @Property(str, notify=libraryChanged)
+    def libraryJson(self):
+        if self._storage is None and not self._closed:
+            self.initialize()
+        return self._library_json
+
+    @Property(str, notify=documentsChanged)
+    def documentsJson(self):
+        if self._storage is None and not self._closed:
+            self.initialize()
+        return self._documents_json
+
+    def _require_admin(self):
+        if not self._is_admin:
+            raise MiError("仅管理端可执行此操作")
+
+    def _refresh_library(self):
+        self._library = self._database().library_snapshot()
+        self._library_json = json_text(self._library)
+        self.libraryChanged.emit()
+
+    def _refresh_documents(self):
+        documents = self._database().list_documents(*self._document_filters)
+        self._documents_json = json_text(documents)
+        self.documentsChanged.emit()
+        return documents
+
+    @Slot(str, str, result=str)
+    @_action
+    def loginAdmin(self, username, password):
+        if not self._database().authenticate(username.strip(), password):
+            raise MiError("管理员账号或密码不正确")
+        self._is_admin = True
+        self.adminStateChanged.emit()
+        return {"isAdmin": True}
+
+    @Slot(result=str)
+    @_action
+    def logoutAdmin(self):
+        self._is_admin = False
+        self.adminStateChanged.emit()
+        return {"isAdmin": False}
+
+    @Slot(str, str, result=str)
+    @_action
+    def changeAdminPassword(self, old_pwd, new_pwd):
+        self._require_admin()
+        self._database().change_password(old_pwd, new_pwd)
+        self.noticeOccurred.emit("管理员密码已更新")
+        return {}
+
+    @Slot(result=str)
+    @Slot(str, result=str)
+    @Slot(str, str, result=str)
+    @_action
+    def refreshDocuments(self, keyword="", board_type=""):
+        self._document_filters = (keyword, board_type)
+        return self._refresh_documents()
+
+    @Slot(str, result=str)
+    @_action
+    def loadDocument(self, doc_id):
+        return self._database().load_document(doc_id)
+
+    @Slot(str, result=str)
+    @_action
+    def saveDocument(self, doc_json):
+        doc = self._database().save_document(parse_json(doc_json, "MI 单据"))
+        self._refresh_documents()
+        return doc
+
+    @Slot(str, result=str)
+    @_action
+    def deleteDocument(self, doc_id):
+        self._database().delete_document(doc_id)
+        self._refresh_documents()
+        return {}
+
+    @Slot(str, str, result=str)
+    @_action
+    def duplicateDocument(self, doc_id, new_model_no):
+        doc = self._database().duplicate_document(doc_id, new_model_no)
+        self._refresh_documents()
+        return doc
+
+    @Slot(str, result=str)
+    @_action
+    def generateDraft(self, wizard_json):
+        library = self._database().library_snapshot()
+        return synthesizer.generate_draft(library, parse_json(wizard_json, "新建向导"))
+
+    @Slot(str, result=str)
+    @_action
+    def syncAuxCards(self, doc_json):
+        doc = mapping(parse_json(doc_json, "MI 单据"), "MI 单据")
+        types = {row["key"]: row for row in self._database().library_snapshot()["material_types"]}
+        return synthesizer.sync_aux_cards(
+            normalize_bom_items(doc.get("bom_items", [])), rows(doc, "aux_cards", normalize_aux), types
+        )
+
+    @Slot(str, result=str)
+    @_action
+    def resequenceSteps(self, steps_json):
+        return resequence_steps(parse_json(steps_json, "主工序列表"))
+
+    @Slot(str, str, str, result=str)
+    @_action
+    def previewSynthesis(self, board_type, material_counts_json, customer_code):
+        library = self._database().library_snapshot()
+        counts = parse_json(material_counts_json, "物料份数")
+        return synthesizer.synthesize_process(library, board_type, counts, customer_code)
+
+    def _save_record(self, catalog, raw):
+        if catalog != "local_modules":
+            self._require_admin()
+        row = self._database().save_record(catalog, parse_json(raw, "库记录"))
+        self._refresh_library()
+        return row
+
+    def _delete_record(self, catalog, key):
+        if catalog != "local_modules":
+            self._require_admin()
+        self._database().delete_record(catalog, key)
+        self._refresh_library()
+        return {}
+
+    @Slot(str, result=str)
+    @_action
+    def saveLocalModule(self, module_json):
+        return self._save_record("local_modules", module_json)
+
+    @Slot(str, result=str)
+    @_action
+    def deleteLocalModule(self, module_id):
+        return self._delete_record("local_modules", module_id)
+
+    @Slot(str, result=str)
+    @_action
+    def saveMaterialType(self, type_json):
+        return self._save_record("material_types", type_json)
+
+    @Slot(str, result=str)
+    @_action
+    def deleteMaterialType(self, key):
+        return self._delete_record("material_types", key)
+
+    @Slot(str, result=str)
+    @_action
+    def saveOfficialMaterial(self, material_json):
+        return self._save_record("official_materials", material_json)
+
+    @Slot(str, result=str)
+    @_action
+    def deleteOfficialMaterial(self, material_id):
+        return self._delete_record("official_materials", material_id)
+
+    @Slot(str, result=str)
+    @_action
+    def saveParamDictItem(self, item_json):
+        return self._save_record("param_dict_items", item_json)
+
+    @Slot(str, result=str)
+    @_action
+    def deleteParamDictItem(self, item_id):
+        return self._delete_record("param_dict_items", item_id)
+
+    @Slot(str, result=str)
+    @_action
+    def saveOfficialModule(self, module_json):
+        return self._save_record("official_modules", module_json)
+
+    @Slot(str, result=str)
+    @_action
+    def deleteOfficialModule(self, module_id):
+        return self._delete_record("official_modules", module_id)
+
+    @Slot(str, result=str)
+    @_action
+    def saveMaterialBinding(self, binding_json):
+        return self._save_record("material_bindings", binding_json)
+
+    @Slot(str, result=str)
+    @_action
+    def deleteMaterialBinding(self, binding_id):
+        return self._delete_record("material_bindings", binding_id)
+
+    @Slot(str, result=str)
+    @_action
+    def saveBoardFramework(self, framework_json):
+        return self._save_record("board_frameworks", framework_json)
+
+    @Slot(str, result=str)
+    @_action
+    def deleteBoardFramework(self, board_type):
+        return self._delete_record("board_frameworks", board_type)
+
+    @Slot(str, result=str)
+    @_action
+    def saveCustomerRule(self, rule_json):
+        return self._save_record("customer_rules", rule_json)
+
+    @Slot(str, result=str)
+    @_action
+    def deleteCustomerRule(self, customer_code):
+        return self._delete_record("customer_rules", customer_code)
+
+    def _export_pack(self, file_path):
+        result = pack_io.export_pack(self._database(), required(file_path, "数据包路径"))
+        self.noticeOccurred.emit("官方数据包已导出")
+        return result
+
+    @Slot(str, result=str)
+    @_action
+    def exportPackToPath(self, file_path):
+        self._require_admin()
+        return self._export_pack(file_path)
+
+    @Slot(result=str)
+    @_action
+    def chooseAndExportPack(self):
+        self._require_admin()
+        path, _ = QFileDialog.getSaveFileName(
+            None, "导出 MI 官方数据包", "xytd_mi_library.mipack.json", "MI 数据包 (*.mipack.json)"
+        )
+        if not path:
+            return _CANCELLED
+        if not path.lower().endswith(".mipack.json"):
+            path += ".mipack.json"
+        return self._export_pack(path)
+
+    @Slot(str, result=str)
+    @_action
+    def inspectPackFile(self, file_path):
+        return pack_io.inspect_pack(required(file_path, "数据包路径"))
+
+    @Slot(result=str)
+    @_action
+    def chooseAndInspectPack(self):
+        path, _ = QFileDialog.getOpenFileName(None, "选择 MI 官方数据包", "", "MI 数据包 (*.mipack.json)")
+        if not path:
+            return _CANCELLED
+        return pack_io.inspect_pack(path)
+
+    @Slot(str, result=str)
+    @_action
+    def importPackFromPath(self, file_path):
+        result = pack_io.import_pack(self._database(), required(file_path, "数据包路径"))
+        self._refresh_library()
+        self.noticeOccurred.emit("官方库已更新")
+        return result
+
+    def _export_excel(self, doc, file_path):
+        from core.mi.exporter import export_excel
+
+        path = export_excel(doc, required(file_path, "Excel 文件路径"))
+        self.noticeOccurred.emit("MI 流程卡已导出")
+        return {"file_path": path}
+
+    @Slot(str, str, result=str)
+    @_action
+    def exportExcelToPath(self, doc_json, file_path):
+        return self._export_excel(parse_json(doc_json, "MI 单据"), file_path)
+
+    @Slot(str, result=str)
+    @_action
+    def chooseAndExportExcel(self, doc_json):
+        doc = normalize_document(parse_json(doc_json, "MI 单据"))
+        model = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", doc["header"]["model_no"])
+        path, _ = QFileDialog.getSaveFileName(
+            None, "导出 MI 流程卡", f"{model}_MI流程卡.xlsx", "Excel 工作簿 (*.xlsx)"
+        )
+        if not path:
+            return _CANCELLED
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        return self._export_excel(doc, path)

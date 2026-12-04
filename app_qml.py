@@ -35,6 +35,8 @@ def create_engine(bridge: AppBridge) -> QQmlApplicationEngine:
     ctx.setContextProperty("fileModel", bridge.files)
     ctx.setContextProperty("filteredFileModel", bridge.filtered_files)
     ctx.setContextProperty("checkModel", bridge.checks)
+    bridge.mi.initialize()
+    ctx.setContextProperty("miBridge", bridge.mi)
     engine.load(QUrl.fromLocalFile(str(ROOT / "ui" / "qml" / "Main.qml")))
     return engine
 
@@ -201,6 +203,8 @@ def main() -> int:
         return qapp.exec_()
     finally:
         if shell is None:
+            if bridge is not None:
+                bridge.shutdown()
             guard.close()
 
 

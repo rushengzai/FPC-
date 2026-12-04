@@ -1,0 +1,173 @@
+from __future__ import annotations
+
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from PySide2.QtQml import QQmlApplicationEngine
+from PySide2.QtWidgets import QApplication
+
+from app_qml import create_engine
+from ui.qml_bridge import AppBridge, MiBridge
+
+
+_ADMIN_RECORDS = (
+    ("MaterialType", "test_type", {"key": "test_type", "name": "测试物料"}),
+    ("OfficialMaterial", "test_material", {
+        "id": "test_material", "material_type_key": "test_type", "name": "测试材料",
+    }),
+    ("ParamDictItem", "test_param", {"id": "test_param", "dict_key": "inks", "value": "测试油墨"}),
+    ("OfficialModule", "test_module", {
+        "id": "test_module", "name": "测试模块", "steps": [{"name": "测试工序"}], "scope": "local",
+    }),
+    ("MaterialBinding", "test_binding", {
+        "id": "test_binding", "material_type_key": "test_type", "module_id": "test_module",
+        "anchor_key": "etest",
+    }),
+    ("BoardFramework", "测试板类", {
+        "board_type": "测试板类", "display_name": "测试框架", "module_ids": ["test_module"],
+    }),
+    ("CustomerRule", "TEST", {
+        "customer_code": "TEST", "rules": [{
+            "action": "insert_module", "anchor_key": "etest", "module_id": "test_module",
+        }],
+    }),
+)
+
+
+class TestMiBridge(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.bridge = MiBridge(db_path=self.root / "mi_data.db")
+        self.addCleanup(self.bridge.shutdown)
+        self.pack = str(self.root / "official.mipack.json")
+
+    def _call(self, name, *args):
+        result = json.loads(getattr(self.bridge, name)(*args))
+        self.assertEqual(set(result), {"ok", "error", "data"})
+        if result["ok"]:
+            self.assertEqual(result["error"], "")
+        return result
+
+    def _ok(self, name, *args):
+        result = self._call(name, *args)
+        self.assertTrue(result["ok"], result["error"])
+        return result["data"]
+
+    def _fail(self, name, *args, reason):
+        result = self._call(name, *args)
+        self.assertFalse(result["ok"])
+        self.assertIsNone(result["data"])
+        self.assertIn(reason, result["error"])
+
+    def test_permission_boundary_all_admin_actions(self):
+        self.assertFalse(self.bridge.isAdmin)
+        for kind, key, record in _ADMIN_RECORDS:
+            self._fail(f"save{kind}", json.dumps(record), reason="仅管理端可执行此操作")
+            self._fail(f"delete{kind}", key, reason="仅管理端可执行此操作")
+        self._fail("exportPackToPath", self.pack, reason="仅管理端可执行此操作")
+        self._fail("chooseAndExportPack", reason="仅管理端可执行此操作")
+        self._fail("changeAdminPassword", "xytd1234", "new-pwd", reason="仅管理端可执行此操作")
+
+    def test_administrator_crud_and_signals(self):
+        admin_states, library_changes = [], []
+        self.bridge.adminStateChanged.connect(lambda: admin_states.append(self.bridge.isAdmin))
+        self.bridge.libraryChanged.connect(lambda: library_changes.append(self.bridge.libraryVersion))
+        self._fail("loginAdmin", "admin", "bad", reason="账号或密码不正确")
+        self._ok("loginAdmin", "admin", "xytd1234")
+        for kind, _, record in _ADMIN_RECORDS:
+            saved = self._ok(f"save{kind}", json.dumps(record))
+            if kind == "OfficialModule":
+                self.assertEqual(saved["scope"], "official")
+        self._fail("deleteBoardFramework", "通用基础", reason="默认板类")
+        self.assertEqual(self._ok("exportPackToPath", self.pack)["counts"]["customer_rules"], 4)
+        for kind, key, _ in reversed(_ADMIN_RECORDS):
+            self._ok(f"delete{kind}", key)
+        self._ok("changeAdminPassword", "xytd1234", "new-pwd")
+        self._ok("logoutAdmin")
+        self._fail("loginAdmin", "admin", "xytd1234", reason="账号或密码不正确")
+        self._ok("loginAdmin", "admin", "new-pwd")
+        self.assertEqual(admin_states, [True, False, True])
+        self.assertEqual(len(library_changes), 14)
+
+    def test_user_creation_edit_export_and_pack_import(self):
+        documents_changes = []
+        self.bridge.documentsChanged.connect(lambda: documents_changes.append(self.bridge.documentsJson))
+        self._ok("loginAdmin", "admin", "xytd1234")
+        self._ok("exportPackToPath", self.pack)
+        self._ok("logoutAdmin")
+        local = self._ok("saveLocalModule", json.dumps({
+            "name": "本地模块", "scope": "official", "steps": [{"name": "本地工序"}],
+        }))
+        self.assertEqual(local["scope"], "local")
+        self._fail("deleteLocalModule", "mod_cut", reason="找不到")
+
+        wizard = {"header": {"model_no": "TEST-1", "board_type": "双面板", "customer_code": "206"},
+                  "material_counts": {"emi_film": 2}}
+        draft = self._ok("generateDraft", json.dumps(wizard))
+        self.assertEqual(draft["id"], "")
+        self.assertEqual(len(draft["aux_cards"]), 2)
+        self.assertEqual(self._ok("syncAuxCards", json.dumps(draft)), draft["aux_cards"])
+        steps = self._ok("resequenceSteps", json.dumps(draft["process_steps"][1:3]))
+        self.assertEqual([step["seq_no"] for step in steps], [1, 2])
+        self.assertTrue(self._ok("previewSynthesis", "其他板类", "{}", "206")["used_fallback"])
+        saved = self._ok("saveDocument", json.dumps(draft))
+        self.assertEqual(self._ok("loadDocument", saved["id"]), saved)
+        self.assertEqual(self._ok("refreshDocuments", "206", "双面板")[0]["id"], saved["id"])
+        duplicated = self._ok("duplicateDocument", saved["id"], "TEST-2")
+        self._ok("deleteDocument", duplicated["id"])
+        self.assertEqual(len(documents_changes), 4)
+        self.assertEqual(json.loads(documents_changes[-1])[0]["id"], saved["id"])
+        xlsx = self.root / "导出.xlsx"
+        self.assertEqual(self._ok("exportExcelToPath", json.dumps(saved), str(xlsx))["file_path"], str(xlsx))
+        self.assertTrue(xlsx.is_file())
+        metadata = self._ok("inspectPackFile", self.pack)
+        self.assertEqual(self._ok("importPackFromPath", self.pack), metadata)
+        library = json.loads(self.bridge.libraryJson)
+        self.assertIn(local, library["process_modules"])
+        self.assertEqual(self.bridge.libraryVersion, metadata["library_version"])
+        self.assertEqual(self._ok("loadDocument", saved["id"]), saved)
+        self._ok("deleteLocalModule", local["id"])
+
+    def test_failures_and_dialog_cancellation_cross_as_json(self):
+        errors = []
+        self.bridge.errorOccurred.connect(errors.append)
+        self._fail("generateDraft", "[", reason="JSON")
+        self.assertTrue(errors)
+        self._ok("loginAdmin", "admin", "xytd1234")
+        with patch("ui.qml_bridge.mi_bridge.QFileDialog.getSaveFileName", return_value=("", "")) as dialog:
+            expected = {"ok": False, "error": "", "data": {"cancelled": True}}
+            self.assertEqual(self._call("chooseAndExportPack"), expected)
+            doc = json.dumps({"header": {"model_no": "M-1"}})
+            self.assertEqual(self._call("chooseAndExportExcel", doc), expected)
+            self.assertEqual(dialog.call_args.args[2], "M-1_MI流程卡.xlsx")
+        with patch("ui.qml_bridge.mi_bridge.QFileDialog.getOpenFileName", return_value=("", "")):
+            self.assertEqual(self._call("chooseAndInspectPack"), expected)
+
+    def test_application_context_and_slot_metadata(self):
+        db_path = self.root / "app_mi_data.db"
+        with patch.object(AppBridge, "_load_last_root"), patch("config.config_dir", return_value=self.root):
+            application = AppBridge(mi_db_path=db_path)
+        self.addCleanup(application.shutdown)
+        engine = QQmlApplicationEngine()
+        with patch("app_qml.QQmlApplicationEngine", return_value=engine), patch.object(engine, "load"):
+            with patch("app_qml.register_qml_types"):
+                self.assertIs(create_engine(application).rootContext().contextProperty("miBridge"), application.mi)
+        self.assertTrue(db_path.is_file())
+        meta = application.mi.metaObject()
+        for signature in ("refreshDocuments()", "refreshDocuments(QString)",
+                          "refreshDocuments(QString,QString)", "generateDraft(QString)",
+                          "exportExcelToPath(QString,QString)"):
+            self.assertGreaterEqual(meta.indexOfSlot(signature), 0, signature)
+        for name in ("libraryVersion", "libraryJson", "documentsJson", "isAdmin"):
+            self.assertTrue(meta.property(meta.indexOfProperty(name)).hasNotifySignal())
+        application.shutdown()
+        self.assertFalse(json.loads(application.mi.loadDocument("missing"))["ok"])

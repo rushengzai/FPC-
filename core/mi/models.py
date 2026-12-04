@@ -1,0 +1,385 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from string import Formatter
+from uuid import uuid4
+
+
+class MiError(ValueError):
+    """可直接显示在界面上的 MI 业务错误。"""
+
+
+HEADER_DEFAULTS = {
+    "company_name": "深圳市鑫盈通达电子科技有限公司",
+    "model_no": "", "board_type": "", "customer_code": "", "customer_name": "",
+    "customer_level": "", "stage": "样  品", "batch_type": "首批",
+    "rohs_hf": "RoHS         HF无卤", "lot_no": "", "card_no": "",
+    "order_qty": "", "cut_qty": "", "delivery_qty": "", "order_date": "",
+    "delivery_date": "", "author": "", "author_date": "", "reviewer": "",
+    "approver": "", "doc_code": "XYTD-QW-BD-68",
+}
+FEEDBACK_PROCESSES = ("钻孔", "电镀", "曝光+蚀刻", "贴合+压合", "丝印",
+                      "冲切", "装配", "电测", "品检")
+FEEDBACK_FIELDS = (
+    "date", "sample_countermeasure", "process_countermeasure",
+    "design_countermeasure", "design_date", "conclusion", "conclusion_date",
+    "sign_design", "sign_process", "sign_review",
+)
+STEP_FIELDS = ("description", "file_suffix", "extra_param", "remark")
+THIRD_STEP_FIELDS = ("op_type", "file_or_mold", "orientation")
+RULE_FIELDS = {"description", "extra_param", "remark"}
+
+
+def new_id():
+    return str(uuid4())
+
+
+def timestamp():
+    return datetime.now().isoformat(timespec="microseconds")
+
+
+def json_text(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+def parse_json(raw, label):
+    try:
+        def invalid_constant(value):
+            raise ValueError(value)
+        return json.loads(raw, parse_constant=invalid_constant)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise MiError(f"{label}不是有效的 JSON") from exc
+
+
+def mapping(value, label):
+    if not isinstance(value, dict):
+        raise MiError(f"{label}必须为对象")
+    return value
+
+
+def array(value, label):
+    if not isinstance(value, list):
+        raise MiError(f"{label}必须为列表")
+    return value
+
+
+def string(value, label):
+    if not isinstance(value, str):
+        raise MiError(f"{label}必须为文本")
+    return value
+
+
+def required(value, label):
+    value = string(value, label).strip()
+    if not value:
+        raise MiError(f"{label}不能为空")
+    return value
+
+
+def integer(value, label):
+    if type(value) is not int or not -(2 ** 63) <= value < 2 ** 63:
+        raise MiError(f"{label}必须为整数")
+    return value
+
+
+def boolean(value, label):
+    if type(value) is not bool:
+        raise MiError(f"{label}必须为是或否")
+    return value
+
+
+def text_fields(row, fields):
+    return {key: string(row.get(key, ""), key) for key in fields}
+
+
+def rows(row, key, normalize):
+    return [normalize(item) for item in array(row.get(key, []), key)]
+
+
+def identifier(row, key="id"):
+    value = string(row.get(key, ""), key).strip()
+    return value or new_id()
+
+
+def normalize_header(value):
+    row = mapping(value, "单据表头")
+    result = {key: string(row.get(key, default), key)
+              for key, default in HEADER_DEFAULTS.items()}
+    result["model_no"] = result["model_no"].strip()
+    result["customer_code"] = result["customer_code"].strip()
+    result["board_type"] = result["board_type"].strip()
+    return result
+
+
+def normalize_bom(value):
+    row = mapping(value, "BOM 物料")
+    result = text_fields(row, (
+        "material_type_key", "display_name", "material_name", "spec_type",
+        "thickness", "panel_size", "unit_usage", "remark",
+    ))
+    result["uid"] = identifier(row, "uid")
+    for key in ("is_custom_material", "has_lot_card"):
+        result[key] = boolean(row.get(key, False), key)
+    index = integer(row.get("instance_index", 1), "物料份数序号")
+    if index < 1:
+        raise MiError("物料份数序号必须大于零")
+    result["instance_index"] = index
+    return result
+
+
+def normalize_bom_items(value):
+    items = [normalize_bom(row) for row in array(value, "BOM 物料列表")]
+    if len({item["uid"] for item in items}) != len(items):
+        raise MiError("BOM 物料标识重复")
+    return items
+
+
+def _step_fields(value):
+    row = mapping(value, "工序")
+    return {
+        **text_fields(row, STEP_FIELDS),
+        "model_placeholder": boolean(row.get("model_placeholder", False), "型号占位"),
+    }
+
+
+def normalize_step(value, template=False):
+    row = mapping(value, "主工序")
+    sub_rows = []
+    for sub in array(row.get("sub_rows", []), "工序子行"):
+        normalized = _step_fields(sub)
+        if not template:
+            normalized["uid"] = identifier(sub, "uid")
+        sub_rows.append(normalized)
+
+    result = {
+        **_step_fields(row),
+        **text_fields(row, ("name", "anchor_key", "source_module_id")),
+        "is_customer_highlight": boolean(row.get("is_customer_highlight", False), "客户高亮"),
+        "sub_rows": sub_rows,
+    }
+    if not template:
+        result["uid"] = identifier(row, "uid")
+    return result
+
+
+def normalize_third_step(value):
+    return text_fields(mapping(value, "辅料加工工序"), THIRD_STEP_FIELDS)
+
+
+def normalize_aux(value):
+    row = mapping(value, "辅料 LOT 卡")
+    return {
+        **text_fields(row, ("bom_uid", "title", "code", "pi_ad_spec", "special_note")),
+        "uid": identifier(row, "uid"),
+        "third_steps": rows(row, "third_steps", normalize_third_step),
+    }
+
+
+def normalize_feedback(value):
+    row = mapping(value, "异常反馈单")
+    items = rows(row, "items", lambda item: text_fields(
+        mapping(item, "异常反馈工序"), ("process", "description", "signature")))
+    by_process = {item["process"]: item for item in items}
+    return {
+        **text_fields(row, FEEDBACK_FIELDS),
+        "items": [by_process.get(name, {"process": name, "description": "", "signature": ""})
+                  for name in FEEDBACK_PROCESSES],
+    }
+
+
+def resequence_steps(value):
+    result = []
+    for seq_no, raw in enumerate(array(value, "主工序列表"), 1):
+        step = normalize_step(raw)
+        step["seq_no"] = seq_no
+        result.append(step)
+    return result
+
+
+def normalize_document(value):
+    row = mapping(value, "MI 单据")
+    header = normalize_header(row.get("header", {}))
+    required(header["model_no"], "生产型号")
+    return {
+        **text_fields(row, ("id", "created_at", "updated_at")),
+        "header": header,
+        "bom_items": normalize_bom_items(row.get("bom_items", [])),
+        "process_steps": resequence_steps(row.get("process_steps", [])),
+        "aux_cards": rows(row, "aux_cards", normalize_aux),
+        "revisions": rows(row, "revisions", lambda item: text_fields(
+            mapping(item, "变更履历"), ("version", "content", "designer", "remark"))),
+        "feedback": normalize_feedback(row.get("feedback", {})),
+        "version": string(row.get("version", "A0"), "版本"),
+    }
+
+
+def one_of(value, choices, label):
+    value = string(value, label)
+    if value not in choices:
+        raise MiError(f"{label}无效")
+    return value
+
+
+def _sorted_record(row):
+    return {"sort_order": integer(row.get("sort_order", 0), "排序号")}
+
+
+def _material_type(row):
+    allow_multiple = boolean(row.get("allow_multiple", False), "允许多份")
+    count = integer(row.get("default_count", 0), "默认份数")
+    if count < 0 or (count > 1 and not allow_multiple):
+        raise MiError("默认份数超出物料类型允许范围")
+    record = {
+        "key": required(row.get("key", ""), "物料类型键"),
+        "name": required(row.get("name", ""), "物料类型名称"),
+        "allow_multiple": allow_multiple,
+        "default_count": count,
+        "has_lot_card": boolean(row.get("has_lot_card", False), "生成 LOT 卡"),
+        **text_fields(row, (
+            "default_third_op", "default_file_pattern", "default_single_file",
+            "default_orientation", "default_pi_ad", "default_panel_size", "default_unit_usage",
+        )),
+        "default_third_steps": rows(row, "default_third_steps", normalize_third_step),
+        **_sorted_record(row),
+    }
+    for pattern in [record["default_file_pattern"]] + [
+            step["file_or_mold"] for step in record["default_third_steps"]]:
+        try:
+            fields = list(Formatter().parse(pattern))
+        except ValueError as exc:
+            raise MiError("默认加工文件模板无效，请使用 {n} 表示份数序号") from exc
+        if any(field not in (None, "n") or spec or conversion
+               for _, field, spec, conversion in fields):
+            raise MiError("默认加工文件模板无效，请使用 {n} 表示份数序号")
+    return record
+
+
+def _material(row):
+    return {
+        "id": identifier(row),
+        "material_type_key": required(row.get("material_type_key", ""), "物料类型键"),
+        "name": required(row.get("name", ""), "材料名称"),
+        **text_fields(row, ("default_spec", "default_thickness")),
+        **_sorted_record(row),
+    }
+
+
+def _param(row):
+    return {
+        "id": identifier(row),
+        "dict_key": required(row.get("dict_key", ""), "参数字典键"),
+        "value": required(row.get("value", ""), "参数值"),
+        **_sorted_record(row),
+    }
+
+
+def _module(row, scope):
+    steps = rows(row, "steps", lambda step: normalize_step(step, template=True))
+    if not steps:
+        raise MiError("工艺模块至少需要一道工序")
+    anchor = string(row.get("anchor_key", ""), "模块锚点")
+    if anchor and not steps[0]["anchor_key"]:
+        steps[0]["anchor_key"] = anchor
+    return {
+        "id": identifier(row),
+        "name": required(row.get("name", ""), "工艺模块名称"),
+        "category": string(row.get("category", ""), "工艺模块分类"),
+        "anchor_key": anchor,
+        "steps": steps,
+        "scope": scope,
+        **_sorted_record(row),
+    }
+
+
+def _binding(row):
+    return {
+        "id": identifier(row),
+        "material_type_key": required(row.get("material_type_key", ""), "物料类型键"),
+        "module_id": required(row.get("module_id", ""), "工艺模块标识"),
+        "insert_position": one_of(row.get("insert_position", "after"),
+                                  ("before", "after"), "物料插入位置"),
+        "anchor_key": string(row.get("anchor_key", ""), "物料插入锚点"),
+        **_sorted_record(row),
+    }
+
+
+def _framework(row):
+    return {
+        "board_type": required(row.get("board_type", ""), "板类"),
+        "display_name": required(row.get("display_name", ""), "框架名称"),
+        "is_default": boolean(row.get("is_default", False), "默认框架"),
+        "module_ids": rows(row, "module_ids", lambda item: required(item, "工艺模块标识")),
+    }
+
+
+def _rule_action(value):
+    row = mapping(value, "客户规则动作")
+    action = one_of(row.get("action", ""), ("insert_module", "append_note", "override_param"),
+                    "客户规则动作")
+    result = {
+        "uid": identifier(row, "uid"),
+        "action": action,
+        "anchor_key": required(row.get("anchor_key", ""), "客户规则锚点"),
+        "position": one_of(row.get("position", "after"), ("before", "after"), "客户规则插入位置"),
+        "module_id": string(row.get("module_id", ""), "工艺模块标识"),
+        "target_field": string(row.get("target_field", ""), "客户规则目标字段") or "remark",
+        "text_payload": string(row.get("text_payload", ""), "客户规则内容"),
+    }
+    if action == "insert_module":
+        required(result["module_id"], "工艺模块标识")
+    else:
+        one_of(result["target_field"], RULE_FIELDS, "客户规则目标字段")
+    return result
+
+
+def _customer(row):
+    return {
+        "id": identifier(row),
+        "customer_code": required(row.get("customer_code", ""), "客户编码"),
+        "customer_label": string(row.get("customer_label", ""), "客户名称"),
+        "rules": rows(row, "rules", _rule_action),
+    }
+
+
+CATALOGS = {
+    "material_types": ("official_material_types", "key", _material_type),
+    "official_materials": ("official_materials", "id", _material),
+    "param_dict_items": ("official_param_dicts", "id", _param),
+    "official_modules": ("official_process_modules", "id", lambda row: _module(row, "official")),
+    "material_bindings": ("official_material_bindings", "id", _binding),
+    "board_frameworks": ("official_board_frameworks", "board_type", _framework),
+    "customer_rules": ("official_customer_rules", "customer_code", _customer),
+    "local_modules": ("local_process_modules", "id", lambda row: _module(row, "local")),
+}
+OFFICIAL_CATALOGS = tuple(key for key in CATALOGS if key != "local_modules")
+
+
+def normalize_record(catalog, value):
+    return CATALOGS[catalog][2](mapping(value, "库记录"))
+
+
+def record_key(catalog, row):
+    key = row[CATALOGS[catalog][1]]
+    return key.casefold() if catalog == "customer_rules" else key
+
+
+def validate_library(library):
+    types = {row["key"] for row in library["material_types"]}
+    modules = {row["id"] for row in library["official_modules"]}
+    if sum(row["is_default"] for row in library["board_frameworks"]) != 1:
+        raise MiError("官方库必须保留一个默认板类框架")
+    for key in ("official_materials", "material_bindings"):
+        for row in library[key]:
+            if row["material_type_key"] not in types:
+                raise MiError(f"物料类型不存在：{row['material_type_key']}")
+
+    referenced = {row["module_id"] for row in library["material_bindings"]}
+    for row in library["board_frameworks"]:
+        referenced.update(row["module_ids"])
+    for row in library["customer_rules"]:
+        referenced.update(rule["module_id"] for rule in row["rules"]
+                          if rule["action"] == "insert_module")
+    missing = sorted(referenced - modules)
+    if missing:
+        raise MiError(f"官方工艺模块不存在：{', '.join(missing)}")

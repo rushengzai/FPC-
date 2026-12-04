@@ -25,6 +25,7 @@ from core.lru import LRUCache
 from core import nesting, service, vector_scene
 from ui import status
 from ui.autostart import set_autostart
+from ui.qml_bridge.mi_bridge import MiBridge
 from ui.qml_bridge.models import CheckListModel, FileFilterProxyModel, FileListModel
 from ui.scan_controller import ScanController, Worker
 
@@ -97,8 +98,9 @@ class AppBridge(QObject):
     introAvailableChanged = Signal()
     scanProgressChanged = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, mi_db_path=None):
         super().__init__(parent)
+        self.mi = MiBridge(self, db_path=mi_db_path)
         self._scan_dir = ""
         self._shipping = "panel"
         self._board_width = float(config.BOARD_WIDTH)
@@ -823,3 +825,5 @@ class AppBridge(QObject):
             self._scans.wait_current_task(5000)
         except Exception:
             logger.exception("应用退出停止扫描线程失败")
+        finally:
+            self.mi.shutdown()

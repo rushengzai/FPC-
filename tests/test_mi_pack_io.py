@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import unittest
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from core.mi import MiError, MiStorage
+from core.mi.pack_io import _checksum, export_pack, import_pack, inspect_pack
+
+
+class TestMiPackIO(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.source = MiStorage(self.root / "admin.db")
+        self.target = MiStorage(self.root / "mi_data.db")
+        self.addCleanup(self.source.close)
+        self.addCleanup(self.target.close)
+        self.path = self.root / "official.mipack.json"
+
+    def test_export_is_official_only_and_import_keeps_local_data_and_backup(self):
+        self.source.change_password("xytd1234", "source-private-pwd")
+        self.target.change_password("xytd1234", "target-private-pwd")
+        self.source.save_record("local_modules", {"name": "来源机器本地工序", "steps": [{}]})
+        local = self.target.save_record("local_modules", {"name": "用户本地工序", "steps": [{}]})
+        saved = self.target.save_document({"header": {"model_no": "D1"}})
+        original = self.target.library_snapshot()
+        self.source.save_record("official_materials", {
+            "material_type_key": "emi_film", "name": "新电磁膜", "sort_order": -1,
+        })
+        module = self.source.save_record("official_modules", {"name": "新官方工序", "steps": [{}]})
+        self.source.save_record("board_frameworks", {
+            "board_type": "新板类", "display_name": "新板类框架", "module_ids": [module["id"]],
+        })
+        self.source.save_record("customer_rules", {"customer_code": "111", "customer_label": "新客户"})
+        self.source.save_record("param_dict_items", {"dict_key": "inks", "value": "新油墨"})
+
+        summary = export_pack(self.source, self.path)
+        raw = self.path.read_text(encoding="utf-8")
+        keys = set(json.loads(raw)["payload"])
+        self.assertEqual(keys, set(self.source.official_snapshot()))
+        for forbidden in ("来源机器本地工序", "admin_salt", "admin_hash", "source-private-pwd", "xytd1234"):
+            self.assertNotIn(forbidden, raw)
+        self.assertEqual(inspect_pack(self.path), summary)
+        self.assertEqual(import_pack(self.target, self.path), summary)
+        self.assertEqual(self.source.official_snapshot(), self.target.official_snapshot())
+        current = self.target.library_snapshot()
+        self.assertEqual(current["library_version"], summary["library_version"])
+        self.assertTrue(current["imported_at"])
+        self.assertEqual([row for row in current["process_modules"] if row["scope"] == "local"], [local])
+        self.assertEqual(self.target.load_document(saved["id"]), saved)
+        self.assertTrue(self.target.authenticate("admin", "target-private-pwd"))
+        self.assertFalse(self.target.authenticate("admin", "source-private-pwd"))
+        with closing(MiStorage(self.root / "mi_data.db.bak")) as backup:
+            self.assertEqual(backup.library_snapshot(), original)
+            self.assertEqual(backup.load_document(saved["id"]), saved)
+
+    def test_invalid_json_hash_version_and_missing_fallback_leave_database_untouched(self):
+        export_pack(self.source, self.path)
+        intact = self.path.read_text(encoding="utf-8")
+        original = self.target.library_snapshot()
+        bad_checksum = json.loads(intact)
+        bad_checksum["payload"]["material_types"][0]["name"] = "被篡改"
+        bad_schema = json.loads(intact)
+        bad_schema["schema_version"] = 42
+        missing_fallback = json.loads(intact)
+        for framework in missing_fallback["payload"]["board_frameworks"]:
+            framework["is_default"] = False
+        missing_fallback["sha256"] = _checksum(missing_fallback["payload"])
+        for raw, expected in (
+            ("{bad", "JSON"), (json.dumps(bad_checksum), "SHA256"),
+            (json.dumps(bad_schema), "版本"), (json.dumps(missing_fallback), "默认板类"),
+        ):
+            with self.subTest(expected=expected):
+                self.path.write_text(raw, encoding="utf-8")
+                with self.assertRaisesRegex(MiError, expected):
+                    import_pack(self.target, self.path)
+                self.assertEqual(self.target.library_snapshot(), original)
+        self.assertFalse((self.root / "mi_data.db.bak").exists())
+
+    def test_sqlite_failure_during_replacement_rolls_back_every_table(self):
+        self.source.save_record("material_types", {"key": "extra_type", "name": "新类型"})
+        export_pack(self.source, self.path)
+        original = self.target.library_snapshot()
+        with closing(sqlite3.connect(str(self.target.db_path))) as connection:
+            connection.execute("""
+                CREATE TRIGGER fail_customer_insert BEFORE INSERT ON official_customer_rules
+                BEGIN SELECT RAISE(ABORT, 'test insert failure'); END
+            """)
+        with self.assertRaisesRegex(MiError, "原有库未更新"):
+            import_pack(self.target, self.path)
+        self.assertTrue((self.root / "mi_data.db.bak").is_file())
+        self.assertEqual(self.target.library_snapshot(), original)
