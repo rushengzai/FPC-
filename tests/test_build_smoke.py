@@ -75,10 +75,33 @@ class TestBuildSmoke(unittest.TestCase):
         self.assertLess(init.index("DesktopAccountStatus()"), init.index("StopRunningApp()"))
         worker = script.split("function RunAsDesktopUser(", 1)[1].split("\nend;", 1)[0]
         self.assertLess(worker.index("exit 47"), worker.index("$hkcu="))
-        self.assertIn("if Code = 47 then Result := RunRestricted(App, Params)", worker)
-        restricted = script.split("function RunRestricted(", 1)[1].split("\nend;", 1)[0]
-        for check in ("SaferComputeTokenFromLevel", "LimitIntegrityToMedium(Token)"):
+        self.assertIn("if Code = 47 then Result := RunFiltered(App, Params)", worker)
+        self.assertNotIn("SaferCreateLevel", script)
+        token = script.split("function FilterDesktopToken(", 1)[1].split("\nend;", 1)[0]
+        self.assertIn("S-1-5-32-544", token)
+        self.assertIn("CreateRestrictedToken(Source, 1, 1, AdminGroup, 0, 0, 0, 0, Token)", token)
+        restricted = script.split("function RunFiltered(", 1)[1].split("\nend;", 1)[0]
+        for check in ("FilterDesktopToken(Token)", "LimitIntegrityToMedium(Token)"):
             self.assertLess(restricted.index(check), restricted.index("CreateProcessAsUser(Token,"))
+
+    def test_legacy_uninstaller_waits_for_completion_before_standard_fallback(self):
+        script = (ROOT / "build" / "installer.iss").read_text(encoding="utf-8-sig")
+        migration = script.split("function UninstallLegacyPerUserInstall()", 1)[1].split("\nend;", 1)[0]
+        sequence = ["$p.WaitForExit()", "$i -lt 50", "[Threading.Thread]::Sleep(200)",
+                    "if (!$standard -and ((TestLegacyKey)", "if ($standard) {",
+                    "RemovePackageTree $folder", "$hkcu.DeleteSubKeyTree($sub)"]
+        self.assertEqual(sorted(migration.index(part) for part in sequence),
+                         [migration.index(part) for part in sequence])
+        self.assertIn("$standard=$path.TrimEnd([char]92) -ieq $dir", migration)
+        self.assertIn("$k.Close(); return $true", migration)
+        self.assertIn("CheckAncestors $folder", migration)
+        self.assertIn("ReparsePoint", migration)
+        self.assertIn("$rel -eq ''_internal''", migration)
+        self.assertIn("''mi_data''", migration)
+        for package in ("shiboken2", "contourpy", "ezdxf", "fontTools", "kiwisolver", "matplotlib",
+                        "matplotlib.libs", "numpy", "PIL"):
+            self.assertIn("''%s''" % package, migration)
+        self.assertIn(r"unins[0-9]+\.(exe|dat)", migration)
 
     def test_tray_shutdown_requires_consent_and_filters_every_attempt_by_session(self):
         script = (ROOT / "build" / "installer.iss").read_text(encoding="utf-8-sig")

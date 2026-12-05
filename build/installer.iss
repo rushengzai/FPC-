@@ -205,9 +205,9 @@ begin
   Result := Result + '))';
 end;
 
-function SaferCreateLevel(Scope, Level, Flags: DWORD; var Handle: THandle; Reserved: NativeUInt): BOOL; external 'SaferCreateLevel@advapi32.dll stdcall';
-function SaferComputeTokenFromLevel(Level, Input: THandle; var Token: THandle; Flags: DWORD; Reserved: NativeUInt): BOOL; external 'SaferComputeTokenFromLevel@advapi32.dll stdcall';
-function SaferCloseLevel(Level: THandle): BOOL; external 'SaferCloseLevel@advapi32.dll stdcall';
+function CreateRestrictedToken(Source: THandle; Flags, DisableCount: DWORD; var DisableGroup: TSidLabel;
+  DeleteCount: DWORD; DeletePrivileges: NativeUInt; RestrictCount: DWORD; RestrictSids: NativeUInt;
+  var Token: THandle): BOOL; external 'CreateRestrictedToken@advapi32.dll stdcall';
 function ConvertStringSidToSid(Sid: String; var Buffer: NativeUInt): BOOL; external 'ConvertStringSidToSidW@advapi32.dll stdcall';
 function GetLengthSid(Sid: NativeUInt): DWORD; external 'GetLengthSid@advapi32.dll stdcall';
 function SetTokenLabel(Token: THandle; Kind: DWORD; var LabelInfo: TSidLabel; Bytes: DWORD): BOOL; external 'SetTokenInformation@advapi32.dll stdcall';
@@ -245,35 +245,51 @@ begin
   end;
 end;
 
-{ 同一账户也可能持有完整管理员令牌。先移除管理员权限，完整性限制为中级或更低。 }
-function RunRestricted(const App, Params: String): Integer;
+{ 禁用管理员组和额外特权，不添加限制 SID，以保留用户本人的 TEMP、HKCU 和程序目录访问权。 }
+function FilterDesktopToken(var Token: THandle): Boolean;
 var
-  Level, Token: THandle;
+  Source: THandle;
+  AdminGroup: TSidLabel;
+begin
+  Result := False;
+  { 新令牌句柄继承访问掩码，降低完整性及创建进程也需要 ADJUST_DEFAULT 和 ASSIGN_PRIMARY。 }
+  if not OpenProcessToken(CurrentProcess(), $008B, Source) then Exit;
+  try
+    if not ConvertStringSidToSid('S-1-5-32-544', AdminGroup.Sid) then Exit;
+    try
+      AdminGroup.Attributes := 0;
+      Result := CreateRestrictedToken(Source, 1, 1, AdminGroup, 0, 0, 0, 0, Token); { DISABLE_MAX_PRIVILEGE }
+    finally
+      LocalFree(AdminGroup.Sid);
+    end;
+  finally
+    CloseHandle(Source);
+  end;
+end;
+
+function RunFiltered(const App, Params: String): Integer;
+var
+  Token: THandle;
   Handles: TProcessHandles;
   Startup: TStartupBuffer;
   Code: DWORD;
 begin
   Result := 41;
-  if not SaferCreateLevel(1, $20000, 1, Level, 0) then Exit; { SAFER_LEVELID_NORMALUSER }
+  if not FilterDesktopToken(Token) then Exit;
   try
-    if not SaferComputeTokenFromLevel(Level, 0, Token, 0, 0) then Exit;
+    if not LimitIntegrityToMedium(Token) then Exit;
+    if SizeOf(Token) = 4 then Startup.Size := 68 else Startup.Size := 104;
+    if not CreateProcessAsUser(Token, App, '"' + App + '" ' + Params, 0, 0, False,
+         $08000000, 0, ExpandConstant('{sys}'), Startup, Handles) then Exit;
+    CloseHandle(Handles.Thread);
     try
-      if not LimitIntegrityToMedium(Token) then Exit;
-      if SizeOf(Token) = 4 then Startup.Size := 68 else Startup.Size := 104;
-      if not CreateProcessAsUser(Token, App, '"' + App + '" ' + Params, 0, 0, False,
-           $08000000, 0, ExpandConstant('{sys}'), Startup, Handles) then Exit;
-      CloseHandle(Handles.Thread);
-      try
-        if WaitForSingleObject(Handles.Process, $FFFFFFFF) = 0 then
-          if GetExitCodeProcess(Handles.Process, Code) then Result := Integer(Code);
-      finally
-        CloseHandle(Handles.Process);
-      end;
+      if WaitForSingleObject(Handles.Process, $FFFFFFFF) = 0 then
+        if GetExitCodeProcess(Handles.Process, Code) then Result := Integer(Code);
     finally
-      CloseHandle(Token);
+      CloseHandle(Handles.Process);
     end;
   finally
-    SaferCloseLevel(Level);
+    CloseHandle(Token);
   end;
 end;
 
@@ -295,7 +311,7 @@ begin
   if ExecAsOriginalUser(App, Params, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code) then begin
     Result := Code;
     { UAC 没有提供普通令牌时，首个进程在读取 HKCU 之前即返回 47。 }
-    if Code = 47 then Result := RunRestricted(App, Params);
+    if Code = 47 then Result := RunFiltered(App, Params);
   end;
   Log(Format('原用户操作退出码：%d', [Result]));
 end;
@@ -365,10 +381,12 @@ begin
       '$data=[IO.Path]::Combine([Environment]::GetFolderPath($base),''FPCInspect''); ' +
       'if ($dest -ieq $data -or $dest.StartsWith($data+''\'',[StringComparison]::OrdinalIgnoreCase)) {exit 46} }; ' +
     '$dir=[IO.Path]::Combine([Environment]::GetFolderPath(''LocalApplicationData''),''Programs\FPCInspect''); ' +
+    'function TestLegacyKey { $k=$hkcu.OpenSubKey($sub); if (!$k) {return $false}; $k.Close(); return $true }; ' +
+    'function CheckAncestors($folder) { ' +
+      '$node=New-Object IO.DirectoryInfo($folder); while ($node) { ' +
+        'if ($node.Exists -and ($node.Attributes -band [IO.FileAttributes]::ReparsePoint)) {exit 44}; $node=$node.Parent } }; ' +
+    'CheckAncestors $dir; $standard=$false; ' +
     '$key=$hkcu.OpenSubKey($sub); $registered=$null -ne $key; ' +
-    'if ([IO.Directory]::Exists($dir)) { ' +
-      '$node=New-Object IO.DirectoryInfo($dir); while ($node) { ' +
-        'if ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) {exit 44}; $node=$node.Parent } }; ' +
     'if ($registered) { ' +
       '$path=[string]$key.GetValue(''Inno Setup: App Path''); ' +
       '$cmd=[string]$key.GetValue(''UninstallString''); ' +
@@ -378,19 +396,24 @@ begin
         '$end=$exe.IndexOf([char]34,1); if ($end -lt 2) {exit 42}; $exe=$exe.Substring(1,$end-1) }; ' +
       'if (![IO.Path]::IsPathRooted($exe) -or [IO.Path]::GetFileName($exe) -notmatch ''^unins[0-9]+\.exe$'' ' +
         '-or [IO.Path]::GetDirectoryName($exe) -ine $path.TrimEnd([char]92)) {exit 42}; ' +
+      '$standard=$path.TrimEnd([char]92) -ieq $dir; CheckAncestors $path; ' +
+      '$oldApp=[IO.Path]::Combine($path,''FPCInspect.exe''); ' +
       'if ([IO.File]::Exists($exe)) { ' +
+        'if ([IO.File]::GetAttributes($exe) -band [IO.FileAttributes]::ReparsePoint) {exit 44}; ' +
         '$info=New-Object Diagnostics.ProcessStartInfo; $info.FileName=$exe; ' +
         '$info.Arguments=''/VERYSILENT /NORESTART /SUPPRESSMSGBOXES''; $info.UseShellExecute=$false; ' +
-        '$p=[Diagnostics.Process]::Start($info); $p.WaitForExit(); ' +
-        'if ($p.ExitCode -ne 0 -or $hkcu.OpenSubKey($sub)) {exit 43} ' +
-      '} elseif ($path.TrimEnd([char]92) -ine $dir -and [IO.File]::Exists([IO.Path]::Combine($path,''FPCInspect.exe''))) {exit 44} ' +
+        'try { $p=[Diagnostics.Process]::Start($info); try {$p.WaitForExit()} finally {$p.Dispose()} } ' +
+        'catch { if (!$standard) {exit 43} }; ' +
+        'for ($i=0; $i -lt 50; $i++) { ' +
+          'if (!(TestLegacyKey) -and ![IO.File]::Exists($exe) -and ![IO.File]::Exists($oldApp)) {break}; ' +
+          '[Threading.Thread]::Sleep(200) }; ' +
+        'if (!$standard -and ((TestLegacyKey) -or [IO.File]::Exists($exe) -or [IO.File]::Exists($oldApp))) {exit 43} ' +
+      '} elseif (!$standard -and [IO.File]::Exists($oldApp)) {exit 43} ' +
     '}; ' +
     'if ([IO.Directory]::Exists($dir) -and $dir -ine $dest) { ' +
-      'if ([IO.File]::Exists([IO.Path]::Combine($dir,''FPCInspect.exe''))) { ' +
-        'if (!$registered) {exit 44}; ' +
-        '[IO.File]::Delete([IO.Path]::Combine($dir,''FPCInspect.exe'')) ' +
-      '}; ' +
-      'if ($registered) { ' +
+      'CheckAncestors $dir; ' +
+      'if (!$standard -and [IO.File]::Exists([IO.Path]::Combine($dir,''FPCInspect.exe''))) {exit 44}; ' +
+      'if ($standard) { ' +
         'function RemovePackageTree($folder) { ' +
           '$node=New-Object IO.DirectoryInfo($folder); ' +
           'if ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) {exit 44}; ' +
@@ -398,18 +421,20 @@ begin
             'if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {exit 44}; ' +
             'if ($child -is [IO.DirectoryInfo]) {RemovePackageTree $child.FullName} else {$child.Delete()} }; ' +
           '$node.Delete() }; ' +
-        'foreach ($rel in ''ui\qml'',''_internal'',''assets'',''PySide2'') { ' +
+        'foreach ($rel in ''ui\qml'',''ui'',''_internal'',''assets'',''PySide2'',''shiboken2'',''contourpy'',''ezdxf'',''fontTools'',' +
+                       '''kiwisolver'',''matplotlib'',''matplotlib.libs'',''numpy'',''PIL'') { ' +
           '$folder=[IO.Path]::Combine($dir,$rel); ' +
-          'if ($rel -eq ''ui\qml'' -and [IO.Directory]::Exists([IO.Path]::Combine($dir,''ui'')) -and ' +
-            '([IO.File]::GetAttributes([IO.Path]::Combine($dir,''ui'')) -band [IO.FileAttributes]::ReparsePoint)) {exit 44}; ' +
+          'CheckAncestors $folder; ' +
           'if ($rel -eq ''_internal'' -and [IO.Directory]::Exists([IO.Path]::Combine($folder,''mi_data''))) {continue}; ' +
+          'if ($rel -eq ''ui'' -and [IO.Directory]::Exists($folder) -and [IO.Directory]::GetFileSystemEntries($folder).Length) {continue}; ' +
           'if ([IO.Directory]::Exists($folder)) {RemovePackageTree $folder} }; ' +
         'foreach ($file in [IO.Directory]::GetFiles($dir)) { ' +
-          'if ([IO.Path]::GetFileName($file) -match ''^(version\.json|app\.ico|base_library\.zip|.+\.(dll|pyd))$'') { ' +
+          'if ([IO.Path]::GetFileName($file) -match ''^(FPCInspect\.exe|version\.json|app\.ico|base_library\.zip|unins[0-9]+\.(exe|dat)|.+\.(dll|pyd))$'') { ' +
+            'if ([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint) {exit 44}; ' +
             '[IO.File]::Delete($file) } } }; ' +
       'if (!([IO.Directory]::GetFileSystemEntries($dir)).Length) { [IO.Directory]::Delete($dir) } ' +
     '}; ' +
-    'if ($registered -and $hkcu.OpenSubKey($sub)) { $hkcu.DeleteSubKeyTree($sub) }; ' +
+    'if ($registered -and (TestLegacyKey)) { $hkcu.DeleteSubKeyTree($sub) }; ' +
     'foreach ($folder in ''DesktopDirectory'',''Programs'') { ' +
       '$lnk=[IO.Path]::Combine([Environment]::GetFolderPath($folder),''{#MyAppName}.lnk''); ' +
       'if ([IO.File]::Exists($lnk)) { [IO.File]::Delete($lnk) } }');
