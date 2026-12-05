@@ -48,6 +48,9 @@ Item {
 
     // 弹窗暂存状态
     property var pendingPackInfo: null
+    property var pendingImportDocInfo: null
+    property string importConflictMode: "keep_both"
+    property string importTargetDocId: ""
     property string pendingDeleteDocId: ""
     property string pendingDeleteDocLabel: ""
     property string pendingDupDocId: ""
@@ -280,6 +283,68 @@ Item {
         }
     }
 
+    function exportDocumentInterchange(docObj) {
+        if (!miApi || !docObj)
+            return
+        if (!docObj.header || !String(docObj.header.model_no || "").trim()) {
+            root.toastRequested("请先填写生产型号后再导出 MI 文件")
+            return
+        }
+        var res = parseResult(miApi.chooseAndExportDocument(JSON.stringify(docObj)))
+        if (res.ok && res.data && res.data.file_path) {
+            root.toastRequested("已导出 MI 交接文件：" + res.data.file_path)
+        }
+    }
+
+    function exportDocumentInterchangeById(docId) {
+        if (!miApi || !docId)
+            return
+        var res = parseResult(miApi.chooseAndExportDocumentById(docId))
+        if (res.ok && res.data && res.data.file_path) {
+            root.toastRequested("已导出 MI 交接文件：" + res.data.file_path)
+        }
+    }
+
+    function executeImportDocument(filePath, conflictMode, targetDocId) {
+        if (!miApi || !filePath)
+            return false
+        var res = parseResult(miApi.importDocumentFromPath(filePath, conflictMode || "keep_both", targetDocId || ""))
+        if (!res.ok || !res.data || !res.data.document)
+            return false
+        var imported = res.data.document
+        var missing = Array.isArray(res.data.missing_materials) ? res.data.missing_materials : []
+        var rebound = res.data.rebound_count || 0
+        root.currentDoc = imported
+        root.docDirty = false
+        root.viewMode = "editor"
+        var msg = (res.data.overwritten ? "已覆盖更新 MI：" : "已导入 MI：") + (imported.header ? imported.header.model_no : "")
+        if (rebound > 0)
+            msg += "（自动对齐 " + rebound + " 项标准材料）"
+        if (missing.length > 0)
+            msg += "，其中 " + missing.length + " 项材料不在当前工艺库，已保留原规格"
+        root.toastRequested(msg)
+        return true
+    }
+
+    function startImportDoc() {
+        if (!miApi)
+            return
+        var res = parseResult(miApi.chooseAndInspectDocument())
+        if (!res.ok || !res.data)
+            return
+        var info = res.data
+        var conflicts = Array.isArray(info.conflicts) ? info.conflicts : []
+        var missing = Array.isArray(info.missing_materials) ? info.missing_materials : []
+        if (conflicts.length === 0 && missing.length === 0) {
+            executeImportDocument(info.file_path, "keep_both", "")
+            return
+        }
+        root.pendingImportDocInfo = info
+        root.importConflictMode = "keep_both"
+        root.importTargetDocId = conflicts.length > 0 ? (conflicts[0].id || "") : ""
+        importDocDialog.open()
+    }
+
     function startImportPack() {
         if (!miApi)
             return
@@ -334,10 +399,12 @@ Item {
             filterBoardType: root.filterBoardType
             onToggleDarkMode: root.toggleDarkMode(nextDark, originItem)
             onRequestNewMi: wizardDialog.openFresh()
+            onRequestImportDoc: root.startImportDoc()
             onRequestImportPack: root.startImportPack()
             onRequestAdminMode: root.openAdminOrLogin()
             onRequestRefresh: root.refreshDocuments(keyword, boardType)
             onRequestOpenDoc: root.openDocument(docId)
+            onRequestExportDoc: root.exportDocumentInterchangeById(docId)
             onRequestDuplicateDoc: {
                 root.pendingDupDocId = docId
                 root.pendingDupSourceModel = modelNo
@@ -376,6 +443,7 @@ Item {
                 root.refreshDocuments()
             }
             onRequestSave: root.saveCurrentDocument(updatedDoc, false)
+            onRequestExportDocFile: root.exportDocumentInterchange(updatedDoc)
             onRequestExport: root.exportCurrentDocument(updatedDoc)
             onToastRequested: root.toastRequested(message)
         }
@@ -493,6 +561,339 @@ Item {
                             root.toastRequested("已进入管理端模式")
                         } else {
                             adminLoginError.text = res.error || "登录失败"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---- 一键导入单份 MI 交接文件确认弹窗（缺料提示 / 型号冲突二选一） ---- */
+    ModalDialog {
+        id: importDocDialog
+        th: root.th
+        hostWidth: root.hostWidth
+        preferredWidth: 560
+        contentItem: ColumnLayout {
+            id: importDocDialogCol
+            property var info: root.pendingImportDocInfo || ({})
+            property var docSummary: info.document_summary || ({})
+            property var missingList: Array.isArray(info.missing_materials) ? info.missing_materials : []
+            property var conflictList: Array.isArray(info.conflicts) ? info.conflicts : []
+            spacing: root.th.gapM
+
+            Text {
+                text: importDocDialogCol.conflictList.length > 0 ? "确认导入 MI 流程卡（发现同型号存档）" : "确认导入 MI 流程卡（库外材料提醒）"
+                color: root.th.textPrimary
+                font.family: root.th.fontFamily
+                font.pixelSize: root.th.fsSection
+                font.bold: true
+            }
+
+            /* 单据摘要卡 */
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: docSummaryCol.implicitHeight + root.th.gapM * 2
+                radius: root.th.radiusControl
+                color: root.th.surfaceSubtle
+                border.width: 1
+                border.color: root.th.border
+                ColumnLayout {
+                    id: docSummaryCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: root.th.gapM }
+                    spacing: root.th.gapXs
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: root.th.gapS
+                        Text {
+                            Layout.fillWidth: true
+                            text: "生产型号：" + (importDocDialogCol.docSummary.model_no || "-")
+                            color: root.th.textPrimary
+                            font.family: root.th.fontFamily
+                            font.pixelSize: root.th.fsBody
+                            font.bold: true
+                            elide: Text.ElideRight
+                        }
+                        Pill {
+                            th: root.th
+                            kind: "ok"
+                            label: importDocDialogCol.docSummary.board_type || "通用基础"
+                        }
+                        Pill {
+                            th: root.th
+                            kind: "info"
+                            label: "版本 " + (importDocDialogCol.docSummary.version || "A0")
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "客户：" + (importDocDialogCol.docSummary.customer_code || "-") + "  " +
+                              (importDocDialogCol.docSummary.customer_name || "-") +
+                              "    编制：" + (importDocDialogCol.docSummary.author || "-")
+                        color: root.th.textSecondary
+                        font.family: root.th.fontFamily
+                        font.pixelSize: root.th.fsCaption
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "包含：" + (importDocDialogCol.docSummary.bom_count || 0) + " 项物料 · " +
+                              (importDocDialogCol.docSummary.step_count || 0) + " 道工序 · " +
+                              (importDocDialogCol.docSummary.aux_count || 0) + " 张辅料卡" +
+                              "    导出时间：" + (importDocDialogCol.info.exported_at || "-")
+                        color: root.th.textTertiary
+                        font.family: root.th.fontFamily
+                        font.pixelSize: root.th.fsCaption
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+
+            /* 缺料保留提醒区 */
+            Rectangle {
+                visible: importDocDialogCol.missingList.length > 0
+                Layout.fillWidth: true
+                implicitHeight: missingBoxCol.implicitHeight + root.th.gapM * 2
+                radius: root.th.radiusControl
+                color: root.th.surfaceSubtle
+                border.width: 1
+                border.color: root.th.warnFg
+                ColumnLayout {
+                    id: missingBoxCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: root.th.gapM }
+                    spacing: root.th.gapXs
+                    Text {
+                        Layout.fillWidth: true
+                        text: "以下 " + importDocDialogCol.missingList.length + " 项材料不在当前官方工艺库中（已完整保留原单据规格，不会修改当前工艺库）："
+                        color: root.th.warnFg
+                        font.family: root.th.fontFamily
+                        font.pixelSize: root.th.fsBodySmall
+                        font.bold: true
+                        wrapMode: Text.WordWrap
+                    }
+                    Flickable {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(missingItemsCol.implicitHeight, 128)
+                        contentWidth: width
+                        contentHeight: missingItemsCol.implicitHeight
+                        clip: true
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        ColumnLayout {
+                            id: missingItemsCol
+                            width: parent.width
+                            spacing: 4
+                            Repeater {
+                                model: importDocDialogCol.missingList
+                                delegate: RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: root.th.gapS
+                                    Pill {
+                                        th: root.th
+                                        kind: "warn"
+                                        label: modelData.reason === "missing_type" ? "种类已移除" : "型号不在库"
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: (modelData.display_name || modelData.material_type_key || "物料") + " · " +
+                                              (modelData.material_name || modelData.spec_type || "未命名规格")
+                                        color: root.th.textPrimary
+                                        font.family: root.th.fontFamily
+                                        font.pixelSize: root.th.fsCaption
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            /* 同型号冲突二选一区 */
+            ColumnLayout {
+                visible: importDocDialogCol.conflictList.length > 0
+                Layout.fillWidth: true
+                spacing: root.th.gapS
+
+                Text {
+                    Layout.fillWidth: true
+                    text: "本地已存在同生产型号存档，请选择导入方式："
+                    color: root.th.textPrimary
+                    font.family: root.th.fontFamily
+                    font.pixelSize: root.th.fsBodySmall
+                    font.bold: true
+                }
+
+                /* 选项 1：保留两份（默认安全项） */
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: keepBothRow.implicitHeight + root.th.gapS * 2
+                    radius: root.th.radiusControl
+                    color: root.importConflictMode === "keep_both" ? root.th.brandSoft : root.th.surface
+                    border.width: root.importConflictMode === "keep_both" ? 2 : 1
+                    border.color: root.importConflictMode === "keep_both" ? root.th.brand : root.th.border
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.importConflictMode = "keep_both"
+                    }
+                    RowLayout {
+                        id: keepBothRow
+                        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: root.th.gapM }
+                        spacing: root.th.gapS
+                        Rectangle {
+                            width: 16; height: 16; radius: 8
+                            color: "transparent"
+                            border.width: 2
+                            border.color: root.importConflictMode === "keep_both" ? root.th.brand : root.th.borderStrong
+                            Rectangle {
+                                visible: root.importConflictMode === "keep_both"
+                                anchors.centerIn: parent
+                                width: 8; height: 8; radius: 4
+                                color: root.th.brand
+                            }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                text: "作为新存档保留两份（推荐）"
+                                color: root.th.textPrimary
+                                font.family: root.th.fontFamily
+                                font.pixelSize: root.th.fsBodySmall
+                                font.bold: true
+                            }
+                            Text {
+                                text: "不影响本地现有存档，导入后可分别查看对比"
+                                color: root.th.textSecondary
+                                font.family: root.th.fontFamily
+                                font.pixelSize: root.th.fsCaption
+                            }
+                        }
+                    }
+                }
+
+                /* 选项 2：覆盖本地已有同型号存档 */
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: overwriteCol.implicitHeight + root.th.gapS * 2
+                    radius: root.th.radiusControl
+                    color: root.importConflictMode === "overwrite" ? root.th.brandSoft : root.th.surface
+                    border.width: root.importConflictMode === "overwrite" ? 2 : 1
+                    border.color: root.importConflictMode === "overwrite" ? root.th.brand : root.th.border
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.importConflictMode = "overwrite"
+                            if (!root.importTargetDocId && importDocDialogCol.conflictList.length > 0)
+                                root.importTargetDocId = importDocDialogCol.conflictList[0].id || ""
+                        }
+                    }
+                    ColumnLayout {
+                        id: overwriteCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: root.th.gapM }
+                        spacing: root.th.gapS
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: root.th.gapS
+                            Rectangle {
+                                width: 16; height: 16; radius: 8
+                                color: "transparent"
+                                border.width: 2
+                                border.color: root.importConflictMode === "overwrite" ? root.th.brand : root.th.borderStrong
+                                Rectangle {
+                                    visible: root.importConflictMode === "overwrite"
+                                    anchors.centerIn: parent
+                                    width: 8; height: 8; radius: 4
+                                    color: root.th.brand
+                                }
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Text {
+                                    text: "覆盖本地已有同型号存档"
+                                    color: root.th.textPrimary
+                                    font.family: root.th.fontFamily
+                                    font.pixelSize: root.th.fsBodySmall
+                                    font.bold: true
+                                }
+                                Text {
+                                    text: "用导入的新文件替换下方选中的本地存档（此操作不可撤销）"
+                                    color: root.th.textSecondary
+                                    font.family: root.th.fontFamily
+                                    font.pixelSize: root.th.fsCaption
+                                }
+                            }
+                        }
+
+                        /* 本地冲突目标列表（多条时可点选精确覆盖目标） */
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 24
+                            spacing: 4
+                            Repeater {
+                                model: importDocDialogCol.conflictList
+                                delegate: Rectangle {
+                                    id: conflictItemRect
+                                    property bool selected: root.importTargetDocId === modelData.id
+                                    Layout.fillWidth: true
+                                    implicitHeight: 34
+                                    radius: root.th.radiusControl
+                                    color: conflictItemRect.selected ? root.th.surface : root.th.surfaceSubtle
+                                    border.width: 1
+                                    border.color: (root.importConflictMode === "overwrite" && conflictItemRect.selected) ? root.th.brand : root.th.border
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            root.importConflictMode = "overwrite"
+                                            root.importTargetDocId = modelData.id
+                                        }
+                                    }
+                                    RowLayout {
+                                        anchors { fill: parent; leftMargin: 10; rightMargin: 10 }
+                                        spacing: root.th.gapS
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: (modelData.model_no || "-") + "  (" + (modelData.version || "A0") + ")"
+                                            color: root.th.textPrimary
+                                            font.family: root.th.fontFamily
+                                            font.pixelSize: root.th.fsCaption
+                                            font.bold: conflictItemRect.selected
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            text: "修改于 " + (modelData.updated_at || "-")
+                                            color: root.th.textTertiary
+                                            font.family: root.th.fontFamily
+                                            font.pixelSize: root.th.fsCaption
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: root.th.gapXs
+                spacing: root.th.gapS
+                Item { Layout.fillWidth: true }
+                AppButton { th: root.th; text: "取消"; onClicked: importDocDialog.close() }
+                AppButton {
+                    th: root.th
+                    primary: true
+                    text: (importDocDialogCol.conflictList.length > 0 && root.importConflictMode === "overwrite") ? "确认覆盖导入" : "确认导入并打开"
+                    onClicked: {
+                        if (!root.pendingImportDocInfo)
+                            return
+                        var mode = importDocDialogCol.conflictList.length > 0 ? root.importConflictMode : "keep_both"
+                        var targetId = mode === "overwrite" ? root.importTargetDocId : ""
+                        if (root.executeImportDocument(root.pendingImportDocInfo.file_path, mode, targetId)) {
+                            importDocDialog.close()
                         }
                     }
                 }

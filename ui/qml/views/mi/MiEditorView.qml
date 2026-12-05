@@ -21,6 +21,7 @@ Item {
     signal docMutatedInPlace()
     signal requestBack()
     signal requestSave(var updatedDoc)
+    signal requestExportDocFile(var updatedDoc)
     signal requestExport(var updatedDoc)
     signal toastRequested(string message)
 
@@ -62,6 +63,29 @@ Item {
                 return list[i]
         }
         return null
+    }
+
+    function bomLibraryStatus(item) {
+        if (!item || item.is_custom_material)
+            return ""
+        var typeKey = item.material_type_key || ""
+        var typeMap = (libraryCache && libraryCache.materialTypeMap) ? libraryCache.materialTypeMap : null
+        if (!typeMap || !typeMap[typeKey])
+            return "missing_type"
+        var matId = (item.material_id || "").trim()
+        var matName = (item.material_name || "").trim()
+        if (!matId && !matName)
+            return ""
+        var byId = (libraryCache && libraryCache.materialById) ? libraryCache.materialById : null
+        if (matId && byId && byId[matId] && byId[matId].material_type_key === typeKey)
+            return ""
+        var byType = (libraryCache && libraryCache.materialsByType) ? libraryCache.materialsByType : null
+        var list = (byType && Array.isArray(byType[typeKey])) ? byType[typeKey] : []
+        for (var i = 0; i < list.length; i++) {
+            if ((list[i].name || "").trim() === matName)
+                return ""
+        }
+        return "missing_material"
     }
 
     function groupsForType(typeKey) {
@@ -259,6 +283,8 @@ Item {
     function applyOfficialMaterial(idx, mat) {
         if (!doc || idx < 0 || idx >= doc.bom_items.length) return
         var next = deepClone(doc)
+        if (!findMaterialType(next.bom_items[idx].material_type_key) && mat.material_type_key)
+            next.bom_items[idx].material_type_key = mat.material_type_key
         next.bom_items[idx].material_id = mat.id || ""
         next.bom_items[idx].material_name = mat.name || ""
         next.bom_items[idx].is_custom_material = false
@@ -455,6 +481,13 @@ Item {
                 text: "保存存档"
                 enabled: !!root.doc
                 onClicked: root.requestSave(root.doc)
+            }
+
+            AppButton {
+                th: root.th
+                text: "导出 MI 文件"
+                enabled: !!root.doc
+                onClicked: root.requestExportDocFile(root.doc)
             }
 
             AppButton {
@@ -829,14 +862,16 @@ Item {
                             Repeater {
                                 model: (root.doc && Array.isArray(root.doc.bom_items)) ? root.doc.bom_items : []
                                 delegate: Rectangle {
+                                    id: bomCard
                                     property int bIdx: index
                                     property var matType: root.findMaterialType(modelData.material_type_key)
+                                    property string missingState: root.bomLibraryStatus(modelData)
                                     Layout.fillWidth: true
                                     implicitHeight: bomRowCol.implicitHeight + root.th.gapM * 2
                                     radius: root.th.radiusControl
                                     color: root.th.surfaceSubtle
                                     border.width: 1
-                                    border.color: modelData.is_custom_material ? root.th.warnFg : root.th.border
+                                    border.color: (modelData.is_custom_material || bomCard.missingState !== "") ? root.th.warnFg : root.th.border
 
                                     ColumnLayout {
                                         id: bomRowCol
@@ -869,7 +904,7 @@ Item {
                                                     anchors.fill: parent
                                                     hoverEnabled: true
                                                     cursorShape: Qt.PointingHandCursor
-                                                    onClicked: root.openMaterialPicker(bIdx, modelData.material_type_key)
+                                                    onClicked: root.openMaterialPicker(bIdx, bomCard.matType ? modelData.material_type_key : "")
                                                 }
                                                 RowLayout {
                                                     anchors { fill: parent; leftMargin: 10; rightMargin: 8 }
@@ -880,6 +915,12 @@ Item {
                                                         kind: "warn"
                                                         label: "临时"
                                                     }
+                                                    Pill {
+                                                        visible: !modelData.is_custom_material && bomCard.missingState !== ""
+                                                        th: root.th
+                                                        kind: "warn"
+                                                        label: bomCard.missingState === "missing_type" ? "种类不在当前库" : "不在当前工艺库"
+                                                    }
                                                     Text {
                                                         Layout.fillWidth: true
                                                         text: modelData.material_name || "点击从官方库选择材料型号..."
@@ -889,7 +930,7 @@ Item {
                                                         elide: Text.ElideRight
                                                     }
                                                     Text {
-                                                        text: "▾ 选型"
+                                                        text: bomCard.missingState !== "" ? "▾ 换标准料" : "▾ 选型"
                                                         color: root.th.brand
                                                         font.family: root.th.fontFamily
                                                         font.pixelSize: root.th.fsCaption

@@ -16,10 +16,12 @@ Item {
 
     signal toggleDarkMode(bool nextDark, var originItem)
     signal requestNewMi()
+    signal requestImportDoc()
     signal requestImportPack()
     signal requestAdminMode()
     signal requestRefresh(string keyword, string boardType)
     signal requestOpenDoc(string docId)
+    signal requestExportDoc(string docId)
     signal requestDuplicateDoc(string docId, string modelNo)
     signal requestDeleteDoc(string docId, string modelNo)
 
@@ -92,6 +94,12 @@ Item {
                 th: root.th
                 checked: root.darkMode
                 onToggled: root.toggleDarkMode(checked, miThemeSwitch)
+            }
+
+            AppButton {
+                th: root.th
+                text: "导入 MI 文件"
+                onClicked: root.requestImportDoc()
             }
 
             AppButton {
@@ -191,7 +199,7 @@ Item {
                         Text { Layout.preferredWidth: 64; text: "版本"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
                         Text { Layout.preferredWidth: 156; text: "BOM / 工序 / 辅料卡"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
                         Text { Layout.preferredWidth: 140; text: "最后修改"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
-                        Text { Layout.preferredWidth: 196; text: "操作"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true; horizontalAlignment: Text.AlignRight }
+                        Text { Layout.preferredWidth: 256; text: "操作"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true; horizontalAlignment: Text.AlignRight }
                     }
                 }
 
@@ -290,26 +298,33 @@ Item {
                                     elide: Text.ElideRight
                                 }
                                 RowLayout {
-                                    Layout.preferredWidth: 196
+                                    Layout.preferredWidth: 256
                                     spacing: root.th.gapXs
                                     Item { Layout.fillWidth: true }
                                     AppButton {
                                         th: root.th
-                                        implicitWidth: 60
+                                        implicitWidth: 56
                                         implicitHeight: 30
                                         text: "编辑"
                                         onClicked: root.requestOpenDoc(modelData.id)
                                     }
                                     AppButton {
                                         th: root.th
-                                        implicitWidth: 60
+                                        implicitWidth: 56
+                                        implicitHeight: 30
+                                        text: "导出"
+                                        onClicked: root.requestExportDoc(modelData.id)
+                                    }
+                                    AppButton {
+                                        th: root.th
+                                        implicitWidth: 56
                                         implicitHeight: 30
                                         text: "复制"
                                         onClicked: root.requestDuplicateDoc(modelData.id, modelData.model_no)
                                     }
                                     AppButton {
                                         th: root.th
-                                        implicitWidth: 60
+                                        implicitWidth: 56
                                         implicitHeight: 30
                                         text: "删除"
                                         onClicked: root.requestDeleteDoc(modelData.id, modelData.model_no)
@@ -339,12 +354,20 @@ Item {
                             font.family: root.th.fontFamily
                             font.pixelSize: root.th.fsBodySmall
                         }
-                        AppButton {
+                        RowLayout {
                             Layout.alignment: Qt.AlignHCenter
-                            th: root.th
-                            primary: true
-                            text: "+ 新建第一份 MI"
-                            onClicked: root.requestNewMi()
+                            spacing: root.th.gapS
+                            AppButton {
+                                th: root.th
+                                text: "导入 MI 文件"
+                                onClicked: root.requestImportDoc()
+                            }
+                            AppButton {
+                                th: root.th
+                                primary: true
+                                text: "+ 新建第一份 MI"
+                                onClicked: root.requestNewMi()
+                            }
                         }
                     }
                 }
