@@ -3,11 +3,13 @@ import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../../components"
 
-/* 主件流程编排工作台（底层重构版）：
+/* 主件流程编排工作台（ListModel 原子驱动版）：
+   - 底层使用 Qt 原生 ListModel（remove / insert / move / setProperty），删/插/移工序 0 重建、0 跳顶，
+     配合 120ms 平滑补位过渡动画，视觉焦点始终锁定原位置；
    - 拖拽防列表抢断（preventStealing + 锁滚动 + 上下边缘自动滚动）；
-   - 文字输入原地实时生效免回车，结构改动精准锚定滚动位置绝不跳回顶部；
+   - 输入框双绑防光标跳动：打字实时生效免回车，滚出视口再滚回绝不丢字；
    - 工序说明整行全宽多行自适应 + 一键大框专注编辑；
-   - 点击空白自动取消输入框焦点与选中高亮，聚焦输入框自动联动当前行高亮；
+   - 点击空白自动清除焦点与选中高亮，聚焦输入框自动联动当前行高亮；
    - 按管理端配置的触发关键词自动弹出常用下拉选词器（如油墨、沉镍金等）。 */
 Item {
     id: root
@@ -27,9 +29,6 @@ Item {
     property string moduleScopeFilter: "all" // all | official | local
     property string moduleSearch: ""
     property int selectedStepIndex: -1
-
-    // 滚动位置锚定（仅结构变化后精确恢复，彻底告别删/插跳回顶部）
-    property real _savedScrollY: -1
 
     // 统一拖拽状态：mode = "" | "module" | "reorder"
     property string dragMode: ""
@@ -55,6 +54,11 @@ Item {
     // 空白点击焦点吸收器
     Item { id: focusSink }
 
+    /* Qt 原生 ListModel：所有增删移改均走原子通知，彻底根治 JS Array modelReset 跳顶 */
+    ListModel {
+        id: stepModel
+    }
+
     function clearSelectionAndFocus() {
         root.selectedStepIndex = -1
         focusSink.forceActiveFocus()
@@ -66,6 +70,55 @@ Item {
 
     function genUid(prefix) {
         return (prefix || "u") + "_" + Date.now() + "_" + Math.floor(Math.random() * 100000)
+    }
+
+    function stepToModelRow(st, seqNo) {
+        return {
+            stepUid: String(st.uid || ""),
+            seqNo: seqNo,
+            name: String(st.name || ""),
+            description: String(st.description || ""),
+            modelPlaceholder: !!st.model_placeholder,
+            fileSuffix: String(st.file_suffix || ""),
+            extraParam: String(st.extra_param || ""),
+            remark: String(st.remark || ""),
+            isCustomerHighlight: !!st.is_customer_highlight,
+            subRowsJson: JSON.stringify(Array.isArray(st.sub_rows) ? st.sub_rows : [])
+        }
+    }
+
+    /* 仅在切换单据或外部整体替换 root.steps 时整表加载到 stepModel */
+    function rebuildStepModel() {
+        stepModel.clear()
+        var list = Array.isArray(root.steps) ? root.steps : []
+        for (var i = 0; i < list.length; i++) {
+            list[i].seq_no = i + 1
+            stepModel.append(stepToModelRow(list[i], i + 1))
+        }
+        if (root.selectedStepIndex >= list.length)
+            root.selectedStepIndex = -1
+    }
+
+    onStepsChanged: rebuildStepModel()
+    Component.onCompleted: rebuildStepModel()
+
+    function syncSeqFrom(startIdx) {
+        var list = Array.isArray(root.steps) ? root.steps : []
+        var begin = Math.max(0, startIdx || 0)
+        for (var i = begin; i < list.length; i++) {
+            list[i].seq_no = i + 1
+            if (i < stepModel.count && stepModel.get(i).seqNo !== i + 1)
+                stepModel.setProperty(i, "seqNo", i + 1)
+        }
+    }
+
+    function parseSubRows(rawJson) {
+        try {
+            var arr = JSON.parse(rawJson || "[]")
+            return Array.isArray(arr) ? arr : []
+        } catch (e) {
+            return []
+        }
     }
 
     function allModules() {
@@ -117,53 +170,30 @@ Item {
         return out
     }
 
-    function restoreScrollLater() {
-        if (_savedScrollY < 0)
-            return
-        var targetY = _savedScrollY
-        _savedScrollY = -1
-        Qt.callLater(function() {
-            var maxY = Math.max(0, stepListView.contentHeight - stepListView.height)
-            stepListView.contentY = Math.max(0, Math.min(targetY, maxY))
-        })
-    }
-
-    onStepsChanged: restoreScrollLater()
-
-    function commitSteps(nextSteps) {
-        _savedScrollY = stepListView.contentY
-        var cloned = deepClone(nextSteps || [])
-        if (miApi) {
-            var res = JSON.parse(miApi.resequenceSteps(JSON.stringify(cloned)))
-            if (res.ok && res.data) {
-                stepsChangedRequested(res.data)
-                return
-            }
-        }
-        for (var i = 0; i < cloned.length; i++)
-            cloned[i].seq_no = i + 1
-        stepsChangedRequested(cloned)
-    }
-
-    /* 原地即时修改字段：不重建 ListView，不丢焦点，不跳顶，无需按回车 */
-    function mutateStepFieldInPlace(idx, field, value) {
+    /* 原子修改单行字段：同步更新 root.steps 与 stepModel（不重建列表，不跳顶，滚出再滚回不丢字） */
+    function setStepFieldAtomic(idx, docField, modelField, value) {
         if (!Array.isArray(root.steps) || idx < 0 || idx >= root.steps.length)
             return
-        if (root.steps[idx][field] === value)
+        if (root.steps[idx][docField] === value && idx < stepModel.count && stepModel.get(idx)[modelField] === value)
             return
-        root.steps[idx][field] = value
+        root.steps[idx][docField] = value
+        if (idx < stepModel.count)
+            stepModel.setProperty(idx, modelField, value)
         stepsMutatedInPlace()
     }
 
-    function mutateSubRowFieldInPlace(stepIdx, subIdx, field, value) {
+    /* 原子修改连体子行字段：仅刷新该行的 subRowsJson，不打扰列表其余行 */
+    function setSubRowFieldAtomic(stepIdx, subIdx, field, value, syncModelJson) {
         if (!Array.isArray(root.steps) || stepIdx < 0 || stepIdx >= root.steps.length)
             return
         var subs = root.steps[stepIdx].sub_rows
         if (!Array.isArray(subs) || subIdx < 0 || subIdx >= subs.length)
             return
-        if (subs[subIdx][field] === value)
+        if (subs[subIdx][field] === value && !syncModelJson)
             return
         subs[subIdx][field] = value
+        if (syncModelJson && stepIdx < stepModel.count)
+            stepModel.setProperty(stepIdx, "subRowsJson", JSON.stringify(subs))
         stepsMutatedInPlace()
     }
 
@@ -174,6 +204,7 @@ Item {
             var st = deepClone(tplSteps[i])
             st.uid = genUid("step")
             st.source_module_id = mod.id || ""
+            st.source_binding_origin = ""
             st.is_customer_highlight = !!st.is_customer_highlight
             st.sub_rows = Array.isArray(st.sub_rows) ? st.sub_rows : []
             for (var j = 0; j < st.sub_rows.length; j++) {
@@ -188,67 +219,54 @@ Item {
         var toInsert = buildStepsFromModule(mod)
         if (toInsert.length === 0)
             return
-        var next = deepClone(root.steps || [])
-        var pos = (insertIdx >= 0 && insertIdx <= next.length) ? insertIdx : next.length
-        for (var i = 0; i < toInsert.length; i++) {
-            next.splice(pos + i, 0, toInsert[i])
+        if (!Array.isArray(root.steps)) {
+            stepsChangedRequested(toInsert)
+            return
         }
+        var pos = (insertIdx >= 0 && insertIdx <= root.steps.length) ? insertIdx : root.steps.length
+        for (var i = 0; i < toInsert.length; i++) {
+            root.steps.splice(pos + i, 0, toInsert[i])
+            stepModel.insert(pos + i, stepToModelRow(toInsert[i], pos + i + 1))
+        }
+        syncSeqFrom(pos)
         root.selectedStepIndex = pos
-        commitSteps(next)
+        stepsMutatedInPlace()
         toastRequested("已插入模块「" + mod.name + "」（" + toInsert.length + " 道工序）")
     }
 
     function moveStep(fromIdx, toIdx) {
-        var next = deepClone(root.steps || [])
-        if (fromIdx < 0 || fromIdx >= next.length)
+        if (!Array.isArray(root.steps) || fromIdx < 0 || fromIdx >= root.steps.length)
             return
-        var target = Math.max(0, Math.min(next.length, toIdx))
+        var target = Math.max(0, Math.min(root.steps.length, toIdx))
         if (target === fromIdx || target === fromIdx + 1)
             return
-        var item = next.splice(fromIdx, 1)[0]
+        var item = root.steps.splice(fromIdx, 1)[0]
         var finalIdx = target > fromIdx ? target - 1 : target
-        next.splice(finalIdx, 0, item)
+        root.steps.splice(finalIdx, 0, item)
+        stepModel.move(fromIdx, finalIdx, 1)
+        syncSeqFrom(Math.min(fromIdx, finalIdx))
         root.selectedStepIndex = finalIdx
-        commitSteps(next)
-    }
-
-    function updateStepFieldStructural(idx, field, value) {
-        var next = deepClone(root.steps || [])
-        if (idx < 0 || idx >= next.length)
-            return
-        next[idx][field] = value
-        commitSteps(next)
-    }
-
-    function updateSubRowFieldStructural(stepIdx, subIdx, field, value) {
-        var next = deepClone(root.steps || [])
-        if (stepIdx < 0 || stepIdx >= next.length)
-            return
-        var subs = next[stepIdx].sub_rows || []
-        if (subIdx < 0 || subIdx >= subs.length)
-            return
-        subs[subIdx][field] = value
-        commitSteps(next)
+        stepsMutatedInPlace()
     }
 
     function removeStep(idx) {
-        var next = deepClone(root.steps || [])
-        if (idx < 0 || idx >= next.length)
+        if (!Array.isArray(root.steps) || idx < 0 || idx >= root.steps.length)
             return
-        next.splice(idx, 1)
+        focusSink.forceActiveFocus()
+        root.steps.splice(idx, 1)
+        stepModel.remove(idx, 1)
+        syncSeqFrom(idx)
         if (root.selectedStepIndex === idx)
             root.selectedStepIndex = -1
         else if (root.selectedStepIndex > idx)
             root.selectedStepIndex -= 1
-        commitSteps(next)
+        stepsMutatedInPlace()
     }
 
     function addBlankStep(afterIdx) {
-        var next = deepClone(root.steps || [])
-        var pos = (afterIdx >= 0 && afterIdx < next.length) ? (afterIdx + 1) : next.length
-        next.splice(pos, 0, {
+        var st = {
             uid: genUid("step"),
-            seq_no: pos + 1,
+            seq_no: 1,
             anchor_key: "",
             name: "新工序",
             description: "",
@@ -258,19 +276,28 @@ Item {
             remark: "",
             is_customer_highlight: false,
             source_module_id: "",
+            source_binding_origin: "",
             sub_rows: []
-        })
+        }
+        if (!Array.isArray(root.steps)) {
+            stepsChangedRequested([st])
+            return
+        }
+        var pos = (afterIdx >= 0 && afterIdx < root.steps.length) ? (afterIdx + 1) : root.steps.length
+        st.seq_no = pos + 1
+        root.steps.splice(pos, 0, st)
+        stepModel.insert(pos, stepToModelRow(st, pos + 1))
+        syncSeqFrom(pos)
         root.selectedStepIndex = pos
-        commitSteps(next)
+        stepsMutatedInPlace()
     }
 
     function addSubRow(stepIdx) {
-        var next = deepClone(root.steps || [])
-        if (stepIdx < 0 || stepIdx >= next.length)
+        if (!Array.isArray(root.steps) || stepIdx < 0 || stepIdx >= root.steps.length)
             return
-        if (!Array.isArray(next[stepIdx].sub_rows))
-            next[stepIdx].sub_rows = []
-        next[stepIdx].sub_rows.push({
+        if (!Array.isArray(root.steps[stepIdx].sub_rows))
+            root.steps[stepIdx].sub_rows = []
+        root.steps[stepIdx].sub_rows.push({
             uid: genUid("sub"),
             description: "",
             model_placeholder: false,
@@ -278,18 +305,22 @@ Item {
             extra_param: "",
             remark: ""
         })
-        commitSteps(next)
+        if (stepIdx < stepModel.count)
+            stepModel.setProperty(stepIdx, "subRowsJson", JSON.stringify(root.steps[stepIdx].sub_rows))
+        stepsMutatedInPlace()
     }
 
     function removeSubRow(stepIdx, subIdx) {
-        var next = deepClone(root.steps || [])
-        if (stepIdx < 0 || stepIdx >= next.length)
+        if (!Array.isArray(root.steps) || stepIdx < 0 || stepIdx >= root.steps.length)
             return
-        var subs = next[stepIdx].sub_rows || []
-        if (subIdx < 0 || subIdx >= subs.length)
+        var subs = root.steps[stepIdx].sub_rows
+        if (!Array.isArray(subs) || subIdx < 0 || subIdx >= subs.length)
             return
+        focusSink.forceActiveFocus()
         subs.splice(subIdx, 1)
-        commitSteps(next)
+        if (stepIdx < stepModel.count)
+            stepModel.setProperty(stepIdx, "subRowsJson", JSON.stringify(subs))
+        stepsMutatedInPlace()
     }
 
     function openBigDescriptionEditor(stepIdx, subIdx) {
@@ -326,7 +357,7 @@ Item {
         var contentY = pt.y + stepListView.contentY
         var idx = stepListView.indexAt(Math.max(12, Math.min(pt.x, stepListView.width - 20)), contentY)
         if (idx === -1) {
-            root.dropInsertIndex = (pt.y < 28 && root.steps.length > 0) ? 0 : root.steps.length
+            root.dropInsertIndex = (pt.y < 28 && stepModel.count > 0) ? 0 : stepModel.count
         } else {
             var item = stepListView.itemAtIndex(idx)
             if (item && contentY > item.y + item.height * 0.5)
@@ -638,7 +669,7 @@ Item {
                                     primary: true
                                     text: "+ 插入"
                                     onClicked: {
-                                        var at = root.selectedStepIndex >= 0 ? (root.selectedStepIndex + 1) : root.steps.length
+                                        var at = root.selectedStepIndex >= 0 ? (root.selectedStepIndex + 1) : stepModel.count
                                         root.insertModuleAt(modelData, at)
                                     }
                                 }
@@ -694,7 +725,7 @@ Item {
                             onClicked: root.drawerOpen = !root.drawerOpen
                         }
                         Text {
-                            text: "主件流程（共 " + (root.steps ? root.steps.length : 0) + " 道工序 · 修改实时生效无需回车）"
+                            text: "主件流程（共 " + stepModel.count + " 道工序 · 修改实时生效无需回车）"
                             color: root.th.textPrimary
                             font.family: root.th.fontFamily
                             font.pixelSize: root.th.fsBodySmall
@@ -712,7 +743,7 @@ Item {
                             th: root.th
                             implicitWidth: 120
                             implicitHeight: 30
-                            enabled: root.selectedStepIndex >= 0 && root.selectedStepIndex < root.steps.length
+                            enabled: root.selectedStepIndex >= 0 && root.selectedStepIndex < stepModel.count
                             text: "选中存为本地模块"
                             onClicked: root.openLocalModuleDialog(null, root.steps[root.selectedStepIndex])
                         }
@@ -739,8 +770,19 @@ Item {
                         spacing: root.th.gapS
                         interactive: root.dragMode === ""
                         boundsBehavior: Flickable.StopAtBounds
-                        model: root.steps
+                        model: stepModel
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                        /* 删除/移动后的 120ms 平滑补位过渡，眼睛绝不丢失焦点 */
+                        removeDisplaced: Transition {
+                            NumberAnimation { properties: "y"; duration: 120; easing.type: Easing.OutCubic }
+                        }
+                        addDisplaced: Transition {
+                            NumberAnimation { properties: "y"; duration: 120; easing.type: Easing.OutCubic }
+                        }
+                        moveDisplaced: Transition {
+                            NumberAnimation { properties: "y"; duration: 120; easing.type: Easing.OutCubic }
+                        }
 
                         /* 列表底部空白区域点击取消选中与焦点 */
                         footer: Item {
@@ -756,9 +798,8 @@ Item {
                             id: stepWrapper
                             property int stepIdx: index
                             property bool isSelected: root.selectedStepIndex === index
-                            property string liveName: modelData.name || ""
-                            property string liveDesc: modelData.description || ""
-                            property var matchedCats: root.matchedKeywordCategories(liveName, liveDesc)
+                            property var matchedCats: root.matchedKeywordCategories(model.name, model.description)
+                            property var subRowsList: root.parseSubRows(model.subRowsJson)
                             width: stepListView.width - 10
                             height: stepCard.implicitHeight + 6
 
@@ -774,7 +815,7 @@ Item {
 
                             /* 底部插入指示线（仅最后一行时） */
                             Rectangle {
-                                visible: root.dragMode !== "" && stepWrapper.stepIdx === root.steps.length - 1 && root.dropInsertIndex === root.steps.length
+                                visible: root.dragMode !== "" && stepWrapper.stepIdx === stepModel.count - 1 && root.dropInsertIndex === stepModel.count
                                 anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
                                 height: 3
                                 radius: 2
@@ -789,7 +830,7 @@ Item {
                                 radius: root.th.radiusControl
                                 color: stepWrapper.isSelected ? root.th.brandSoft : root.th.surface
                                 border.width: stepWrapper.isSelected ? 1.5 : 1
-                                border.color: modelData.is_customer_highlight ? root.th.warnFg : (stepWrapper.isSelected ? root.th.brand : root.th.border)
+                                border.color: model.isCustomerHighlight ? root.th.warnFg : (stepWrapper.isSelected ? root.th.brand : root.th.border)
                                 opacity: (root.dragMode === "reorder" && root.dragSourceIndex === stepWrapper.stepIdx) ? 0.45 : 1.0
 
                                 /* 点击卡片空白区：选中当前行并释放旧输入框焦点 */
@@ -824,7 +865,7 @@ Item {
                                                 spacing: 4
                                                 Text { text: "⋮⋮"; color: root.th.textTertiary; font.pixelSize: 13 }
                                                 Text {
-                                                    text: String(modelData.seq_no || (stepWrapper.stepIdx + 1))
+                                                    text: String(model.seqNo)
                                                     color: root.th.brand
                                                     font.family: root.th.fontFamily
                                                     font.pixelSize: root.th.fsBody
@@ -851,7 +892,7 @@ Item {
                                                         dragging = true
                                                         root.dragMode = "reorder"
                                                         root.dragSourceIndex = stepWrapper.stepIdx
-                                                        root.dragGhostTitle = "移动 #" + (stepWrapper.stepIdx + 1) + " " + (stepWrapper.liveName || "工序")
+                                                        root.dragGhostTitle = "移动 #" + (stepWrapper.stepIdx + 1) + " " + (model.name || "工序")
                                                     }
                                                     if (dragging) {
                                                         var g = handleArea.mapToItem(root, mouse.x, mouse.y)
@@ -873,53 +914,57 @@ Item {
                                             }
                                         }
 
-                                        /* 工序名称（实时生效 + 驱动关键词下拉匹配） */
+                                        /* 工序名称（双绑防光标跳动 + 驱动关键词下拉匹配） */
                                         InputField {
+                                            id: nameField
+                                            property string syncedVal: model.name
                                             Layout.preferredWidth: 132
                                             implicitHeight: 34
                                             th: root.th
-                                            text: modelData.name || ""
                                             placeholderText: "工序名称"
+                                            Component.onCompleted: text = syncedVal
+                                            onSyncedValChanged: if (!activeFocus && text !== syncedVal) text = syncedVal
                                             onActiveFocusChanged: if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
-                                            onTextChanged: {
-                                                if (activeFocus) {
-                                                    stepWrapper.liveName = text
-                                                    root.mutateStepFieldInPlace(stepWrapper.stepIdx, "name", text)
-                                                }
-                                            }
+                                            onTextChanged: if (activeFocus) root.setStepFieldAtomic(stepWrapper.stepIdx, "name", "name", text)
                                         }
 
                                         /* 是否带生产型号 */
                                         ToggleField {
                                             th: root.th
-                                            checked: !!modelData.model_placeholder
+                                            checked: model.modelPlaceholder
                                             valueText: "带型号"
                                             onToggled: {
                                                 root.selectedStepIndex = stepWrapper.stepIdx
-                                                root.updateStepFieldStructural(stepWrapper.stepIdx, "model_placeholder", checked)
+                                                root.setStepFieldAtomic(stepWrapper.stepIdx, "model_placeholder", "modelPlaceholder", checked)
                                             }
                                         }
 
                                         /* 文件/层别 */
                                         InputField {
+                                            id: suffixField
+                                            property string syncedVal: model.fileSuffix
                                             Layout.preferredWidth: 108
                                             implicitHeight: 34
                                             th: root.th
-                                            text: modelData.file_suffix || ""
                                             placeholderText: "文件/层别"
+                                            Component.onCompleted: text = syncedVal
+                                            onSyncedValChanged: if (!activeFocus && text !== syncedVal) text = syncedVal
                                             onActiveFocusChanged: if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
-                                            onTextChanged: if (activeFocus) root.mutateStepFieldInPlace(stepWrapper.stepIdx, "file_suffix", text)
+                                            onTextChanged: if (activeFocus) root.setStepFieldAtomic(stepWrapper.stepIdx, "file_suffix", "fileSuffix", text)
                                         }
 
                                         /* 参数/规格 */
                                         InputField {
+                                            id: extraField
+                                            property string syncedVal: model.extraParam
                                             Layout.fillWidth: true
                                             implicitHeight: 34
                                             th: root.th
-                                            text: modelData.extra_param || ""
                                             placeholderText: "关键参数/规格（如 最小孔径、油墨厚度）"
+                                            Component.onCompleted: text = syncedVal
+                                            onSyncedValChanged: if (!activeFocus && text !== syncedVal) text = syncedVal
                                             onActiveFocusChanged: if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
-                                            onTextChanged: if (activeFocus) root.mutateStepFieldInPlace(stepWrapper.stepIdx, "extra_param", text)
+                                            onTextChanged: if (activeFocus) root.setStepFieldAtomic(stepWrapper.stepIdx, "extra_param", "extraParam", text)
                                         }
 
                                         /* 快捷移动与删除 */
@@ -930,7 +975,7 @@ Item {
                                         }
                                         AppButton {
                                             th: root.th; implicitWidth: 30; implicitHeight: 30; text: "↓"
-                                            enabled: stepWrapper.stepIdx < root.steps.length - 1
+                                            enabled: stepWrapper.stepIdx < stepModel.count - 1
                                             onClicked: root.moveStep(stepWrapper.stepIdx, stepWrapper.stepIdx + 2)
                                         }
                                         AppButton {
@@ -965,8 +1010,8 @@ Item {
 
                                                 TextArea {
                                                     id: descTextArea
+                                                    property string syncedVal: model.description
                                                     width: parent.width
-                                                    text: modelData.description || ""
                                                     placeholderText: "填写这道工序的具体工艺要求（支持多行直接输入，实时生效；长内容可点右侧「大框」）"
                                                     placeholderTextColor: root.th.textTertiary
                                                     color: root.th.textPrimary
@@ -979,13 +1024,10 @@ Item {
                                                     topPadding: 6
                                                     bottomPadding: 6
                                                     background: null
+                                                    Component.onCompleted: text = syncedVal
+                                                    onSyncedValChanged: if (!activeFocus && text !== syncedVal) text = syncedVal
                                                     onActiveFocusChanged: if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
-                                                    onTextChanged: {
-                                                        if (activeFocus) {
-                                                            stepWrapper.liveDesc = text
-                                                            root.mutateStepFieldInPlace(stepWrapper.stepIdx, "description", text)
-                                                        }
-                                                    }
+                                                    onTextChanged: if (activeFocus) root.setStepFieldAtomic(stepWrapper.stepIdx, "description", "description", text)
                                                 }
                                             }
                                         }
@@ -1025,8 +1067,7 @@ Item {
                                                     model: modelData.options
                                                     onSelected: {
                                                         descTextArea.text = text
-                                                        stepWrapper.liveDesc = text
-                                                        root.mutateStepFieldInPlace(stepWrapper.stepIdx, "description", text)
+                                                        root.setStepFieldAtomic(stepWrapper.stepIdx, "description", "description", text)
                                                         root.toastRequested("已填入" + modelData.label)
                                                     }
                                                 }
@@ -1041,25 +1082,28 @@ Item {
                                         spacing: root.th.gapS
 
                                         Pill {
-                                            visible: !!modelData.is_customer_highlight
+                                            visible: model.isCustomerHighlight
                                             th: root.th
                                             kind: "warn"
                                             label: "客户专属要求"
                                         }
 
                                         InputField {
+                                            id: remarkField
+                                            property string syncedVal: model.remark
                                             Layout.fillWidth: true
                                             implicitHeight: 30
                                             th: root.th
-                                            text: modelData.remark || ""
                                             placeholderText: "特殊备注 / 防呆提醒..."
+                                            Component.onCompleted: text = syncedVal
+                                            onSyncedValChanged: if (!activeFocus && text !== syncedVal) text = syncedVal
                                             onActiveFocusChanged: if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
-                                            onTextChanged: if (activeFocus) root.mutateStepFieldInPlace(stepWrapper.stepIdx, "remark", text)
+                                            onTextChanged: if (activeFocus) root.setStepFieldAtomic(stepWrapper.stepIdx, "remark", "remark", text)
                                         }
 
                                         Text {
-                                            visible: !!modelData.model_placeholder && root.modelNo !== ""
-                                            text: "导出带入：" + root.modelNo + (modelData.file_suffix ? (" " + modelData.file_suffix) : "")
+                                            visible: model.modelPlaceholder && root.modelNo !== ""
+                                            text: "导出带入：" + root.modelNo + (model.fileSuffix ? (" " + model.fileSuffix) : "")
                                             color: root.th.infoFg
                                             font.family: root.th.fontFamily
                                             font.pixelSize: root.th.fsMicro
@@ -1078,13 +1122,13 @@ Item {
 
                                     /* ---- 连体子行区（如印油墨的油墨型号行、钻孔的有槽孔行） ---- */
                                     ColumnLayout {
-                                        visible: modelData.sub_rows && modelData.sub_rows.length > 0
+                                        visible: stepWrapper.subRowsList.length > 0
                                         Layout.fillWidth: true
                                         Layout.leftMargin: 62
                                         spacing: 4
 
                                         Repeater {
-                                            model: modelData.sub_rows || []
+                                            model: stepWrapper.subRowsList
                                             delegate: Rectangle {
                                                 id: subRowBox
                                                 property int subIdx: index
@@ -1117,8 +1161,14 @@ Item {
                                                             th: root.th
                                                             text: modelData.description || ""
                                                             placeholderText: "连体子行内容（如油墨型号、有槽孔说明）"
-                                                            onActiveFocusChanged: if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
-                                                            onTextChanged: if (activeFocus) root.mutateSubRowFieldInPlace(stepWrapper.stepIdx, subRowBox.subIdx, "description", text)
+                                                            onActiveFocusChanged: {
+                                                                if (activeFocus) {
+                                                                    root.selectedStepIndex = stepWrapper.stepIdx
+                                                                } else {
+                                                                    root.setSubRowFieldAtomic(stepWrapper.stepIdx, subRowBox.subIdx, "description", text, true)
+                                                                }
+                                                            }
+                                                            onTextChanged: if (activeFocus) root.setSubRowFieldAtomic(stepWrapper.stepIdx, subRowBox.subIdx, "description", text, false)
                                                         }
                                                         /* 子行也自动支持关键词常用下拉（如印油墨子行直接选油墨型号） */
                                                         MiSelect {
@@ -1131,7 +1181,7 @@ Item {
                                                             model: stepWrapper.matchedCats.length > 0 ? stepWrapper.matchedCats[0].options : []
                                                             onSelected: {
                                                                 subDescField.text = text
-                                                                root.mutateSubRowFieldInPlace(stepWrapper.stepIdx, subRowBox.subIdx, "description", text)
+                                                                root.setSubRowFieldAtomic(stepWrapper.stepIdx, subRowBox.subIdx, "description", text, true)
                                                                 root.toastRequested("已填入" + stepWrapper.matchedCats[0].label)
                                                             }
                                                         }
@@ -1141,8 +1191,14 @@ Item {
                                                             th: root.th
                                                             text: modelData.remark || ""
                                                             placeholderText: "子行备注"
-                                                            onActiveFocusChanged: if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
-                                                            onTextChanged: if (activeFocus) root.mutateSubRowFieldInPlace(stepWrapper.stepIdx, subRowBox.subIdx, "remark", text)
+                                                            onActiveFocusChanged: {
+                                                                if (activeFocus) {
+                                                                    root.selectedStepIndex = stepWrapper.stepIdx
+                                                                } else {
+                                                                    root.setSubRowFieldAtomic(stepWrapper.stepIdx, subRowBox.subIdx, "remark", text, true)
+                                                                }
+                                                            }
+                                                            onTextChanged: if (activeFocus) root.setSubRowFieldAtomic(stepWrapper.stepIdx, subRowBox.subIdx, "remark", text, false)
                                                         }
                                                         AppButton {
                                                             th: root.th
@@ -1170,7 +1226,7 @@ Item {
 
                     /* 空流程拖放引导 */
                     Rectangle {
-                        visible: !root.steps || root.steps.length === 0
+                        visible: stepModel.count === 0
                         anchors.centerIn: parent
                         width: 340
                         height: 110
@@ -1323,9 +1379,9 @@ Item {
                     text: "确认保存"
                     onClicked: {
                         if (root.bigEditSubIdx >= 0) {
-                            root.updateSubRowFieldStructural(root.bigEditStepIdx, root.bigEditSubIdx, "description", bigDescTextArea.text)
+                            root.setSubRowFieldAtomic(root.bigEditStepIdx, root.bigEditSubIdx, "description", bigDescTextArea.text, true)
                         } else {
-                            root.updateStepFieldStructural(root.bigEditStepIdx, "description", bigDescTextArea.text)
+                            root.setStepFieldAtomic(root.bigEditStepIdx, "description", "description", bigDescTextArea.text)
                         }
                         longTextDialog.close()
                     }

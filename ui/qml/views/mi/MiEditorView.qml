@@ -25,6 +25,7 @@ Item {
     signal toastRequested(string message)
 
     property int activeTab: 0 // 0=表头与BOM, 1=主件流程, 2=辅料LOT卡, 3=变更履历与异常反馈单
+    property int stepCountVersion: 0
 
     // 官方材料选型弹窗 & 临时手填材料弹窗状态
     property int pickerBomIndex: -1
@@ -471,17 +472,18 @@ Item {
             spacing: root.th.gapS
 
             Repeater {
-                model: [
-                    { idx: 0, label: "1. 表头与 BOM（" + ((root.doc && root.doc.bom_items) ? root.doc.bom_items.length : 0) + "）" },
-                    { idx: 1, label: "2. 主件流程（" + ((root.doc && root.doc.process_steps) ? root.doc.process_steps.length : 0) + " 序）" },
-                    { idx: 2, label: "3. 辅料 LOT 卡（" + ((root.doc && root.doc.aux_cards) ? root.doc.aux_cards.length : 0) + " 张）" },
-                    { idx: 3, label: "4. 变更履历与异常反馈单" }
-                ]
+                model: [0, 1, 2, 3]
                 delegate: AppButton {
                     th: root.th
-                    primary: root.activeTab === modelData.idx
-                    text: modelData.label
-                    onClicked: root.activeTab = modelData.idx
+                    primary: root.activeTab === modelData
+                    text: {
+                        var _v = root.stepCountVersion
+                        if (modelData === 0) return "1. 表头与 BOM（" + ((root.doc && root.doc.bom_items) ? root.doc.bom_items.length : 0) + "）"
+                        if (modelData === 1) return "2. 主件流程（" + ((root.doc && root.doc.process_steps) ? root.doc.process_steps.length : 0) + " 序）"
+                        if (modelData === 2) return "3. 辅料 LOT 卡（" + ((root.doc && root.doc.aux_cards) ? root.doc.aux_cards.length : 0) + " 张）"
+                        return "4. 变更履历与异常反馈单"
+                    }
+                    onClicked: root.activeTab = modelData
                 }
             }
             Item { Layout.fillWidth: true }
@@ -985,7 +987,10 @@ Item {
                     next.process_steps = nextSteps
                     root.docModified(next)
                 }
-                onStepsMutatedInPlace: root.docMutatedInPlace()
+                onStepsMutatedInPlace: {
+                    root.stepCountVersion += 1
+                    root.docMutatedInPlace()
+                }
                 onToastRequested: root.toastRequested(message)
             }
 
