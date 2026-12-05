@@ -40,6 +40,14 @@ def export_pack(storage, file_path):
         "exported_at": now.isoformat(timespec="seconds"),
         "sha256": _checksum(payload), "payload": payload,
     }
+    try:
+        _write_json_file(path, pack)
+    except OSError as exc:
+        raise MiError(f"官方数据包导出失败：{exc}") from exc
+    return _summary(path, pack)
+
+
+def _write_json_file(path, pack):
     temp = None
     try:
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=str(path.parent),
@@ -48,12 +56,20 @@ def export_pack(storage, file_path):
             json.dump(pack, file, ensure_ascii=False, allow_nan=False, indent=2)
             file.write("\n")
         os.replace(temp, path)
-    except OSError as exc:
-        raise MiError(f"官方数据包导出失败：{exc}") from exc
     finally:
         if temp is not None:
             temp.unlink(missing_ok=True)
-    return _summary(path, pack)
+
+
+def _verify_checksum(payload, checksum, label):
+    if not isinstance(checksum, str) or re.fullmatch(r"[0-9a-fA-F]{64}", checksum) is None:
+        raise MiError(f"{label} SHA256 校验值无效")
+    try:
+        matches = hmac.compare_digest(checksum.lower(), _checksum(payload))
+    except (ValueError, RecursionError) as exc:
+        raise MiError(f"{label}内容无法校验") from exc
+    if not matches:
+        raise MiError(f"{label} SHA256 校验失败，文件可能已损坏或被修改")
 
 
 def _read_pack(file_path):
@@ -63,6 +79,8 @@ def _read_pack(file_path):
     except (OSError, UnicodeError) as exc:
         raise MiError(f"无法读取官方数据包：{exc}") from exc
     pack = mapping(parse_json(raw, "官方数据包"), "官方数据包")
+    if pack.get("format") == "xytd-mi-doc":
+        raise MiError("这是 MI 流程卡交接文件，请点击「导入 MI 文件」而不是「导入工艺库」")
     if pack.get("format") != _FORMAT:
         raise MiError("不是鑫盈通达 MI 官方数据包")
     schema_version = pack.get("schema_version")
@@ -76,15 +94,7 @@ def _read_pack(file_path):
         raise MiError("数据包导出时间无效") from exc
 
     payload = mapping(pack.get("payload"), "官方数据包内容")
-    checksum = pack.get("sha256")
-    if not isinstance(checksum, str) or re.fullmatch(r"[0-9a-fA-F]{64}", checksum) is None:
-        raise MiError("官方数据包 SHA256 校验值无效")
-    try:
-        matches = hmac.compare_digest(checksum.lower(), _checksum(payload))
-    except (ValueError, RecursionError) as exc:
-        raise MiError("官方数据包内容无法校验") from exc
-    if not matches:
-        raise MiError("官方数据包 SHA256 校验失败，文件可能已损坏或被修改")
+    _verify_checksum(payload, pack.get("sha256"), "官方数据包")
 
     library = {}
     for catalog in OFFICIAL_CATALOGS:
@@ -134,6 +144,8 @@ def import_pack(storage, file_path):
     pack = _read_pack(file_path)
     try:
         storage.replace_official_library(pack["payload"], pack["library_version"])
-    except (sqlite3.Error, OSError) as exc:
+    except sqlite3.Error as exc:
+        raise MiError("官方数据包导入失败，原有库未更新") from exc
+    except OSError as exc:
         raise MiError(f"官方数据包导入失败，原有库未更新：{exc}") from exc
     return _summary(file_path, pack)

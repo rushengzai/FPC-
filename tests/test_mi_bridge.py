@@ -241,6 +241,45 @@ class TestMiBridge(unittest.TestCase):
                     self.assertEqual(result, {"ok": False, "error": "", "data": {"cancelled": True}})
                     self.assertEqual(dialog.call_args.args[2], name)
 
+    def test_user_document_handoff_and_refresh_signals(self):
+        path = str(self.root / "转交.midoc.json")
+        doc = {"header": {"model_no": "M:1", "shared_models": [{"model_no": "M/2"}]}}
+        raw = json.dumps(doc)
+        changes, notices = [], []
+        self.bridge.documentsChanged.connect(lambda: changes.append(json.loads(self.bridge.documentsJson)))
+        self.bridge.noticeOccurred.connect(notices.append)
+        self.assertFalse(self.bridge.isAdmin)
+        self.assertEqual(self._ok("exportDocumentToPath", raw, path)["model_no"], "M:1 / M/2")
+        self.assertEqual(self._ok("inspectDocumentFile", path)["conflicts"], [])
+        self.assertFalse(changes)
+        saved = self._ok("importDocumentFromPath", path)["document"]
+        self.assertEqual(changes[0][0]["id"], saved["id"])
+        with patch("ui.qml_bridge.mi_bridge.QFileDialog.getOpenFileName", return_value=(path, "")):
+            self.assertEqual(self._ok("chooseAndInspectDocument")["conflicts"][0]["id"], saved["id"])
+        with patch("ui.qml_bridge.mi_bridge.QFileDialog.getSaveFileName",
+                   return_value=(str(self.root / "副本"), "")) as dialog:
+            self.assertEqual(self._ok("chooseAndExportDocumentById", saved["id"])["file_path"],
+                             str(self.root / "副本.midoc.json"))
+            self.assertEqual(dialog.call_args.args[2], "M_1_M_2_MI交接.midoc.json")
+        self._fail("importDocumentFromPath", path, "overwrite", reason="必须指定")
+        self.assertTrue(self._ok("importDocumentFromPath", path, "overwrite", saved["id"])["overwritten"])
+        self.assertEqual(len(changes), 2)
+        self.assertEqual(notices, ["MI 交接文件已导出", "MI 流程卡已导入", "MI 交接文件已导出", "已覆盖更新本地 MI 流程卡"])
+        with patch.object(self.bridge._storage, "import_document",
+                          side_effect=sqlite3.OperationalError("database is locked")), \
+                self.assertLogs(bridge_logger.name, level="ERROR"):
+            result = self._call("importDocumentFromPath", path)
+        self.assertIn("MI 流程卡导入失败", result["error"])
+        self.assertIn("数据库正被占用", result["error"])
+        self.assertEqual(len(changes), 2)
+        cancelled = {"ok": False, "error": "", "data": {"cancelled": True}}
+        with patch("ui.qml_bridge.mi_bridge.QFileDialog.getSaveFileName", return_value=("", "")) as dialog:
+            doc["header"]["shared_models"].append({"model_no": "第三型"})
+            self.assertEqual(self._call("chooseAndExportDocument", json.dumps(doc)), cancelled)
+            self.assertEqual(dialog.call_args.args[2], "M_1等3个型号_MI交接.midoc.json")
+        with patch("ui.qml_bridge.mi_bridge.QFileDialog.getOpenFileName", return_value=("", "")):
+            self.assertEqual(self._call("chooseAndInspectDocument"), cancelled)
+
     def test_explicit_readonly_database_returns_chinese_error_without_fallback(self):
         path = self.root / "mi_data.db"
         with closing(MiStorage(path)):
@@ -297,6 +336,10 @@ class TestMiBridge(unittest.TestCase):
                           "exportExcelToPath(QString,QString)", "saveMaterialGroup(QString)",
                           "deleteMaterialGroup(QString)", "batchAssignMaterialGroup(QString,QString)",
                           "saveParamDictCategory(QString)", "deleteParamDictCategory(QString)",
+                          "exportDocumentToPath(QString,QString)", "chooseAndExportDocument(QString)",
+                          "chooseAndExportDocumentById(QString)", "inspectDocumentFile(QString)",
+                          "chooseAndInspectDocument()", "importDocumentFromPath(QString)",
+                          "importDocumentFromPath(QString,QString)", "importDocumentFromPath(QString,QString,QString)",
                           "planMaterialProcessSync(QString,QString,QString)"):
             self.assertGreaterEqual(meta.indexOfSlot(signature), 0, signature)
         for name in ("libraryVersion", "libraryJson", "documentsJson", "isAdmin"):

@@ -9,7 +9,7 @@ from PySide2.QtCore import QObject, Property, Signal, Slot
 from PySide2.QtWidgets import QFileDialog
 
 from config import APP_NAME
-from core.mi import MiError, MiStorage, pack_io, synthesizer
+from core.mi import MiError, MiStorage, doc_io, pack_io, synthesizer
 from core.mi.models import (
     array, header_models, json_text, mapping, normalize_aux, normalize_bom_items, normalize_document,
     parse_json, required, resequence_steps, rows,
@@ -18,6 +18,12 @@ from core.mi.models import (
 
 logger = logging.getLogger(f"{APP_NAME}.{__name__}")
 _CANCELLED = {"ok": False, "error": "", "data": {"cancelled": True}}
+_DOC_FILTER = "MI 流程卡文件 (*.midoc.json)"
+
+
+def _default_doc_stem(doc):
+    models = [re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", model) for model in header_models(doc["header"])]
+    return "_".join(models) if len(models) <= 2 else f"{models[0]}等{len(models)}个型号"
 
 
 def _sqlite_error_message(exc, path):
@@ -78,7 +84,7 @@ class MiBridge(QObject):
             path = self._storage.db_path if self._storage is not None else self._db_path
             message = _sqlite_error_message(sqlite_error, path)
             if sqlite_error is not exc:
-                message = f"官方数据包导入失败，原有库未更新。{message}"
+                message = f"{exc}。{message}"
         elif isinstance(exc, MiError):
             message = str(exc)
         else:
@@ -426,6 +432,60 @@ class MiBridge(QObject):
         self.noticeOccurred.emit("官方库已更新")
         return result
 
+    def _export_document(self, doc, file_path):
+        result = doc_io.export_document(self._database(), doc, required(file_path, "交接文件路径"))
+        self.noticeOccurred.emit("MI 交接文件已导出")
+        return result
+
+    def _choose_export_document(self, doc):
+        path, _ = QFileDialog.getSaveFileName(
+            None, "导出 MI 流程卡文件", f"{_default_doc_stem(doc)}_MI交接.midoc.json", _DOC_FILTER
+        )
+        if not path:
+            return _CANCELLED
+        if not path.lower().endswith(".midoc.json"):
+            path += ".midoc.json"
+        return self._export_document(doc, path)
+
+    @Slot(str, str, result=str)
+    @_action
+    def exportDocumentToPath(self, doc_json, file_path):
+        return self._export_document(parse_json(doc_json, "MI 单据"), file_path)
+
+    @Slot(str, result=str)
+    @_action
+    def chooseAndExportDocument(self, doc_json):
+        return self._choose_export_document(normalize_document(parse_json(doc_json, "MI 单据")))
+
+    @Slot(str, result=str)
+    @_action
+    def chooseAndExportDocumentById(self, doc_id):
+        return self._choose_export_document(self._database().load_document(doc_id))
+
+    @Slot(str, result=str)
+    @_action
+    def inspectDocumentFile(self, file_path):
+        return doc_io.inspect_document_file(self._database(), required(file_path, "交接文件路径"))
+
+    @Slot(result=str)
+    @_action
+    def chooseAndInspectDocument(self):
+        path, _ = QFileDialog.getOpenFileName(None, "选择 MI 流程卡文件", "", _DOC_FILTER)
+        if not path:
+            return _CANCELLED
+        return doc_io.inspect_document_file(self._database(), path)
+
+    @Slot(str, result=str)
+    @Slot(str, str, result=str)
+    @Slot(str, str, str, result=str)
+    @_action
+    def importDocumentFromPath(self, file_path, conflict_mode="keep_both", target_doc_id=""):
+        result = doc_io.import_document_file(self._database(), required(file_path, "交接文件路径"),
+                                             conflict_mode, target_doc_id)
+        self._refresh_documents()
+        self.noticeOccurred.emit("已覆盖更新本地 MI 流程卡" if result["overwritten"] else "MI 流程卡已导入")
+        return result
+
     def _export_excel(self, doc, file_path):
         from core.mi.exporter import export_excel
 
@@ -442,8 +502,7 @@ class MiBridge(QObject):
     @_action
     def chooseAndExportExcel(self, doc_json):
         doc = normalize_document(parse_json(doc_json, "MI 单据"))
-        models = [re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", model) for model in header_models(doc["header"])]
-        name = "_".join(models) if len(models) <= 2 else f"{models[0]}等{len(models)}个型号"
+        name = _default_doc_stem(doc)
         path, _ = QFileDialog.getSaveFileName(
             None, "导出 MI 流程卡", f"{name}_MI流程卡.xlsx", "Excel 工作簿 (*.xlsx)"
         )

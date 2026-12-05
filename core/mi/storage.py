@@ -16,7 +16,7 @@ import config
 from . import seed_data
 from .models import (
     CATALOGS, OFFICIAL_CATALOGS, MiError, array, format_customers_inline, format_models_inline,
-    json_text, new_id, normalize_document, normalize_record, parse_json, record_key, required,
+    header_models, json_text, new_id, normalize_document, normalize_record, parse_json, record_key, required,
     string, timestamp, validate_library,
 )
 
@@ -452,6 +452,24 @@ class MiStorage:
         """, (board_type.strip(), board_type.strip(), keyword, keyword, keyword, keyword))
         return [{**dict(row), "updated_at": row["updated_at"][:19]} for row in rows]
 
+    def find_conflicting_documents(self, models):
+        target = {model.strip().casefold() for model in models if model.strip()}
+        if not target:
+            return []
+        conflicts = []
+        rows = self._db.execute("SELECT id, updated_at, doc_json FROM mi_documents ORDER BY updated_at DESC, id")
+        for row in rows:
+            doc = parse_json(row["doc_json"], "数据库 MI 单据")
+            header = doc["header"]
+            matched = [model for model in header_models(header) if model.casefold() in target]
+            if matched:
+                conflicts.append({
+                    "id": row["id"], "model_no": format_models_inline(header),
+                    "customer_name": format_customers_inline(header), "version": doc["version"],
+                    "updated_at": row["updated_at"][:19], "matched_models": matched,
+                })
+        return conflicts
+
     def load_document(self, doc_id):
         row = self._db.execute(
             "SELECT doc_json FROM mi_documents WHERE id = ?", (doc_id,)
@@ -482,10 +500,23 @@ class MiStorage:
 
     def save_document(self, value):
         doc = normalize_document(value)
+        return self._save_document(doc)
+
+    def import_document(self, value, overwrite_doc_id=""):
+        doc = normalize_document(value)
+        doc["id"] = overwrite_doc_id.strip()
+        return self._save_document(doc, require_model_match=True)
+
+    def _save_document(self, doc, require_model_match=False):
         with self._transaction(write=True):
             now = timestamp()
             if doc["id"]:
-                doc["created_at"] = self.load_document(doc["id"])["created_at"]
+                existing = self.load_document(doc["id"])
+                if require_model_match:
+                    target = {m.casefold() for m in header_models(existing["header"])}
+                    if not any(m.casefold() in target for m in header_models(doc["header"])):
+                        raise MiError("目标单据与导入单据没有相同型号，请重新预检")
+                doc["created_at"] = existing["created_at"]
             else:
                 doc["id"] = new_id()
                 doc["created_at"] = now
