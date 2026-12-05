@@ -2,13 +2,12 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../../components"
-import "MiAlignUtil.js" as AlignUtil
 import "MiShared.js" as MiShared
 
-/* 管理端工作台（3 页签极简重构版）：
-   1. 材料与自动加工序（原物料型号 + 选它自动加哪套工序，原地一页闭环）
-   2. 流程模板与工序库（左选产品类型 / 中排流程 / 右直接搜工序一键加入或新建编辑）
-   3. 客户特殊要求（纯净全屏配置） */
+/* MI 工艺库管理端工作台（3 页签）：
+   - activeTab 0：材料、材料分组、三级自动工序绑定与常用下拉选项字典（StackLayout index 0）
+   - activeTab 1：产品板类默认流程框架与标准工序库（复用 MiAdminRulesPane, mode=0, StackLayout index 1）
+   - activeTab 2：客户特殊要求规则（复用 MiAdminRulesPane, mode=1, StackLayout index 1） */
 Item {
     id: root
     property QtObject th
@@ -55,7 +54,6 @@ Item {
     property string editingParamCatKey: ""
     property bool editingParamCatBuiltin: false
     property string pendingDeleteParamCatKey: ""
-    property int adminDescEditStepIdx: -1
     property string pendingLeaveAction: "" // "back" | "logout"
     property string pendingDeleteParamCatLabel: ""
 
@@ -63,11 +61,6 @@ Item {
     property string newBindModuleId: ""
     property string newBindAnchorKey: ""
     property string newBindPosition: "after"
-
-    // 工序模块编辑弹窗态
-    property string editingModId: ""
-    property string editingModAnchorKey: ""
-    property var editingModSteps: []
 
     readonly property var positionOptions: [
         { key: "after", label: "放在该工序后面" },
@@ -361,6 +354,10 @@ Item {
             editingMatTypeLot = !!existing.has_lot_card
             matTypePanelInput.text = existing.default_panel_size || ""
             matTypeUsageInput.text = existing.default_unit_usage || ""
+            matTypeThirdOpInput.text = existing.default_third_op || ""
+            matTypeSingleFileInput.text = existing.default_single_file || ""
+            matTypeFilePatternInput.text = existing.default_file_pattern || ""
+            matTypeOrientationInput.text = existing.default_orientation || ""
         } else {
             editingMatTypeKey = ""
             matTypeNameInput.text = ""
@@ -368,6 +365,10 @@ Item {
             editingMatTypeLot = false
             matTypePanelInput.text = ""
             matTypeUsageInput.text = ""
+            matTypeThirdOpInput.text = ""
+            matTypeSingleFileInput.text = ""
+            matTypeFilePatternInput.text = ""
+            matTypeOrientationInput.text = ""
         }
         materialTypeDialog.open()
         matTypeNameInput.forceActiveFocus()
@@ -403,33 +404,6 @@ Item {
         deleteParamCatDialog.open()
     }
 
-    function matchedKeywordCategories(stepName, stepDesc) {
-        return MiShared.matchedKeywordCategories(libraryCache, stepName, stepDesc)
-    }
-
-    function applyAdminStepInlineAlignRange(sIdx, selStart, selEnd, targetAlign) {
-        if (!Array.isArray(root.editingModSteps) || sIdx < 0 || sIdx >= root.editingModSteps.length)
-            return
-        var fullText = String(root.editingModSteps[sIdx].description || "")
-        if (!fullText.trim()) {
-            root.toastRequested("请先输入工艺说明文字再设置对齐")
-            return
-        }
-        var next = root.deepClone(root.editingModSteps)
-        next[sIdx].desc_segments = AlignUtil.applySelectionAlign(fullText, next[sIdx].desc_segments, selStart, selEnd, targetAlign)
-        root.editingModSteps = next
-    }
-
-    function openAdminDescEditor(sIdx, startFullScreen) {
-        if (!Array.isArray(root.editingModSteps) || sIdx < 0 || sIdx >= root.editingModSteps.length)
-            return
-        var st = root.editingModSteps[sIdx]
-        root.adminDescEditStepIdx = sIdx
-        var title = "编辑第 " + (sIdx + 1) + " 道工序「" + (st.name || "未命名") + "」工艺说明"
-        var cats = root.matchedKeywordCategories(st.name, st.description)
-        adminDescEditorDialog.openEditor(title, st.description || "", st.desc_segments || [], cats, !!startFullScreen, !!st.model_placeholder)
-    }
-
     function requestLeaveAdmin(actionName) {
         if (adminRulesPane.hasUnsavedChanges()) {
             root.pendingLeaveAction = actionName
@@ -438,15 +412,6 @@ Item {
         }
         if (actionName === "logout") root.requestLogout()
         else root.requestBackToClient()
-    }
-
-    function moveAdminModStep(sIdx, delta) {
-        var nextIdx = sIdx + delta
-        if (nextIdx < 0 || nextIdx >= root.editingModSteps.length) return
-        var arr = root.deepClone(root.editingModSteps)
-        var item = arr.splice(sIdx, 1)[0]
-        arr.splice(nextIdx, 0, item)
-        root.editingModSteps = arr
     }
 
     function officialModules() {
@@ -471,23 +436,7 @@ Item {
     }
 
     function openOfficialModuleEditor(mod) {
-        if (mod) {
-            editingModId = mod.id || ""
-            editingModAnchorKey = mod.anchor_key || ""
-            modNameField.text = mod.name || ""
-            modCatField.text = mod.category || ""
-            editingModSteps = deepClone(mod.steps || [])
-        } else {
-            editingModId = ""
-            editingModAnchorKey = ""
-            modNameField.text = ""
-            modCatField.text = "常用工序"
-            editingModSteps = [{
-                name: "", anchor_key: "", description: "", desc_segments: [], model_placeholder: false,
-                file_suffix: "", extra_param: "", remark: "", sub_rows: []
-            }]
-        }
-        officialModuleDialog.open()
+        officialModuleDialog.openModule(mod, null)
     }
 
     onLibraryCacheChanged: {
@@ -556,7 +505,7 @@ Item {
             AppButton { th: root.th; text: "退出管理端"; onClicked: root.requestLeaveAdmin("logout") }
         }
 
-        /* ================= 3 个直觉页签（原 5 页精简为 3 页） ================= */
+        /* ================= 顶层页签切换栏 ================= */
         RowLayout {
             Layout.fillWidth: true
             spacing: root.th.gapS
@@ -576,13 +525,13 @@ Item {
             Item { Layout.fillWidth: true }
         }
 
-        /* ================= 内容区 ================= */
+        /* ================= 内容区（activeTab 0 -> index 0；activeTab 1/2 复用 index 1 的 MiAdminRulesPane） ================= */
         StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             currentIndex: root.activeTab === 0 ? 0 : 1
 
-            /* ---------- 页签 1：材料与自动加工序（原地闭环，告别跨页跳转） ---------- */
+            /* ---------- 页签 1：材料与自动加工序 ---------- */
             RowLayout {
                 Layout.fillWidth: true; Layout.fillHeight: true; spacing: root.th.gapM
 
@@ -1155,192 +1104,16 @@ Item {
         }
     }
 
-    /* ---- 标准工序模块编辑器弹窗（与客户端主件流程对齐：宽屏多行 + 选中对齐 + 全屏写） ---- */
-    ModalDialog {
+    /* ---- 共用模块编辑器弹窗（标准工序模块模式） ---- */
+    MiModuleEditorDialog {
         id: officialModuleDialog
-        th: root.th; hostWidth: root.hostWidth; preferredWidth: Math.min(980, Math.max(760, root.hostWidth - 60))
-        contentItem: ColumnLayout {
-            spacing: root.th.gapM
-            RowLayout {
-                Layout.fillWidth: true
-                Text { Layout.fillWidth: true; text: root.editingModId ? "编辑标准工序模块" : "新建标准工序模块"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true }
-                AppButton { th: root.th; implicitWidth: 64; implicitHeight: 30; text: "关闭"; onClicked: officialModuleDialog.close() }
-            }
-            RowLayout {
-                Layout.fillWidth: true; spacing: root.th.gapS
-                ColumnLayout {
-                    Layout.fillWidth: true; spacing: 4
-                    Text { text: "模块名称 *"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                    InputField { id: modNameField; Layout.fillWidth: true; th: root.th; placeholderText: "如：贴PI补强套装 或 等离子清洗" }
-                }
-                ColumnLayout {
-                    Layout.preferredWidth: 200; spacing: 4
-                    Text { text: "所属分组"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                    InputField { id: modCatField; Layout.fillWidth: true; th: root.th; placeholderText: "如：补强与辅料" }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Text { Layout.fillWidth: true; text: "包含的工序列表（支持多行直接输入、选中文字设左/右对齐，或点「全屏」大屏专注编写）"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                AppButton {
-                    th: root.th; implicitWidth: 112; implicitHeight: 30; text: "+ 加一道工序"
-                    onClicked: {
-                        var arr = root.deepClone(root.editingModSteps)
-                        arr.push({ name: "", anchor_key: "", description: "", desc_segments: [], model_placeholder: false, file_suffix: "", extra_param: "", remark: "", sub_rows: [] })
-                        root.editingModSteps = arr
-                    }
-                }
-            }
-            Flickable {
-                Layout.fillWidth: true; Layout.preferredHeight: Math.min(440, Math.max(280, root.hostHeight - 320))
-                contentWidth: width; contentHeight: offModStepsCol.implicitHeight; clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                ColumnLayout {
-                    id: offModStepsCol; width: parent.width - 10; spacing: 10
-                    Repeater {
-                        model: root.editingModSteps
-                        delegate: Rectangle {
-                            id: adminStepCard
-                            property int sIdx: index
-                            Layout.fillWidth: true
-                            implicitHeight: adminStepCol.implicitHeight + 20
-                            radius: root.th.radiusControl
-                            color: root.th.surfaceSubtle
-                            border.width: 1
-                            border.color: root.th.border
-
-                            ColumnLayout {
-                                id: adminStepCol
-                                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
-                                spacing: 8
-
-                                /* 第 1 行：序号 / 工序名 / 带型号 / 文件后缀 / 参数规格 / 排序删 */
-                                RowLayout {
-                                    Layout.fillWidth: true; spacing: 6
-                                    Rectangle {
-                                        implicitWidth: 28; implicitHeight: 34; radius: 6
-                                        color: root.th.surface; border.width: 1; border.color: root.th.border
-                                        Text { anchors.centerIn: parent; text: String(adminStepCard.sIdx + 1); color: root.th.brand; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall; font.bold: true }
-                                    }
-                                    InputField {
-                                        Layout.preferredWidth: 140; implicitHeight: 34; th: root.th
-                                        text: modelData.name || ""; placeholderText: "工序名称（如 贴钢片补强）"
-                                        onTextChanged: if (activeFocus && root.editingModSteps[adminStepCard.sIdx]) root.editingModSteps[adminStepCard.sIdx].name = text
-                                    }
-                                    ToggleField {
-                                        th: root.th
-                                        checked: !!modelData.model_placeholder; valueText: "带型号"
-                                        onToggled: {
-                                            var a = root.deepClone(root.editingModSteps)
-                                            a[adminStepCard.sIdx].model_placeholder = checked
-                                            root.editingModSteps = a
-                                        }
-                                    }
-                                    InputField {
-                                        Layout.preferredWidth: 112; implicitHeight: 34; th: root.th
-                                        text: modelData.file_suffix || ""; placeholderText: "文件/层别"
-                                        onTextChanged: if (activeFocus && root.editingModSteps[adminStepCard.sIdx]) root.editingModSteps[adminStepCard.sIdx].file_suffix = text
-                                    }
-                                    InputField {
-                                        Layout.fillWidth: true; implicitHeight: 34; th: root.th
-                                        text: modelData.extra_param || ""; placeholderText: "关键参数/规格（如 最小孔径）"
-                                        onTextChanged: if (activeFocus && root.editingModSteps[adminStepCard.sIdx]) root.editingModSteps[adminStepCard.sIdx].extra_param = text
-                                    }
-                                    AppButton {
-                                        th: root.th; implicitWidth: 30; implicitHeight: 30; text: "↑"
-                                        enabled: adminStepCard.sIdx > 0
-                                        onClicked: root.moveAdminModStep(adminStepCard.sIdx, -1)
-                                    }
-                                    AppButton {
-                                        th: root.th; implicitWidth: 30; implicitHeight: 30; text: "↓"
-                                        enabled: adminStepCard.sIdx < root.editingModSteps.length - 1
-                                        onClicked: root.moveAdminModStep(adminStepCard.sIdx, 1)
-                                    }
-                                    AppButton {
-                                        th: root.th; implicitWidth: 44; implicitHeight: 30; text: "删"; enabled: root.editingModSteps.length > 1
-                                        onClicked: { var a = root.deepClone(root.editingModSteps); a.splice(adminStepCard.sIdx, 1); root.editingModSteps = a }
-                                    }
-                                }
-
-                                /* 第 2 行：复用共用多行说明 + 选区左/中/右对齐 + 全屏编辑 + 并排预览条 */
-                                MiStepDescField {
-                                    Layout.fillWidth: true
-                                    th: root.th
-                                    textValue: modelData.description || ""
-                                    segmentsValue: modelData.desc_segments || []
-                                    modelPlaceholder: !!modelData.model_placeholder
-                                    minBoxHeight: 44
-                                    maxBoxHeight: 140
-                                    quickBtnBg: root.th.surface
-                                    placeholderText: "填写默认工艺说明（支持回车多行，拖选文字点右侧 左/右 对齐，未选中默认居中；点「全屏」大框编辑）"
-                                    onTextEdited: {
-                                        if (root.editingModSteps[adminStepCard.sIdx]) {
-                                            var curStep = root.editingModSteps[adminStepCard.sIdx]
-                                            var oldTxt = String(curStep.description || "")
-                                            if (Array.isArray(curStep.desc_segments) && curStep.desc_segments.length > 0)
-                                                curStep.desc_segments = AlignUtil.syncSegmentsOnTextEdit(oldTxt, newText, curStep.desc_segments)
-                                            curStep.description = newText
-                                        }
-                                    }
-                                    onAlignRequested: root.applyAdminStepInlineAlignRange(adminStepCard.sIdx, selStart, selEnd, targetAlign)
-                                    onFullScreenRequested: root.openAdminDescEditor(adminStepCard.sIdx, false)
-                                }
-
-                                /* 第 3 行：默认备注栏 */
-                                InputField {
-                                    Layout.fillWidth: true; implicitHeight: 30; th: root.th
-                                    text: modelData.remark || ""; placeholderText: "默认备注（选填，导出显示在最右侧「备注」列，如：合格标签可手写）"
-                                    onTextChanged: if (activeFocus && root.editingModSteps[adminStepCard.sIdx]) root.editingModSteps[adminStepCard.sIdx].remark = text
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true; spacing: root.th.gapS
-                Item { Layout.fillWidth: true }
-                AppButton { th: root.th; text: "取消"; onClicked: officialModuleDialog.close() }
-                AppButton {
-                    th: root.th; primary: true; text: "保存模块"
-                    onClicked: {
-                        if (!root.miApi) return
-                        var mName = modNameField.text.trim()
-                        if (!mName) { root.toastRequested("请先填写模块名称"); return }
-                        var stepsCopy = root.deepClone(root.editingModSteps)
-                        var anchor = root.editingModAnchorKey
-                        if (!anchor && stepsCopy.length > 0 && stepsCopy[0].name)
-                            anchor = "custom_" + Date.now()
-                        var res = root.callApi(root.miApi.saveOfficialModule(JSON.stringify({
-                            id: root.editingModId,
-                            name: mName,
-                            category: modCatField.text.trim() || "常用工序",
-                            anchor_key: anchor,
-                            steps: stepsCopy,
-                            sort_order: 100
-                        })))
-                        if (res.ok) { officialModuleDialog.close(); root.toastRequested("已保存标准工序模块：" + mName) }
-                    }
-                }
-            }
-        }
-    }
-
-    /* ---- 管理端共用全屏工艺说明编辑器弹窗 ---- */
-    MiDescEditorDialog {
-        id: adminDescEditorDialog
         th: root.th
+        miApi: root.miApi
         hostWidth: root.hostWidth
         hostHeight: root.hostHeight
-        onSaved: {
-            if (root.adminDescEditStepIdx >= 0 && root.adminDescEditStepIdx < root.editingModSteps.length) {
-                var arr = root.deepClone(root.editingModSteps)
-                arr[root.adminDescEditStepIdx].description = description
-                arr[root.adminDescEditStepIdx].desc_segments = descSegments
-                root.editingModSteps = arr
-            }
-        }
+        libraryCache: root.libraryCache
+        scopeMode: "official"
+        onToastRequested: root.toastRequested(message)
     }
 
     /* ---- 新建 / 重命名材料分组弹窗 ---- */
@@ -1599,6 +1372,51 @@ Item {
                     InputField { id: matTypeUsageInput; Layout.fillWidth: true; th: root.th; placeholderText: "如：一张板共需4条" }
                 }
             }
+            /* 勾选「自动出辅料 LOT 卡」时展开 LOT 卡默认加工模板配置 */
+            Rectangle {
+                visible: root.editingMatTypeLot
+                Layout.fillWidth: true
+                implicitHeight: lotTplCol.implicitHeight + root.th.gapM * 2
+                radius: root.th.radiusControl
+                color: root.th.surfaceSubtle
+                border.width: 1
+                border.color: root.th.border
+                ColumnLayout {
+                    id: lotTplCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: root.th.gapM }
+                    spacing: root.th.gapS
+                    Text {
+                        text: "辅料 LOT 卡第 3 步默认模板（选填，新建该物料时自动带入）"
+                        color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: root.th.gapS
+                        ColumnLayout {
+                            Layout.fillWidth: true; spacing: 3
+                            Text { text: "默认加工方式"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsMicro }
+                            InputField { id: matTypeThirdOpInput; Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "如：切割 / 激光" }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true; spacing: 3
+                            Text { text: "默认加工朝向"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsMicro }
+                            InputField { id: matTypeOrientationInput; Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "如：易撕面向下" }
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: root.th.gapS
+                        ColumnLayout {
+                            Layout.fillWidth: true; spacing: 3
+                            Text { text: "单份默认文件名"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsMicro }
+                            InputField { id: matTypeSingleFileInput; Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "如：YM 或 PI.DXF" }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true; spacing: 3
+                            Text { text: "多份文件模板（含 {n}）"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsMicro }
+                            InputField { id: matTypeFilePatternInput; Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "如：YM-{n}" }
+                        }
+                    }
+                }
+            }
             RowLayout {
                 Layout.fillWidth: true; spacing: root.th.gapS
                 Item { Layout.fillWidth: true }
@@ -1620,6 +1438,12 @@ Item {
                         payload.has_lot_card = root.editingMatTypeLot
                         payload.default_panel_size = matTypePanelInput.text.trim()
                         payload.default_unit_usage = matTypeUsageInput.text.trim()
+                        if (root.editingMatTypeLot) {
+                            payload.default_third_op = matTypeThirdOpInput.text.trim()
+                            payload.default_single_file = matTypeSingleFileInput.text.trim()
+                            payload.default_file_pattern = matTypeFilePatternInput.text.trim()
+                            payload.default_orientation = matTypeOrientationInput.text.trim()
+                        }
                         var res = root.callApi(root.miApi.saveMaterialType(JSON.stringify(payload)))
                         if (res.ok && res.data) {
                             materialTypeDialog.close()

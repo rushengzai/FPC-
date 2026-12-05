@@ -240,7 +240,7 @@ Item {
         contentItem: ColumnLayout {
             spacing: 6
 
-            /* 选项超过 8 条时自动展示搜索框，省去死命滚轮 */
+            /* 选项超过 8 条时自动展示搜索框 */
             TextField {
                 id: searchInput
                 visible: dropPopup.showSearch

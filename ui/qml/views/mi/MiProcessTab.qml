@@ -47,16 +47,14 @@ Item {
     // 工序说明大框/全屏编辑弹窗状态
     property int bigEditStepIdx: -1
     property int bigEditSubIdx: -1 // -1 表示主行，>=0 表示连体子行
-    property int bigEditLocalIdx: -1 // >=0 表示本地自定义模块弹窗中的某道工序
-
-    // 本地模块新建/编辑弹窗暂存
-    property string editingLocalModuleId: ""
-    property var editingLocalSteps: []
 
     // 空白点击焦点吸收器
     Item { id: focusSink }
 
-    /* Qt 原生 ListModel：所有增删移改均走原子通知，彻底根治 JS Array modelReset 跳顶 */
+    /* Qt 原生 ListModel（双轨更新契约 C6）：
+       - 所有行内打字、增删移操作均原地修改 root.steps 并同步 stepModel 原子方法（remove/insert/move/setProperty），
+         仅发射 stepsMutatedInPlace 标脏，不替换外部 root.steps 引用；
+       - 仅切换单据或外部整体替换 root.steps 时触发 rebuildStepModel 整表加载。 */
     ListModel {
         id: stepModel
     }
@@ -384,7 +382,6 @@ Item {
         var st = root.steps[stepIdx]
         root.bigEditStepIdx = stepIdx
         root.bigEditSubIdx = subIdx
-        root.bigEditLocalIdx = -1
         var title = ""
         var initText = ""
         var initSegs = []
@@ -404,18 +401,6 @@ Item {
         }
         var cats = root.matchedKeywordCategories(st.name, st.description)
         descEditorDialog.openEditor(title, initText, initSegs, cats, !!startFullScreen, isModelPh)
-    }
-
-    function openLocalStepDescEditor(localIdx) {
-        if (!Array.isArray(root.editingLocalSteps) || localIdx < 0 || localIdx >= root.editingLocalSteps.length)
-            return
-        var st = root.editingLocalSteps[localIdx]
-        root.bigEditStepIdx = -1
-        root.bigEditSubIdx = -1
-        root.bigEditLocalIdx = localIdx
-        var title = "编辑本地模块第 " + (localIdx + 1) + " 道工序「" + (st.name || "未命名") + "」工艺说明"
-        var cats = root.matchedKeywordCategories(st.name, st.description)
-        descEditorDialog.openEditor(title, st.description || "", st.desc_segments || [], cats, false, !!st.model_placeholder)
     }
 
     /* ---- 拖拽落点计算 + 跨屏边缘自动滚动 ---- */
@@ -495,31 +480,18 @@ Item {
 
     function openLocalModuleDialog(existingMod, seedStep) {
         if (existingMod) {
-            root.editingLocalModuleId = existingMod.id || ""
-            localModNameField.text = existingMod.name || ""
-            localModCatField.text = existingMod.category || "本地自定义"
-            root.editingLocalSteps = deepClone(existingMod.steps || [])
+            localModuleDialog.openModule(existingMod, null)
         } else if (seedStep) {
-            root.editingLocalModuleId = ""
-            localModNameField.text = seedStep.name || "自定义工序"
-            localModCatField.text = "本地自定义"
-            root.editingLocalSteps = [deepClone(seedStep)]
-        } else {
-            root.editingLocalModuleId = ""
-            localModNameField.text = ""
-            localModCatField.text = "本地自定义"
-            root.editingLocalSteps = [{
-                name: "",
+            localModuleDialog.openModule({
+                id: "",
+                name: seedStep.name || "自定义工序",
+                category: "本地自定义",
                 anchor_key: "",
-                description: "",
-                model_placeholder: false,
-                file_suffix: "",
-                extra_param: "",
-                remark: "",
-                sub_rows: []
-            }]
+                steps: [deepClone(seedStep)]
+            }, null)
+        } else {
+            localModuleDialog.openModule(null, null)
         }
-        localModuleDialog.open()
     }
 
     /* 外层空白点击清除焦点与选中 */
@@ -1321,14 +1293,7 @@ Item {
         hostWidth: root.hostWidth
         hostHeight: root.hostHeight
         onSaved: {
-            if (root.bigEditLocalIdx >= 0) {
-                var arr = root.deepClone(root.editingLocalSteps)
-                if (root.bigEditLocalIdx < arr.length) {
-                    arr[root.bigEditLocalIdx].description = description
-                    arr[root.bigEditLocalIdx].desc_segments = descSegments
-                    root.editingLocalSteps = arr
-                }
-            } else if (root.bigEditSubIdx >= 0) {
+            if (root.bigEditSubIdx >= 0) {
                 root.setSubRowDescWithSegments(root.bigEditStepIdx, root.bigEditSubIdx, description, descSegments)
             } else if (root.bigEditStepIdx >= 0) {
                 root.setStepDescWithSegments(root.bigEditStepIdx, description, descSegments)
@@ -1336,132 +1301,15 @@ Item {
         }
     }
 
-    /* ---- 本地自定义模块新建/编辑弹窗 ---- */
-    ModalDialog {
+    /* ---- 共用模块编辑器弹窗（本地自定义模块模式） ---- */
+    MiModuleEditorDialog {
         id: localModuleDialog
         th: root.th
+        miApi: root.miApi
         hostWidth: root.hostWidth
-        preferredWidth: 640
-        contentItem: ColumnLayout {
-            spacing: root.th.gapM
-            Text {
-                text: root.editingLocalModuleId ? "编辑本地自定义模块" : "新建本地自定义模块"
-                color: root.th.textPrimary
-                font.family: root.th.fontFamily
-                font.pixelSize: root.th.fsSection
-                font.bold: true
-            }
-            Text {
-                Layout.fillWidth: true
-                text: "本地模块保存在本机私有区域，后续一键导入公司工艺库时完整保留不被覆盖。"
-                color: root.th.okFg
-                font.family: root.th.fontFamily
-                font.pixelSize: root.th.fsCaption
-                wrapMode: Text.WordWrap
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: root.th.gapS
-                InputField { id: localModNameField; Layout.fillWidth: true; th: root.th; placeholderText: "模块名称（如：特殊等离子清洗套装）" }
-                InputField { id: localModCatField; Layout.preferredWidth: 160; th: root.th; placeholderText: "分类（如：本地自定义）" }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Text { Layout.fillWidth: true; text: "包含工序（支持多行组合）"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                AppButton {
-                    th: root.th; implicitWidth: 84; implicitHeight: 28; text: "+ 加一道工序"
-                    onClicked: {
-                        var arr = root.deepClone(root.editingLocalSteps)
-                        arr.push({ name: "", anchor_key: "", description: "", model_placeholder: false, file_suffix: "", extra_param: "", remark: "", sub_rows: [] })
-                        root.editingLocalSteps = arr
-                    }
-                }
-            }
-            Flickable {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 220
-                contentWidth: width
-                contentHeight: localStepsCol.implicitHeight
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                ColumnLayout {
-                    id: localStepsCol
-                    width: parent.width - 8
-                    spacing: root.th.gapXs
-                    Repeater {
-                        model: root.editingLocalSteps
-                        delegate: RowLayout {
-                            property int rIdx: index
-                            Layout.fillWidth: true
-                            spacing: 6
-                            InputField {
-                                Layout.preferredWidth: 120; implicitHeight: 32; th: root.th
-                                text: modelData.name || ""; placeholderText: "工序名"
-                                onTextChanged: if (activeFocus && root.editingLocalSteps[rIdx]) root.editingLocalSteps[rIdx].name = text
-                            }
-                            InputField {
-                                Layout.fillWidth: true; implicitHeight: 32; th: root.th
-                                text: modelData.description || ""; placeholderText: "工艺说明（点右侧「全屏」可多行与设左/右对齐）"
-                                onTextChanged: {
-                                    if (activeFocus && root.editingLocalSteps[rIdx]) {
-                                        var st = root.editingLocalSteps[rIdx]
-                                        var oldTxt = String(st.description || "")
-                                        if (Array.isArray(st.desc_segments) && st.desc_segments.length > 0)
-                                            st.desc_segments = AlignUtil.syncSegmentsOnTextEdit(oldTxt, text, st.desc_segments)
-                                        st.description = text
-                                    }
-                                }
-                            }
-                            AppButton {
-                                th: root.th; implicitWidth: 52; implicitHeight: 30; text: "全屏"
-                                onClicked: root.openLocalStepDescEditor(rIdx)
-                            }
-                            InputField {
-                                Layout.preferredWidth: 110; implicitHeight: 32; th: root.th
-                                text: modelData.remark || ""; placeholderText: "备注"
-                                onTextChanged: if (activeFocus && root.editingLocalSteps[rIdx]) root.editingLocalSteps[rIdx].remark = text
-                            }
-                            AppButton {
-                                th: root.th; implicitWidth: 40; implicitHeight: 30; text: "删"
-                                enabled: root.editingLocalSteps.length > 1
-                                onClicked: {
-                                    var arr = root.deepClone(root.editingLocalSteps)
-                                    arr.splice(rIdx, 1)
-                                    root.editingLocalSteps = arr
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: root.th.gapS
-                Item { Layout.fillWidth: true }
-                AppButton { th: root.th; text: "取消"; onClicked: localModuleDialog.close() }
-                AppButton {
-                    th: root.th
-                    primary: true
-                    text: "保存本地模块"
-                    onClicked: {
-                        if (!root.miApi) return
-                        var mod = {
-                            id: root.editingLocalModuleId,
-                            name: localModNameField.text.trim(),
-                            category: localModCatField.text.trim() || "本地自定义",
-                            anchor_key: "",
-                            steps: root.editingLocalSteps,
-                            sort_order: 999
-                        }
-                        var res = MiShared.callBridge(root.miApi.saveLocalModule(JSON.stringify(mod)), root.toastRequested)
-                        if (res.ok) {
-                            localModuleDialog.close()
-                            root.toastRequested("已保存本地模块：" + mod.name)
-                        }
-                    }
-                }
-            }
-        }
+        hostHeight: root.hostHeight
+        libraryCache: root.libraryCache
+        scopeMode: "local"
+        onToastRequested: root.toastRequested(message)
     }
 }

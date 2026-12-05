@@ -4,9 +4,9 @@ import QtQuick.Layouts 1.15
 import "../../components"
 import "MiShared.js" as MiShared
 
-/* 管理端双视图规则工作台（基于预计算 libraryCache 与自研 MiSelect）：
-   mode === 0: 流程模板与工序库（三栏合一：左选产品类型 / 中排默认流程 / 右直接搜工序一键加入或原地新建编辑）
-   mode === 1: 客户特殊要求（纯净全屏配置，无假试算与多余开关） */
+/* 管理端双视图规则工作台（基于预计算 libraryCache 与自研 MiSelect，支持脏状态切换拦截）：
+   mode === 0: 产品板类默认流程框架（左选板类 / 中排顺序 / 右搜官方工序库一键加入或编辑）
+   mode === 1: 客户特殊要求规则配置（按客户编码维护专属备注、参数覆盖与追加模块） */
 Item {
     id: root
     property QtObject th
@@ -192,7 +192,7 @@ Item {
         anchors.fill: parent
         currentIndex: root.mode
 
-        /* ==================== 0: 流程模板与工序库（三栏合一，步骤砍半） ==================== */
+        /* ==================== 0: 流程模板与工序库 ==================== */
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -436,7 +436,7 @@ Item {
             }
         }
 
-        /* ==================== 1: 客户特殊要求（纯净全屏，无假试算与多余开关） ==================== */
+        /* ==================== 1: 客户特殊要求 ==================== */
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
