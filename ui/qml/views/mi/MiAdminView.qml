@@ -27,6 +27,23 @@ Item {
     property string selectedTypeKey: "soft_board"
     property string selectedParamKey: "inks"
 
+    // 材料分组与三级绑定聚焦态
+    property string selectedGroupFilter: "__all__" // "__all__" | "__ungrouped__" | <groupId>
+    property string focusedMaterialId: "" // 非空时顶部绑定区切换为该单个型号专属配置
+    property string materialSearchText: ""
+
+    // 分组新建 / 改名 / 删除弹窗态
+    property string editingGroupId: ""
+    property string pendingDeleteGroupId: ""
+    property string pendingDeleteGroupName: ""
+    property int pendingDeleteGroupMatCount: 0
+
+    // 批量归组弹窗态
+    property string batchSearchText: ""
+    property string batchTargetGroupKey: "__ungrouped__"
+    property var batchSelectedMap: ({})
+    property int batchVersion: 0
+
     // 新绑定行的下拉选定值
     property string newBindModuleId: ""
     property string newBindAnchorKey: ""
@@ -69,9 +86,244 @@ Item {
         return (byType && Array.isArray(byType[selectedTypeKey])) ? byType[selectedTypeKey] : []
     }
 
-    function currentBindings() {
-        var byType = (libraryCache && libraryCache.bindingsByType) ? libraryCache.bindingsByType : null
+    function currentGroups() {
+        var byType = (libraryCache && libraryCache.groupsByType) ? libraryCache.groupsByType : null
         return (byType && Array.isArray(byType[selectedTypeKey])) ? byType[selectedTypeKey] : []
+    }
+
+    function currentGroupObj() {
+        if (selectedGroupFilter === "__all__" || selectedGroupFilter === "__ungrouped__")
+            return null
+        var map = (libraryCache && libraryCache.groupById) ? libraryCache.groupById : null
+        return (map && map[selectedGroupFilter]) ? map[selectedGroupFilter] : null
+    }
+
+    function focusedMaterialObj() {
+        if (!focusedMaterialId)
+            return null
+        var map = (libraryCache && libraryCache.materialById) ? libraryCache.materialById : null
+        return (map && map[focusedMaterialId]) ? map[focusedMaterialId] : null
+    }
+
+    function groupName(gid) {
+        if (!gid) return "未分组"
+        var map = (libraryCache && libraryCache.groupNameMap) ? libraryCache.groupNameMap : null
+        return (map && map[gid]) ? map[gid] : "未分组"
+    }
+
+    function groupSelectOptions() {
+        var out = [{ key: "__ungrouped__", label: "未分组" }]
+        var list = currentGroups()
+        for (var i = 0; i < list.length; i++)
+            out.push({ key: list[i].id, label: list[i].name })
+        return out
+    }
+
+    function countMaterialsInGroup(gid) {
+        var mats = currentMaterials()
+        var total = 0
+        for (var i = 0; i < mats.length; i++) {
+            var mg = mats[i].group_id || ""
+            if (gid === "__all__")
+                total += 1
+            else if (gid === "__ungrouped__") {
+                if (!mg) total += 1
+            } else if (mg === gid) {
+                total += 1
+            }
+        }
+        return total
+    }
+
+    function filteredMaterials() {
+        var mats = currentMaterials()
+        var kw = (materialSearchText || "").trim().toLowerCase()
+        var out = []
+        for (var i = 0; i < mats.length; i++) {
+            var m = mats[i]
+            var mg = m.group_id || ""
+            if (selectedGroupFilter === "__ungrouped__" && mg !== "")
+                continue
+            if (selectedGroupFilter !== "__all__" && selectedGroupFilter !== "__ungrouped__" && mg !== selectedGroupFilter)
+                continue
+            if (kw && (m.name || "").toLowerCase().indexOf(kw) === -1)
+                continue
+            out.push(m)
+        }
+        return out
+    }
+
+    function activeScopeInfo() {
+        var typeObj = currentTypeObj()
+        var typeName = typeObj ? typeObj.name : ""
+        var matObj = focusedMaterialObj()
+        if (matObj) {
+            return {
+                scopeType: "material",
+                targetId: matObj.id,
+                title: "仅对「" + matObj.name + "」自动加入的工序",
+                badgeKind: "ok",
+                badgeText: "最高优先 · 覆盖分组与全部",
+                emptyHint: "当前未给该型号单绑工序（系统会自动使用所在分组或全部的默认工序）",
+                isMaterialFocused: true
+            }
+        }
+        var grpObj = currentGroupObj()
+        if (grpObj) {
+            return {
+                scopeType: "group",
+                targetId: grpObj.id,
+                title: "对「" + grpObj.name + "」整组自动加入的工序",
+                badgeKind: "info",
+                badgeText: "整组优先 · 覆盖全部默认",
+                emptyHint: "当前未给该分组绑工序（组内材料会自动使用「全部」的默认工序）",
+                isMaterialFocused: false
+            }
+        }
+        return {
+            scopeType: "type",
+            targetId: "",
+            title: "对全部「" + typeName + "」自动加入的工序（默认兜底）",
+            badgeKind: "warn",
+            badgeText: "全部兜底 · 未设单绑/组绑时生效",
+            emptyHint: "当前未设置默认自动加工序（勾选此材料时不会自动插入额外工序）",
+            isMaterialFocused: false
+        }
+    }
+
+    function activeBindings() {
+        var scope = activeScopeInfo()
+        var map = (libraryCache && libraryCache.bindingsByScope) ? libraryCache.bindingsByScope : null
+        var key = selectedTypeKey + "|" + scope.scopeType + "|" + scope.targetId
+        return (map && Array.isArray(map[key])) ? map[key] : []
+    }
+
+    function typeBindCount(typeKey) {
+        var map = (libraryCache && libraryCache.bindingCountByType) ? libraryCache.bindingCountByType : null
+        return (map && map[typeKey]) ? map[typeKey] : 0
+    }
+
+    function groupBindCount(groupId) {
+        var map = (libraryCache && libraryCache.bindingCountByGroup) ? libraryCache.bindingCountByGroup : null
+        return (map && map[groupId]) ? map[groupId] : 0
+    }
+
+    function materialBindCount(matId) {
+        var map = (libraryCache && libraryCache.bindingCountByMaterial) ? libraryCache.bindingCountByMaterial : null
+        return (map && map[matId]) ? map[matId] : 0
+    }
+
+    function switchMaterialType(nextKey) {
+        selectedTypeKey = nextKey
+        selectedGroupFilter = "__all__"
+        focusedMaterialId = ""
+        materialSearchText = ""
+        matSearchInput.text = ""
+    }
+
+    function openCreateGroupDialog() {
+        editingGroupId = ""
+        groupNameInput.text = ""
+        groupEditDialog.open()
+        groupNameInput.forceActiveFocus()
+    }
+
+    function openRenameGroupDialog(grp) {
+        if (!grp) return
+        editingGroupId = grp.id || ""
+        groupNameInput.text = grp.name || ""
+        groupEditDialog.open()
+        groupNameInput.forceActiveFocus()
+    }
+
+    function openDeleteGroupDialog(grp) {
+        if (!grp) return
+        pendingDeleteGroupId = grp.id || ""
+        pendingDeleteGroupName = grp.name || ""
+        pendingDeleteGroupMatCount = countMaterialsInGroup(grp.id)
+        groupDeleteDialog.open()
+    }
+
+    function openBatchGroupDialog() {
+        var groups = currentGroups()
+        batchSearchText = ""
+        batchSearchInput.text = ""
+        batchSelectedMap = ({})
+        batchVersion += 1
+        if (selectedGroupFilter !== "__all__" && selectedGroupFilter !== "__ungrouped__")
+            batchTargetGroupKey = selectedGroupFilter
+        else if (groups.length > 0)
+            batchTargetGroupKey = groups[0].id
+        else
+            batchTargetGroupKey = "__ungrouped__"
+        batchGroupDialog.open()
+        batchSearchInput.forceActiveFocus()
+    }
+
+    function batchFilteredMaterials() {
+        var mats = currentMaterials()
+        var kw = (batchSearchText || "").trim().toLowerCase()
+        var out = []
+        for (var i = 0; i < mats.length; i++) {
+            var m = mats[i]
+            if (kw && (m.name || "").toLowerCase().indexOf(kw) === -1)
+                continue
+            out.push(m)
+        }
+        return out
+    }
+
+    function isBatchSelected(matId) {
+        var dummy = batchVersion
+        return !!(batchSelectedMap && batchSelectedMap[matId])
+    }
+
+    function toggleBatchSelect(matId) {
+        var next = deepClone(batchSelectedMap || {})
+        if (next[matId]) delete next[matId]
+        else next[matId] = true
+        batchSelectedMap = next
+        batchVersion += 1
+    }
+
+    function batchSelectedIds() {
+        var dummy = batchVersion
+        var ids = []
+        var map = batchSelectedMap || {}
+        for (var k in map) {
+            if (map.hasOwnProperty(k) && map[k])
+                ids.push(k)
+        }
+        return ids
+    }
+
+    function selectAllBatchFiltered(flag) {
+        var next = deepClone(batchSelectedMap || {})
+        var list = batchFilteredMaterials()
+        for (var i = 0; i < list.length; i++) {
+            if (flag) next[list[i].id] = true
+            else delete next[list[i].id]
+        }
+        batchSelectedMap = next
+        batchVersion += 1
+    }
+
+    function assignSingleMaterialGroup(matObj, targetKey) {
+        if (!root.miApi || !matObj) return
+        var nextGroupId = (targetKey === "__ungrouped__") ? "" : (targetKey || "")
+        if ((matObj.group_id || "") === nextGroupId) return
+        var res = root.callApi(root.miApi.saveOfficialMaterial(JSON.stringify({
+            id: matObj.id,
+            material_type_key: matObj.material_type_key,
+            name: matObj.name,
+            group_id: nextGroupId,
+            default_spec: matObj.default_spec || "",
+            default_thickness: matObj.default_thickness || "",
+            sort_order: matObj.sort_order || 0
+        })))
+        if (res.ok) {
+            root.toastRequested(nextGroupId ? ("已移入「" + groupName(nextGroupId) + "」分组") : "已移回未分组")
+        }
     }
 
     function currentParamItems() {
@@ -124,6 +376,16 @@ Item {
         var mods = officialModules()
         if (!newBindModuleId && mods.length > 0)
             newBindModuleId = mods[0].id
+        if (selectedGroupFilter !== "__all__" && selectedGroupFilter !== "__ungrouped__") {
+            var gmap = (libraryCache && libraryCache.groupById) ? libraryCache.groupById : null
+            if (!gmap || !gmap[selectedGroupFilter])
+                selectedGroupFilter = "__all__"
+        }
+        if (focusedMaterialId) {
+            var mmap = (libraryCache && libraryCache.materialById) ? libraryCache.materialById : null
+            if (!mmap || !mmap[focusedMaterialId])
+                focusedMaterialId = ""
+        }
     }
 
     ColumnLayout {
@@ -218,7 +480,7 @@ Item {
                                 color: active ? root.th.brandSoft : (matTypeHover.containsMouse ? root.th.surfaceHover : root.th.surfaceSubtle)
                                 border.width: active ? 1.5 : 1
                                 border.color: active ? root.th.brand : root.th.border
-                                MouseArea { id: matTypeHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.selectedTypeKey = modelData.key }
+                                MouseArea { id: matTypeHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.switchMaterialType(modelData.key) }
                                 RowLayout {
                                     anchors { fill: parent; leftMargin: 12; rightMargin: 8 }
                                     Text { Layout.fillWidth: true; text: modelData.name; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: active; elide: Text.ElideRight }
@@ -257,26 +519,62 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true; Layout.fillHeight: true; spacing: root.th.gapM
 
-                    /* 选中具体原物料时，顶部直接展示并配置「勾选此材料时自动加哪套工序」 */
+                    /* 选中具体原物料时，顶部直接展示并配置当前范围（单个型号 > 分组 > 全部）的自动加入工序 */
                     Card {
+                        id: autoBindCard
                         th: root.th
                         visible: root.selectedDictMode === "material"
                         Layout.fillWidth: true
                         implicitHeight: autoBindCol.implicitHeight + root.th.gapL * 2
+
+                        property var scopeInfo: root.activeScopeInfo()
+                        property var scopeBindings: root.activeBindings()
 
                         ColumnLayout {
                             id: autoBindCol
                             anchors { left: parent.left; right: parent.right; top: parent.top; margins: root.th.gapL }
                             spacing: root.th.gapS
 
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: root.th.gapS
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: autoBindCard.scopeInfo.title
+                                    color: root.th.textPrimary
+                                    font.family: root.th.fontFamily
+                                    font.pixelSize: root.th.fsBody
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Pill {
+                                    th: root.th
+                                    kind: autoBindCard.scopeInfo.badgeKind
+                                    label: autoBindCard.scopeInfo.badgeText
+                                }
+                                AppButton {
+                                    visible: autoBindCard.scopeInfo.isMaterialFocused
+                                    th: root.th
+                                    implicitWidth: 112
+                                    implicitHeight: 28
+                                    text: "← 返回上级配置"
+                                    onClicked: root.focusedMaterialId = ""
+                                }
+                            }
+
+                            /* 当前范围尚无绑定时的温和提示 */
                             Text {
-                                text: "勾选「" + (root.currentTypeObj() ? root.currentTypeObj().name : "") + "」时自动加入的工序（同一材料选多份只加一次）"
-                                color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: true
+                                visible: autoBindCard.scopeBindings.length === 0
+                                Layout.fillWidth: true
+                                text: autoBindCard.scopeInfo.emptyHint
+                                color: root.th.textTertiary
+                                font.family: root.th.fontFamily
+                                font.pixelSize: root.th.fsCaption
                             }
 
                             /* 已绑定的规则列表 */
                             Repeater {
-                                model: root.currentBindings()
+                                model: autoBindCard.scopeBindings
                                 delegate: Rectangle {
                                     Layout.fillWidth: true; implicitHeight: 40; radius: 8
                                     color: root.th.brandSoft; border.width: 1; border.color: root.th.brand
@@ -341,13 +639,16 @@ Item {
                                     th: root.th; primary: true; implicitWidth: 108; implicitHeight: 36; text: "+ 绑定工序"
                                     onClicked: {
                                         if (!root.miApi || !root.newBindModuleId) { root.toastRequested("请先选择要加入的工序"); return }
+                                        var sc = root.activeScopeInfo()
                                         var res = root.callApi(root.miApi.saveMaterialBinding(JSON.stringify({
                                             id: "",
                                             material_type_key: root.selectedTypeKey,
+                                            scope_type: sc.scopeType,
+                                            target_id: sc.targetId,
                                             module_id: root.newBindModuleId,
                                             insert_position: root.newBindPosition || "after",
                                             anchor_key: root.newBindAnchorKey || "",
-                                            sort_order: (root.currentBindings().length + 1) * 10
+                                            sort_order: (autoBindCard.scopeBindings.length + 1) * 10
                                         })))
                                         if (res.ok) root.toastRequested("已绑定自动加入工序")
                                     }
@@ -356,34 +657,194 @@ Item {
                         }
                     }
 
-                    /* 标准材料型号 / 常用选项列表 */
+                    /* 标准材料型号（含分组管理） / 常用选项列表 */
                     Card {
                         th: root.th; Layout.fillWidth: true; Layout.fillHeight: true
                         ColumnLayout {
-                            anchors.fill: parent; anchors.margins: root.th.gapL; spacing: root.th.gapM
+                            anchors.fill: parent; anchors.margins: root.th.gapL; spacing: root.th.gapS
 
+                            /* ---- 材料分组胶囊条（仅原物料模式显示） ---- */
+                            RowLayout {
+                                visible: root.selectedDictMode === "material"
+                                Layout.fillWidth: true
+                                spacing: root.th.gapS
+
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+
+                                    /* 全部（默认） */
+                                    Rectangle {
+                                        id: allChip
+                                        property bool active: root.selectedGroupFilter === "__all__" && !root.focusedMaterialId
+                                        property int bCnt: root.typeBindCount(root.selectedTypeKey)
+                                        implicitWidth: allChipRow.implicitWidth + 20
+                                        implicitHeight: 30
+                                        radius: 15
+                                        color: active ? root.th.brandSoft : (allChipHover.containsMouse ? root.th.surfaceHover : root.th.surfaceSubtle)
+                                        border.width: active ? 1.5 : 1
+                                        border.color: active ? root.th.brand : root.th.border
+                                        MouseArea {
+                                            id: allChipHover
+                                            anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: { root.selectedGroupFilter = "__all__"; root.focusedMaterialId = "" }
+                                        }
+                                        RowLayout {
+                                            id: allChipRow
+                                            anchors.centerIn: parent; spacing: 5
+                                            Text {
+                                                text: "全部 (" + root.currentMaterials().length + ")"
+                                                color: allChip.active ? root.th.brand : root.th.textPrimary
+                                                font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: allChip.active
+                                            }
+                                            Text {
+                                                visible: allChip.bCnt > 0
+                                                text: "已绑" + allChip.bCnt
+                                                color: root.th.okFg
+                                                font.family: root.th.fontFamily; font.pixelSize: root.th.fsMicro; font.bold: true
+                                            }
+                                        }
+                                    }
+
+                                    /* 各自定义分组 */
+                                    Repeater {
+                                        model: root.currentGroups()
+                                        delegate: Rectangle {
+                                            id: grpChip
+                                            property bool active: root.selectedGroupFilter === modelData.id && !root.focusedMaterialId
+                                            property int bCnt: root.groupBindCount(modelData.id)
+                                            property int mCnt: root.countMaterialsInGroup(modelData.id)
+                                            implicitWidth: grpChipRow.implicitWidth + 20
+                                            implicitHeight: 30
+                                            radius: 15
+                                            color: active ? root.th.brandSoft : (grpChipHover.containsMouse ? root.th.surfaceHover : root.th.surfaceSubtle)
+                                            border.width: active ? 1.5 : 1
+                                            border.color: active ? root.th.brand : root.th.border
+                                            MouseArea {
+                                                id: grpChipHover
+                                                anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                                onClicked: { root.selectedGroupFilter = modelData.id; root.focusedMaterialId = "" }
+                                            }
+                                            RowLayout {
+                                                id: grpChipRow
+                                                anchors.centerIn: parent; spacing: 5
+                                                Text {
+                                                    text: modelData.name + " (" + grpChip.mCnt + ")"
+                                                    color: grpChip.active ? root.th.brand : root.th.textPrimary
+                                                    font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: grpChip.active
+                                                }
+                                                Text {
+                                                    visible: grpChip.bCnt > 0
+                                                    text: "已绑" + grpChip.bCnt
+                                                    color: root.th.okFg
+                                                    font.family: root.th.fontFamily; font.pixelSize: root.th.fsMicro; font.bold: true
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    /* 未分组 */
+                                    Rectangle {
+                                        id: ungChip
+                                        visible: root.currentGroups().length > 0
+                                        property bool active: root.selectedGroupFilter === "__ungrouped__" && !root.focusedMaterialId
+                                        implicitWidth: ungChipText.implicitWidth + 20
+                                        implicitHeight: 30
+                                        radius: 15
+                                        color: active ? root.th.brandSoft : (ungChipHover.containsMouse ? root.th.surfaceHover : root.th.surfaceSubtle)
+                                        border.width: active ? 1.5 : 1
+                                        border.color: active ? root.th.brand : root.th.border
+                                        MouseArea {
+                                            id: ungChipHover
+                                            anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: { root.selectedGroupFilter = "__ungrouped__"; root.focusedMaterialId = "" }
+                                        }
+                                        Text {
+                                            id: ungChipText
+                                            anchors.centerIn: parent
+                                            text: "未分组 (" + root.countMaterialsInGroup("__ungrouped__") + ")"
+                                            color: ungChip.active ? root.th.brand : root.th.textSecondary
+                                            font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: ungChip.active
+                                        }
+                                    }
+
+                                    /* + 新建分组 */
+                                    AppButton {
+                                        th: root.th
+                                        implicitWidth: 94
+                                        implicitHeight: 30
+                                        text: "+ 新建分组"
+                                        onClicked: root.openCreateGroupDialog()
+                                    }
+                                }
+
+                                /* 选中具体分组时显示改名/删组操作 */
+                                AppButton {
+                                    visible: root.currentGroupObj() !== null
+                                    th: root.th; implicitWidth: 68; implicitHeight: 30; text: "改组名"
+                                    onClicked: root.openRenameGroupDialog(root.currentGroupObj())
+                                }
+                                AppButton {
+                                    visible: root.currentGroupObj() !== null
+                                    th: root.th; implicitWidth: 68; implicitHeight: 30; text: "删此组"
+                                    onClicked: root.openDeleteGroupDialog(root.currentGroupObj())
+                                }
+                            }
+
+                            /* ---- 添加型号 / 搜索筛选 / 批量归组 ---- */
                             RowLayout {
                                 Layout.fillWidth: true; spacing: root.th.gapS
                                 InputField {
-                                    id: newDictValueField; Layout.fillWidth: true; implicitHeight: 38; th: root.th
-                                    placeholderText: root.selectedDictMode === "material" ? "输入要添加的公司标准材料型号全称..." : "输入要添加的常用下拉选项..."
+                                    id: newDictValueField; Layout.fillWidth: true; implicitHeight: 36; th: root.th
+                                    placeholderText: {
+                                        if (root.selectedDictMode !== "material")
+                                            return "输入要添加的常用下拉选项..."
+                                        var grp = root.currentGroupObj()
+                                        return grp
+                                            ? ("输入新材料型号（将自动加入「" + grp.name + "」分组）...")
+                                            : "输入要添加的公司标准材料型号全称..."
+                                    }
                                 }
                                 AppButton {
-                                    th: root.th; primary: true; implicitWidth: 108; implicitHeight: 38; text: "+ 添加"
+                                    th: root.th; primary: true; implicitWidth: 96; implicitHeight: 36; text: "+ 添加"
                                     onClicked: {
                                         var val = newDictValueField.text.trim()
                                         if (!val || !root.miApi) return
+                                        var curGrp = root.currentGroupObj()
                                         var res = root.selectedDictMode === "material"
                                             ? root.callApi(root.miApi.saveOfficialMaterial(JSON.stringify({
                                                 id: "", material_type_key: root.selectedTypeKey, name: val,
+                                                group_id: curGrp ? curGrp.id : "",
                                                 default_spec: "", default_thickness: "", sort_order: root.currentMaterials().length + 1
                                               })))
                                             : root.callApi(root.miApi.saveParamDictItem(JSON.stringify({
                                                 id: "", dict_key: root.selectedParamKey, value: val,
                                                 sort_order: root.currentParamItems().length + 1
                                               })))
-                                        if (res.ok) { newDictValueField.text = ""; root.toastRequested("已添加到标准库") }
+                                        if (res.ok) {
+                                            newDictValueField.text = ""
+                                            root.toastRequested(curGrp && root.selectedDictMode === "material"
+                                                                ? ("已添加到「" + curGrp.name + "」分组")
+                                                                : "已添加到标准库")
+                                        }
                                     }
+                                }
+                                InputField {
+                                    id: matSearchInput
+                                    visible: root.selectedDictMode === "material"
+                                    Layout.preferredWidth: 180
+                                    implicitHeight: 36
+                                    th: root.th
+                                    placeholderText: "搜型号关键词..."
+                                    onTextChanged: root.materialSearchText = text
+                                }
+                                AppButton {
+                                    visible: root.selectedDictMode === "material" && root.currentGroups().length > 0
+                                    th: root.th
+                                    implicitWidth: 88
+                                    implicitHeight: 36
+                                    text: "批量归组"
+                                    onClicked: root.openBatchGroupDialog()
                                 }
                             }
 
@@ -391,20 +852,57 @@ Item {
                                 id: dictItemsList
                                 Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 4
                                 boundsBehavior: Flickable.StopAtBounds
-                                model: root.selectedDictMode === "material" ? root.currentMaterials() : root.currentParamItems()
+                                model: root.selectedDictMode === "material" ? root.filteredMaterials() : root.currentParamItems()
                                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                                 delegate: Rectangle {
-                                    width: dictItemsList.width - 10; implicitHeight: 42; radius: 8
-                                    color: root.th.surfaceSubtle; border.width: 1; border.color: root.th.border
+                                    id: dictRow
+                                    property bool isFocusedMat: root.selectedDictMode === "material" && root.focusedMaterialId === modelData.id
+                                    property int singleBindCount: root.selectedDictMode === "material" ? root.materialBindCount(modelData.id) : 0
+                                    width: dictItemsList.width - 10; implicitHeight: 44; radius: 8
+                                    color: isFocusedMat ? root.th.brandSoft : root.th.surfaceSubtle
+                                    border.width: isFocusedMat ? 1.5 : 1
+                                    border.color: isFocusedMat ? root.th.brand : root.th.border
                                     RowLayout {
                                         anchors { fill: parent; leftMargin: 12; rightMargin: 8 }
+                                        spacing: 8
                                         Text {
                                             Layout.fillWidth: true
                                             text: root.selectedDictMode === "material" ? (modelData.name || "") : (modelData.value || "")
-                                            color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; elide: Text.ElideRight
+                                            color: root.th.textPrimary
+                                            font.family: root.th.fontFamily
+                                            font.pixelSize: root.th.fsBodySmall
+                                            font.bold: dictRow.isFocusedMat
+                                            elide: Text.ElideRight
+                                        }
+                                        /* 行内快速切分组（有分组时才显示，零视觉干扰） */
+                                        MiSelect {
+                                            visible: root.selectedDictMode === "material" && root.currentGroups().length > 0
+                                            th: root.th
+                                            Layout.preferredWidth: 138
+                                            implicitHeight: 30
+                                            popupMinWidth: 160
+                                            model: root.groupSelectOptions()
+                                            textRole: "label"
+                                            valueRole: "key"
+                                            currentValue: (modelData.group_id && modelData.group_id !== "") ? modelData.group_id : "__ungrouped__"
+                                            onSelected: root.assignSingleMaterialGroup(modelData, value)
+                                        }
+                                        /* 单个型号专属绑工序入口 */
+                                        AppButton {
+                                            visible: root.selectedDictMode === "material"
+                                            th: root.th
+                                            primary: dictRow.isFocusedMat || dictRow.singleBindCount > 0
+                                            implicitWidth: dictRow.singleBindCount > 0 ? 106 : 86
+                                            implicitHeight: 30
+                                            text: dictRow.singleBindCount > 0
+                                                  ? ("已单绑 " + dictRow.singleBindCount + " 道")
+                                                  : "单绑工序"
+                                            onClicked: {
+                                                root.focusedMaterialId = (root.focusedMaterialId === modelData.id) ? "" : modelData.id
+                                            }
                                         }
                                         AppButton {
-                                            th: root.th; implicitWidth: 58; implicitHeight: 30; text: "删除"
+                                            th: root.th; implicitWidth: 54; implicitHeight: 30; text: "删除"
                                             onClicked: {
                                                 if (!root.miApi) return
                                                 var res = root.selectedDictMode === "material"
@@ -539,6 +1037,218 @@ Item {
                             sort_order: 100
                         })))
                         if (res.ok) { officialModuleDialog.close(); root.toastRequested("已保存标准工序模块：" + mName) }
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---- 新建 / 重命名材料分组弹窗 ---- */
+    ModalDialog {
+        id: groupEditDialog
+        th: root.th; hostWidth: root.hostWidth; preferredWidth: 420
+        contentItem: ColumnLayout {
+            spacing: root.th.gapM
+            Text {
+                text: root.editingGroupId ? "修改材料分组名称" : ("新建「" + (root.currentTypeObj() ? root.currentTypeObj().name : "") + "」材料分组")
+                color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "可将工艺要求相同的材料分到同一组，再按组统一绑定自动加工序（优先级高于全部默认，低于单型号绑定）。"
+                color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; wrapMode: Text.WordWrap
+            }
+            InputField {
+                id: groupNameInput; Layout.fillWidth: true; th: root.th
+                placeholderText: "如：无胶软板 / 有胶软板 / 特殊补强"
+                onAccepted: groupEditConfirmBtn.clicked()
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: root.th.gapS
+                Item { Layout.fillWidth: true }
+                AppButton { th: root.th; text: "取消"; onClicked: groupEditDialog.close() }
+                AppButton {
+                    id: groupEditConfirmBtn
+                    th: root.th; primary: true; text: root.editingGroupId ? "保存改名" : "创建分组"
+                    onClicked: {
+                        var gName = groupNameInput.text.trim()
+                        if (!gName) { root.toastRequested("请先填写分组名称"); return }
+                        if (!root.miApi) return
+                        var curGrp = root.editingGroupId ? root.currentGroupObj() : null
+                        var res = root.callApi(root.miApi.saveMaterialGroup(JSON.stringify({
+                            id: root.editingGroupId,
+                            material_type_key: root.selectedTypeKey,
+                            name: gName,
+                            sort_order: curGrp ? (curGrp.sort_order || 10) : ((root.currentGroups().length + 1) * 10)
+                        })))
+                        if (res.ok && res.data) {
+                            groupEditDialog.close()
+                            root.selectedGroupFilter = res.data.id
+                            root.focusedMaterialId = ""
+                            root.toastRequested(root.editingGroupId ? ("分组已改名为「" + gName + "」") : ("已创建分组「" + gName + "」"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---- 删除分组确认弹窗 ---- */
+    ModalDialog {
+        id: groupDeleteDialog
+        th: root.th; hostWidth: root.hostWidth; preferredWidth: 440
+        contentItem: ColumnLayout {
+            spacing: root.th.gapM
+            Text {
+                text: "确认删除分组「" + root.pendingDeleteGroupName + "」？"
+                color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "分组内的 " + root.pendingDeleteGroupMatCount + " 个标准材料型号会完整保留并自动归回「未分组」，绝不会删除材料；仅会清除绑定在该分组上的自动加工序。"
+                color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall; wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: root.th.gapS
+                Item { Layout.fillWidth: true }
+                AppButton { th: root.th; text: "取消"; onClicked: groupDeleteDialog.close() }
+                AppButton {
+                    th: root.th; primary: true; text: "确认删除分组"
+                    onClicked: {
+                        if (!root.miApi || !root.pendingDeleteGroupId) return
+                        var res = root.callApi(root.miApi.deleteMaterialGroup(root.pendingDeleteGroupId))
+                        if (res.ok) {
+                            groupDeleteDialog.close()
+                            root.selectedGroupFilter = "__all__"
+                            root.toastRequested("已删除分组，组内材料已归回未分组")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---- 批量归组弹窗（按关键词快筛 + 一键全选归组） ---- */
+    ModalDialog {
+        id: batchGroupDialog
+        th: root.th; hostWidth: root.hostWidth; preferredWidth: 660; height: 540
+        contentItem: ColumnLayout {
+            spacing: root.th.gapM
+            RowLayout {
+                Layout.fillWidth: true
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 2
+                    Text {
+                        text: "批量调整「" + (root.currentTypeObj() ? root.currentTypeObj().name : "") + "」材料分组"
+                        color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true
+                    }
+                    Text {
+                        text: "小技巧：先搜关键词（如“无胶”或“压延”），点「全选当前筛选」即可一键批量归入目标分组"
+                        color: root.th.textTertiary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption
+                    }
+                }
+                AppButton { th: root.th; implicitWidth: 64; implicitHeight: 30; text: "关闭"; onClicked: batchGroupDialog.close() }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true; spacing: root.th.gapS
+                InputField {
+                    id: batchSearchInput; Layout.fillWidth: true; implicitHeight: 34; th: root.th
+                    placeholderText: "输入关键词筛选材料型号（如：无胶、有胶、电解、压延）..."
+                    onTextChanged: root.batchSearchText = text
+                }
+                AppButton {
+                    th: root.th; implicitWidth: 112; implicitHeight: 34; text: "全选当前筛选"
+                    onClicked: root.selectAllBatchFiltered(true)
+                }
+                AppButton {
+                    th: root.th; implicitWidth: 78; implicitHeight: 34; text: "取消全选"
+                    onClicked: root.selectAllBatchFiltered(false)
+                }
+            }
+
+            ListView {
+                id: batchListView
+                Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 4
+                boundsBehavior: Flickable.StopAtBounds
+                model: root.batchFilteredMaterials()
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                delegate: Rectangle {
+                    id: batchRow
+                    property bool checked: root.isBatchSelected(modelData.id)
+                    width: batchListView.width - 10; implicitHeight: 38; radius: 8
+                    color: checked ? root.th.brandSoft : (batchRowHover.containsMouse ? root.th.surfaceHover : root.th.surfaceSubtle)
+                    border.width: checked ? 1.5 : 1
+                    border.color: checked ? root.th.brand : root.th.border
+                    MouseArea {
+                        id: batchRowHover
+                        anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: root.toggleBatchSelect(modelData.id)
+                    }
+                    RowLayout {
+                        anchors { fill: parent; leftMargin: 10; rightMargin: 10 }
+                        spacing: 8
+                        Rectangle {
+                            width: 18; height: 18; radius: 4
+                            color: batchRow.checked ? root.th.brand : root.th.surface
+                            border.width: 1.5
+                            border.color: batchRow.checked ? root.th.brand : root.th.borderStrong
+                            Text {
+                                visible: batchRow.checked
+                                anchors.centerIn: parent
+                                text: "✓"
+                                color: "#FFFFFF"
+                                font.pixelSize: 12; font.bold: true
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData.name || ""
+                            color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall
+                            elide: Text.ElideRight
+                        }
+                        Pill {
+                            th: root.th
+                            kind: modelData.group_id ? "info" : "ok"
+                            label: root.groupName(modelData.group_id)
+                        }
+                    }
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; height: 1; color: root.th.border }
+
+            RowLayout {
+                Layout.fillWidth: true; spacing: root.th.gapS
+                Text {
+                    text: "已勾选 " + root.batchSelectedIds().length + " 个材料，移入："
+                    color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall; font.bold: true
+                }
+                MiSelect {
+                    th: root.th
+                    Layout.preferredWidth: 200
+                    implicitHeight: 36
+                    model: root.groupSelectOptions()
+                    textRole: "label"
+                    valueRole: "key"
+                    currentValue: root.batchTargetGroupKey
+                    onSelected: root.batchTargetGroupKey = value
+                }
+                Item { Layout.fillWidth: true }
+                AppButton { th: root.th; text: "取消"; onClicked: batchGroupDialog.close() }
+                AppButton {
+                    th: root.th; primary: true; text: "确认批量归组"
+                    enabled: root.batchSelectedIds().length > 0
+                    onClicked: {
+                        if (!root.miApi) return
+                        var ids = root.batchSelectedIds()
+                        if (ids.length === 0) return
+                        var gid = (root.batchTargetGroupKey === "__ungrouped__") ? "" : root.batchTargetGroupKey
+                        var res = root.callApi(root.miApi.batchAssignMaterialGroup(JSON.stringify(ids), gid))
+                        if (res.ok) {
+                            batchGroupDialog.close()
+                            root.toastRequested("已将 " + ids.length + " 个材料" + (gid ? ("移入「" + root.groupName(gid) + "」分组") : "移回未分组"))
+                        }
                     }
                 }
             }

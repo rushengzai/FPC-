@@ -25,8 +25,16 @@ Item {
         anchorOptionsWithEnd: [{ key: "", label: "自动放到流程末尾（FQC之前）" }],
         anchorLabelMap: {},
         materialTypeMap: {},
+        groupsByType: {},
+        groupById: {},
+        groupNameMap: {},
         materialsByType: {},
+        materialById: {},
         bindingsByType: {},
+        bindingsByScope: {},
+        bindingCountByType: {},
+        bindingCountByGroup: {},
+        bindingCountByMaterial: {},
         paramItemsByKey: {}
     })
     property var documentsList: []
@@ -101,20 +109,51 @@ Item {
         for (var t = 0; t < mtypes.length; t++)
             materialTypeMap[mtypes[t].key] = mtypes[t]
 
+        var groupsByType = {}
+        var groupById = {}
+        var groupNameMap = {}
+        var groups = Array.isArray(data.material_groups) ? data.material_groups : []
+        for (var g = 0; g < groups.length; g++) {
+            var grp = groups[g]
+            var gk = grp.material_type_key || ""
+            if (!groupsByType[gk]) groupsByType[gk] = []
+            groupsByType[gk].push(grp)
+            groupById[grp.id] = grp
+            groupNameMap[grp.id] = grp.name || "未命名分组"
+        }
+
         var materialsByType = {}
+        var materialById = {}
         var mats = Array.isArray(data.official_materials) ? data.official_materials : []
         for (var k = 0; k < mats.length; k++) {
             var mk = mats[k].material_type_key || ""
             if (!materialsByType[mk]) materialsByType[mk] = []
             materialsByType[mk].push(mats[k])
+            if (mats[k].id) materialById[mats[k].id] = mats[k]
         }
 
         var bindingsByType = {}
+        var bindingsByScope = {}
+        var bindingCountByType = {}
+        var bindingCountByGroup = {}
+        var bindingCountByMaterial = {}
         var binds = Array.isArray(data.material_bindings) ? data.material_bindings : []
         for (var b = 0; b < binds.length; b++) {
-            var bk = binds[b].material_type_key || ""
+            var bind = binds[b]
+            var bk = bind.material_type_key || ""
+            var st = bind.scope_type || "type"
+            var tid = st === "type" ? "" : (bind.target_id || "")
+            var sk = bk + "|" + st + "|" + tid
             if (!bindingsByType[bk]) bindingsByType[bk] = []
-            bindingsByType[bk].push(binds[b])
+            bindingsByType[bk].push(bind)
+            if (!bindingsByScope[sk]) bindingsByScope[sk] = []
+            bindingsByScope[sk].push(bind)
+            if (st === "type")
+                bindingCountByType[bk] = (bindingCountByType[bk] || 0) + 1
+            else if (st === "group" && tid)
+                bindingCountByGroup[tid] = (bindingCountByGroup[tid] || 0) + 1
+            else if (st === "material" && tid)
+                bindingCountByMaterial[tid] = (bindingCountByMaterial[tid] || 0) + 1
         }
 
         var paramItemsByKey = {}
@@ -132,8 +171,16 @@ Item {
             anchorOptionsWithEnd: anchorOptionsWithEnd,
             anchorLabelMap: anchorLabelMap,
             materialTypeMap: materialTypeMap,
+            groupsByType: groupsByType,
+            groupById: groupById,
+            groupNameMap: groupNameMap,
             materialsByType: materialsByType,
+            materialById: materialById,
             bindingsByType: bindingsByType,
+            bindingsByScope: bindingsByScope,
+            bindingCountByType: bindingCountByType,
+            bindingCountByGroup: bindingCountByGroup,
+            bindingCountByMaterial: bindingCountByMaterial,
             paramItemsByKey: paramItemsByKey
         }
     }
@@ -290,6 +337,7 @@ Item {
             hostHeight: root.hostHeight
             darkMode: root.darkMode
             libraryData: root.libraryData
+            libraryCache: root.libraryCache
             doc: root.currentDoc
             dirty: root.docDirty
             onToggleDarkMode: root.toggleDarkMode(nextDark, originItem)

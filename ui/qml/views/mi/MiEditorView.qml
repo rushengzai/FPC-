@@ -12,6 +12,7 @@ Item {
     property real hostHeight: 860
     property bool darkMode: false
     property var libraryData: ({})
+    property var libraryCache: ({})
     property var doc: null
     property bool dirty: false
 
@@ -28,7 +29,12 @@ Item {
     property int pickerBomIndex: -1
     property string pickerTypeKey: ""
     property string pickerSearch: ""
+    property string pickerGroupFilter: "__all__" // "__all__" | "__ungrouped__" | <groupId>
     property int customMatBomIndex: -1
+
+    // 换料/增删料后主件流程同步确认弹窗态
+    property var pendingSyncPlan: null
+    property string pendingSyncTriggerLabel: ""
 
     function deepClone(obj) {
         return JSON.parse(JSON.stringify(obj))
@@ -56,19 +62,59 @@ Item {
         return null
     }
 
-    function officialMaterialsForType(typeKey, keyword) {
-        var list = (libraryData && Array.isArray(libraryData.official_materials)) ? libraryData.official_materials : []
+    function groupsForType(typeKey) {
+        var byType = (libraryCache && libraryCache.groupsByType) ? libraryCache.groupsByType : null
+        return (byType && Array.isArray(byType[typeKey])) ? byType[typeKey] : []
+    }
+
+    function groupNameById(gid) {
+        if (!gid) return ""
+        var map = (libraryCache && libraryCache.groupNameMap) ? libraryCache.groupNameMap : null
+        return (map && map[gid]) ? map[gid] : ""
+    }
+
+    function materialRuleHint(mat) {
+        if (!mat) return ""
+        var mMap = (libraryCache && libraryCache.bindingCountByMaterial) ? libraryCache.bindingCountByMaterial : null
+        if (mMap && mMap[mat.id] > 0)
+            return "单型号工序"
+        var gMap = (libraryCache && libraryCache.bindingCountByGroup) ? libraryCache.bindingCountByGroup : null
+        if (mat.group_id && gMap && gMap[mat.group_id] > 0)
+            return "分组工序"
+        return ""
+    }
+
+    function officialMaterialsForType(typeKey, keyword, groupFilter) {
+        var byType = (libraryCache && libraryCache.materialsByType) ? libraryCache.materialsByType : null
+        var list = (byType && typeKey && Array.isArray(byType[typeKey]))
+                   ? byType[typeKey]
+                   : ((libraryData && Array.isArray(libraryData.official_materials)) ? libraryData.official_materials : [])
         var kw = (keyword || "").trim().toLowerCase()
+        var gf = groupFilter || "__all__"
         var out = []
         for (var i = 0; i < list.length; i++) {
             var m = list[i]
             if (typeKey && m.material_type_key !== typeKey)
+                continue
+            var mg = m.group_id || ""
+            if (gf === "__ungrouped__" && mg !== "")
+                continue
+            if (gf !== "__all__" && gf !== "__ungrouped__" && mg !== gf)
                 continue
             if (kw && (m.name || "").toLowerCase().indexOf(kw) === -1)
                 continue
             out.push(m)
         }
         return out
+    }
+
+    function formatModuleNames(list) {
+        if (!Array.isArray(list) || list.length === 0)
+            return ""
+        var names = []
+        for (var i = 0; i < list.length; i++)
+            names.push("「" + (list[i].name || "未命名工序") + "」")
+        return names.join("、")
     }
 
     function emitDocWithAuxSync(nextDoc) {
@@ -79,6 +125,38 @@ Item {
             }
         }
         docModified(nextDoc)
+    }
+
+    function applyBomChangeWithProcessSync(nextDoc, triggerLabel, fallbackToast) {
+        var prevDoc = doc
+        var oldBom = (prevDoc && Array.isArray(prevDoc.bom_items)) ? prevDoc.bom_items : []
+        var newBom = Array.isArray(nextDoc.bom_items) ? nextDoc.bom_items : []
+        if (miApi) {
+            var auxRes = JSON.parse(miApi.syncAuxCards(JSON.stringify(nextDoc)))
+            if (auxRes.ok && auxRes.data)
+                nextDoc.aux_cards = auxRes.data
+            var planRes = JSON.parse(miApi.planMaterialProcessSync(
+                JSON.stringify(prevDoc || nextDoc),
+                JSON.stringify(oldBom),
+                JSON.stringify(newBom)
+            ))
+            if (planRes.ok && planRes.data) {
+                if (planRes.data.has_changes) {
+                    docModified(nextDoc)
+                    root.pendingSyncPlan = planRes.data
+                    root.pendingSyncTriggerLabel = triggerLabel || "调整材料"
+                    processSyncDialog.open()
+                    return
+                }
+                if (Array.isArray(planRes.data.process_steps))
+                    nextDoc.process_steps = planRes.data.process_steps
+            } else if (!planRes.ok && planRes.error) {
+                toastRequested(planRes.error)
+            }
+        }
+        docModified(nextDoc)
+        if (fallbackToast)
+            toastRequested(fallbackToast)
     }
 
     function updateHeaderField(field, value) {
@@ -101,13 +179,14 @@ Item {
     function applyOfficialMaterial(idx, mat) {
         if (!doc || idx < 0 || idx >= doc.bom_items.length) return
         var next = deepClone(doc)
+        next.bom_items[idx].material_id = mat.id || ""
         next.bom_items[idx].material_name = mat.name || ""
         next.bom_items[idx].is_custom_material = false
         if (mat.default_spec && !next.bom_items[idx].spec_type)
             next.bom_items[idx].spec_type = mat.default_spec
         if (mat.default_thickness && !next.bom_items[idx].thickness)
             next.bom_items[idx].thickness = mat.default_thickness
-        docModified(next)
+        applyBomChangeWithProcessSync(next, "切换「" + (next.bom_items[idx].display_name || "材料") + "」型号", "")
     }
 
     function applyCustomMaterial(idx, customText) {
@@ -118,10 +197,14 @@ Item {
             return
         }
         var next = deepClone(doc)
+        next.bom_items[idx].material_id = ""
         next.bom_items[idx].material_name = trimmed
         next.bom_items[idx].is_custom_material = true
-        docModified(next)
-        toastRequested("已录入临时材料（仅当前 MI 生效，不写入官方字典）")
+        applyBomChangeWithProcessSync(
+            next,
+            "将「" + (next.bom_items[idx].display_name || "材料") + "」改为临时材料",
+            "已录入临时材料（仅当前 MI 生效，不写入官方字典）"
+        )
     }
 
     function addBomByTypeKey(typeKey) {
@@ -153,12 +236,14 @@ Item {
                 }
             }
         }
-        var defaultMats = officialMaterialsForType(typeKey, "")
+        var defaultMats = officialMaterialsForType(typeKey, "", "__all__")
         var firstMat = defaultMats.length > 0 ? defaultMats[0] : null
+        var dispName = nextInstance > 1 ? (t.name + nextInstance) : t.name
         next.bom_items.push({
             uid: genUid("bom"),
             material_type_key: t.key,
-            display_name: nextInstance > 1 ? (t.name + nextInstance) : t.name,
+            material_id: firstMat ? (firstMat.id || "") : "",
+            display_name: dispName,
             material_name: firstMat ? (firstMat.name || "") : "",
             is_custom_material: false,
             spec_type: firstMat ? (firstMat.default_spec || "") : "",
@@ -169,22 +254,30 @@ Item {
             has_lot_card: !!t.has_lot_card,
             instance_index: nextInstance
         })
-        emitDocWithAuxSync(next)
-        toastRequested("已添加物料「" + (nextInstance > 1 ? (t.name + nextInstance) : t.name) + "」并同步辅料 LOT 卡")
+        applyBomChangeWithProcessSync(
+            next,
+            "添加物料「" + dispName + "」",
+            "已添加物料「" + dispName + "」并同步辅料 LOT 卡"
+        )
     }
 
     function removeBomRow(idx) {
         if (!doc || !Array.isArray(doc.bom_items) || idx < 0 || idx >= doc.bom_items.length) return
         var next = deepClone(doc)
         var removed = next.bom_items.splice(idx, 1)[0]
-        emitDocWithAuxSync(next)
-        toastRequested("已移除物料「" + (removed.display_name || "") + "」并同步更新辅料 LOT 卡")
+        var label = removed.display_name || ""
+        applyBomChangeWithProcessSync(
+            next,
+            "移除物料「" + label + "」",
+            "已移除物料「" + label + "」并同步更新辅料 LOT 卡"
+        )
     }
 
     function openMaterialPicker(bomIdx, typeKey) {
         root.pickerBomIndex = bomIdx
         root.pickerTypeKey = typeKey
         root.pickerSearch = ""
+        root.pickerGroupFilter = "__all__"
         materialPickerSearch.text = ""
         materialPickerDialog.open()
         materialPickerSearch.forceActiveFocus()
@@ -757,15 +850,85 @@ Item {
                 placeholderText: "输入关键词筛选材料型号（品牌、厚度、规格）..."
                 onTextChanged: root.pickerSearch = text
             }
+            /* 按材料分组快速筛选（该材料大类存在分组时自动出现） */
+            Flow {
+                visible: root.groupsForType(root.pickerTypeKey).length > 0
+                Layout.fillWidth: true
+                spacing: 6
+
+                Rectangle {
+                    id: pickAllChip
+                    property bool active: root.pickerGroupFilter === "__all__"
+                    implicitWidth: pickAllText.implicitWidth + 18
+                    implicitHeight: 28
+                    radius: 14
+                    color: active ? root.th.brandSoft : root.th.surfaceSubtle
+                    border.width: active ? 1.5 : 1
+                    border.color: active ? root.th.brand : root.th.border
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.pickerGroupFilter = "__all__" }
+                    Text {
+                        id: pickAllText
+                        anchors.centerIn: parent
+                        text: "全部"
+                        color: pickAllChip.active ? root.th.brand : root.th.textPrimary
+                        font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: pickAllChip.active
+                    }
+                }
+
+                Repeater {
+                    model: root.groupsForType(root.pickerTypeKey)
+                    delegate: Rectangle {
+                        id: pickGrpChip
+                        property bool active: root.pickerGroupFilter === modelData.id
+                        implicitWidth: pickGrpText.implicitWidth + 18
+                        implicitHeight: 28
+                        radius: 14
+                        color: active ? root.th.brandSoft : root.th.surfaceSubtle
+                        border.width: active ? 1.5 : 1
+                        border.color: active ? root.th.brand : root.th.border
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.pickerGroupFilter = modelData.id }
+                        Text {
+                            id: pickGrpText
+                            anchors.centerIn: parent
+                            text: modelData.name || ""
+                            color: pickGrpChip.active ? root.th.brand : root.th.textPrimary
+                            font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: pickGrpChip.active
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: pickUngChip
+                    property bool active: root.pickerGroupFilter === "__ungrouped__"
+                    implicitWidth: pickUngText.implicitWidth + 18
+                    implicitHeight: 28
+                    radius: 14
+                    color: active ? root.th.brandSoft : root.th.surfaceSubtle
+                    border.width: active ? 1.5 : 1
+                    border.color: active ? root.th.brand : root.th.border
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.pickerGroupFilter = "__ungrouped__" }
+                    Text {
+                        id: pickUngText
+                        anchors.centerIn: parent
+                        text: "未分组"
+                        color: pickUngChip.active ? root.th.brand : root.th.textSecondary
+                        font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: pickUngChip.active
+                    }
+                }
+            }
             ListView {
                 id: pickerListView
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
                 spacing: 4
-                model: root.officialMaterialsForType(root.pickerTypeKey, root.pickerSearch)
+                boundsBehavior: Flickable.StopAtBounds
+                model: root.officialMaterialsForType(root.pickerTypeKey, root.pickerSearch, root.pickerGroupFilter)
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                 delegate: Rectangle {
+                    id: pickRow
+                    property string grpLabel: root.groupNameById(modelData.group_id)
+                    property string ruleTag: root.materialRuleHint(modelData)
                     width: pickerListView.width - 8
                     implicitHeight: 40
                     radius: 8
@@ -778,18 +941,34 @@ Item {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
-                            root.applyOfficialMaterial(root.pickerBomIndex, modelData)
+                            var idx = root.pickerBomIndex
                             materialPickerDialog.close()
+                            root.applyOfficialMaterial(idx, modelData)
                         }
                     }
-                    Text {
-                        anchors { fill: parent; leftMargin: 12; rightMargin: 12 }
-                        verticalAlignment: Text.AlignVCenter
-                        text: modelData.name || ""
-                        color: root.th.textPrimary
-                        font.family: root.th.fontFamily
-                        font.pixelSize: root.th.fsBodySmall
-                        elide: Text.ElideRight
+                    RowLayout {
+                        anchors { fill: parent; leftMargin: 12; rightMargin: 10 }
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData.name || ""
+                            color: root.th.textPrimary
+                            font.family: root.th.fontFamily
+                            font.pixelSize: root.th.fsBodySmall
+                            elide: Text.ElideRight
+                        }
+                        Pill {
+                            visible: pickRow.grpLabel !== ""
+                            th: root.th
+                            kind: "info"
+                            label: pickRow.grpLabel
+                        }
+                        Pill {
+                            visible: pickRow.ruleTag !== ""
+                            th: root.th
+                            kind: "ok"
+                            label: pickRow.ruleTag
+                        }
                     }
                 }
             }
@@ -860,6 +1039,103 @@ Item {
                     onClicked: {
                         root.applyCustomMaterial(root.customMatBomIndex, customMatInput.text)
                         customMaterialDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---- 换料 / 增删料后主件流程同步确认弹窗 ---- */
+    ModalDialog {
+        id: processSyncDialog
+        th: root.th
+        hostWidth: root.hostWidth
+        preferredWidth: 500
+        contentItem: ColumnLayout {
+            spacing: root.th.gapM
+            Text {
+                text: "该材料对应的自动工序有变化，是否同步更新主件流程？"
+                color: root.th.textPrimary
+                font.family: root.th.fontFamily
+                font.pixelSize: root.th.fsSection
+                font.bold: true
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "触发操作：" + (root.pendingSyncTriggerLabel || "调整 BOM 材料")
+                color: root.th.textSecondary
+                font.family: root.th.fontFamily
+                font.pixelSize: root.th.fsCaption
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: syncDetailCol.implicitHeight + root.th.gapM * 2
+                radius: root.th.radiusControl
+                color: root.th.surfaceSubtle
+                border.width: 1
+                border.color: root.th.border
+                ColumnLayout {
+                    id: syncDetailCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: root.th.gapM }
+                    spacing: 6
+                    Text {
+                        visible: !!(root.pendingSyncPlan && Array.isArray(root.pendingSyncPlan.added_modules) && root.pendingSyncPlan.added_modules.length > 0)
+                        Layout.fillWidth: true
+                        text: "+ 将自动新增：" + root.formatModuleNames(root.pendingSyncPlan ? root.pendingSyncPlan.added_modules : [])
+                        color: root.th.okFg
+                        font.family: root.th.fontFamily
+                        font.pixelSize: root.th.fsBodySmall
+                        font.bold: true
+                        wrapMode: Text.WordWrap
+                    }
+                    Text {
+                        visible: !!(root.pendingSyncPlan && Array.isArray(root.pendingSyncPlan.removed_modules) && root.pendingSyncPlan.removed_modules.length > 0)
+                        Layout.fillWidth: true
+                        text: "- 将自动移除：" + root.formatModuleNames(root.pendingSyncPlan ? root.pendingSyncPlan.removed_modules : [])
+                        color: root.th.warnFg
+                        font.family: root.th.fontFamily
+                        font.pixelSize: root.th.fsBodySmall
+                        font.bold: true
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "说明：仅调整由该材料自动带入的工序，绝不会影响板类默认工序、客户专属要求或您手工添加的工序。"
+                color: root.th.textTertiary
+                font.family: root.th.fontFamily
+                font.pixelSize: root.th.fsCaption
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: root.th.gapS
+                Item { Layout.fillWidth: true }
+                AppButton {
+                    th: root.th
+                    text: "保持原流程不动"
+                    onClicked: {
+                        root.pendingSyncPlan = null
+                        processSyncDialog.close()
+                        root.toastRequested("已更新材料，主件流程保持不变")
+                    }
+                }
+                AppButton {
+                    th: root.th
+                    primary: true
+                    text: "同步更新主件流程"
+                    onClicked: {
+                        if (root.doc && root.pendingSyncPlan && Array.isArray(root.pendingSyncPlan.process_steps)) {
+                            var next = root.deepClone(root.doc)
+                            next.process_steps = root.pendingSyncPlan.process_steps
+                            root.docModified(next)
+                            root.toastRequested("主件流程已同步：" + (root.pendingSyncPlan.summary || "更新完成"))
+                        }
+                        root.pendingSyncPlan = null
+                        processSyncDialog.close()
                     }
                 }
             }
