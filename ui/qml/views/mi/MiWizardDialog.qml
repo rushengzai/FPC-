@@ -18,6 +18,7 @@ ModalDialog {
 
     property var materialCounts: ({})
     property int countsVersion: 0
+    property var sharedModels: []
 
     function dictList(key, fallback) {
         var dicts = (libraryData && libraryData.param_dicts) ? libraryData.param_dicts : null
@@ -62,8 +63,23 @@ ModalDialog {
         }
         materialCounts = initCounts
         countsVersion += 1
+        sharedModels = []
         open()
         modelNoField.forceActiveFocus()
+    }
+
+    function addSharedModelRow() {
+        var arr = JSON.parse(JSON.stringify(sharedModels || []))
+        arr.push({ model_no: "", customer_name: "" })
+        sharedModels = arr
+    }
+
+    function removeSharedModelRow(idx) {
+        var arr = JSON.parse(JSON.stringify(sharedModels || []))
+        if (idx >= 0 && idx < arr.length) {
+            arr.splice(idx, 1)
+            sharedModels = arr
+        }
     }
 
     function submitGenerate() {
@@ -75,6 +91,19 @@ ModalDialog {
             modelNoField.forceActiveFocus()
             return
         }
+        var cleanedShared = []
+        var rawShared = Array.isArray(sharedModels) ? sharedModels : []
+        for (var s = 0; s < rawShared.length; s++) {
+            var sm = String(rawShared[s].model_no || "").trim()
+            var sc = String(rawShared[s].customer_name || "").trim()
+            if (!sm && !sc)
+                continue
+            if (!sm && sc) {
+                toastRequested("第 " + (s + 1) + " 行共用型号漏填了生产型号")
+                return
+            }
+            cleanedShared.push({ model_no: sm, customer_name: sc })
+        }
         var now = new Date()
         var dateStr = now.getFullYear() + "." + (now.getMonth() + 1) + "." + now.getDate()
         var payload = {
@@ -83,6 +112,7 @@ ModalDialog {
                 board_type: boardTypeCombo.resolvedText() || "通用基础",
                 customer_code: customerCodeField.text.trim(),
                 customer_name: customerNameField.text.trim(),
+                shared_models: cleanedShared,
                 customer_level: levelCombo.resolvedText() || "A类客户",
                 stage: stageCombo.resolvedText() || "样  品",
                 batch_type: batchCombo.resolvedText() || "首批",
@@ -260,6 +290,77 @@ ModalDialog {
                             spacing: 4
                             Text { text: "审核人"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
                             InputField { id: reviewerField; Layout.fillWidth: true; th: root.th; text: "刘红军" }
+                        }
+                    }
+                }
+
+                /* ---- 共用型号折叠条（多型号工艺相同时点击添加，合写在同一张流程卡） ---- */
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: sharedWizardCol.implicitHeight + root.th.gapM * 2
+                    radius: root.th.radiusControl
+                    color: root.th.surfaceSubtle
+                    border.width: 1
+                    border.color: root.th.border
+
+                    ColumnLayout {
+                        id: sharedWizardCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: root.th.gapM }
+                        spacing: root.th.gapS
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: root.th.gapS
+                            Text {
+                                Layout.fillWidth: true
+                                text: root.sharedModels.length > 0
+                                      ? ("共用型号（已添加 " + root.sharedModels.length + " 个，将与主型号合写在同一张流程卡里）")
+                                      : "多个型号工艺完全一样？可点击右侧把其他型号和客户名称一起加进同一份 MI"
+                                color: root.sharedModels.length > 0 ? root.th.textPrimary : root.th.textSecondary
+                                font.family: root.th.fontFamily
+                                font.pixelSize: root.th.fsCaption
+                                font.bold: root.sharedModels.length > 0
+                                elide: Text.ElideRight
+                            }
+                            AppButton {
+                                th: root.th
+                                implicitWidth: 126
+                                implicitHeight: 30
+                                text: "+ 添加共用型号"
+                                onClicked: root.addSharedModelRow()
+                            }
+                        }
+
+                        Repeater {
+                            model: root.sharedModels
+                            delegate: RowLayout {
+                                property int rowIdx: index
+                                Layout.fillWidth: true
+                                spacing: root.th.gapS
+                                InputField {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 34
+                                    th: root.th
+                                    text: modelData.model_no || ""
+                                    placeholderText: "共用生产型号（如 2S43463A0）"
+                                    onTextChanged: if (root.sharedModels && root.sharedModels[rowIdx]) root.sharedModels[rowIdx].model_no = text
+                                }
+                                InputField {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 34
+                                    th: root.th
+                                    text: modelData.customer_name || ""
+                                    placeholderText: "对应客户名称（与主客户相同时可留空）"
+                                    onTextChanged: if (root.sharedModels && root.sharedModels[rowIdx]) root.sharedModels[rowIdx].customer_name = text
+                                }
+                                AppButton {
+                                    th: root.th
+                                    implicitWidth: 50
+                                    implicitHeight: 34
+                                    text: "删"
+                                    onClicked: root.removeSharedModelRow(rowIdx)
+                                }
+                            }
                         }
                     }
                 }

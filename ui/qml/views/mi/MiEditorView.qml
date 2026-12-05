@@ -166,6 +166,67 @@ Item {
         docModified(next)
     }
 
+    function sharedModelsList() {
+        return (doc && doc.header && Array.isArray(doc.header.shared_models)) ? doc.header.shared_models : []
+    }
+
+    function allModelNumbers() {
+        if (!doc || !doc.header) return []
+        var out = []
+        var mainNo = String(doc.header.model_no || "").trim()
+        if (mainNo) out.push(mainNo)
+        var list = sharedModelsList()
+        for (var i = 0; i < list.length; i++) {
+            var m = String(list[i].model_no || "").trim()
+            if (m && out.indexOf(m) === -1) out.push(m)
+        }
+        return out
+    }
+
+    function inlineModels() {
+        return allModelNumbers().join(" / ")
+    }
+
+    function inlineCustomers() {
+        if (!doc || !doc.header) return ""
+        var out = []
+        var mainC = String(doc.header.customer_name || "").trim()
+        if (mainC) out.push(mainC)
+        var list = sharedModelsList()
+        for (var i = 0; i < list.length; i++) {
+            var c = String(list[i].customer_name || "").trim()
+            if (c && out.indexOf(c) === -1) out.push(c)
+        }
+        return out.join(" / ")
+    }
+
+    function addSharedModel() {
+        if (!doc) return
+        var next = deepClone(doc)
+        if (!Array.isArray(next.header.shared_models))
+            next.header.shared_models = []
+        next.header.shared_models.push({ model_no: "", customer_name: "" })
+        docModified(next)
+    }
+
+    function updateSharedModel(idx, field, value) {
+        if (!doc) return
+        var next = deepClone(doc)
+        if (!Array.isArray(next.header.shared_models) || idx < 0 || idx >= next.header.shared_models.length)
+            return
+        next.header.shared_models[idx][field] = String(value || "").trim()
+        docModified(next)
+    }
+
+    function removeSharedModel(idx) {
+        if (!doc) return
+        var next = deepClone(doc)
+        if (!Array.isArray(next.header.shared_models) || idx < 0 || idx >= next.header.shared_models.length)
+            return
+        next.header.shared_models.splice(idx, 1)
+        docModified(next)
+    }
+
     function updateBomField(idx, field, value) {
         if (!doc || !Array.isArray(doc.bom_items) || idx < 0 || idx >= doc.bom_items.length) return
         var next = deepClone(doc)
@@ -314,11 +375,19 @@ Item {
                 RowLayout {
                     spacing: root.th.gapS
                     Text {
-                        text: (root.doc && root.doc.header && root.doc.header.model_no) ? root.doc.header.model_no : "未命名 MI"
+                        text: root.inlineModels() || "未命名 MI"
                         color: root.th.textPrimary
                         font.family: root.th.fontFamily
                         font.pixelSize: root.th.fsSection
                         font.bold: true
+                        elide: Text.ElideRight
+                        Layout.maximumWidth: 460
+                    }
+                    Pill {
+                        th: root.th
+                        visible: root.allModelNumbers().length > 1
+                        kind: "info"
+                        label: "共用 MI · " + root.allModelNumbers().length + " 个型号"
                     }
                     Pill {
                         th: root.th
@@ -339,10 +408,12 @@ Item {
                 }
                 Text {
                     text: "客户编码：" + ((root.doc && root.doc.header && root.doc.header.customer_code) ? root.doc.header.customer_code : "-") +
-                          "    客户名称：" + ((root.doc && root.doc.header && root.doc.header.customer_name) ? root.doc.header.customer_name : "-")
+                          "    客户名称：" + (root.inlineCustomers() || "-")
                     color: root.th.textTertiary
                     font.family: root.th.fontFamily
                     font.pixelSize: root.th.fsCaption
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
                 }
             }
 
@@ -573,6 +644,95 @@ Item {
                                     InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; text: root.doc ? (root.doc.header.doc_code || "XYTD-QW-BD-68") : "XYTD-QW-BD-68"; onEditingFinished: root.updateHeaderField("doc_code", text) }
                                 }
                             }
+
+                            /* 共用型号与客户名称管理条 */
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: sharedHeaderCol.implicitHeight + root.th.gapM * 2
+                                radius: root.th.radiusControl
+                                color: root.th.surfaceSubtle
+                                border.width: 1
+                                border.color: root.th.border
+
+                                ColumnLayout {
+                                    id: sharedHeaderCol
+                                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: root.th.gapM }
+                                    spacing: root.th.gapS
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: root.th.gapS
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+                                            Text {
+                                                text: root.sharedModelsList().length > 0
+                                                      ? ("共用型号（已添加 " + root.sharedModelsList().length + " 个，共 " + root.allModelNumbers().length + " 个型号合写在同一张流程卡）")
+                                                      : "多个型号共用同一份 MI（工艺完全一样，仅型号和客户名称不同）"
+                                                color: root.th.textPrimary
+                                                font.family: root.th.fontFamily
+                                                font.pixelSize: root.th.fsBodySmall
+                                                font.bold: true
+                                            }
+                                            Text {
+                                                text: "导出 Excel 时：表头自动并列展示全部型号与客户名称，工序与辅料卡里的窄料号栏自动按行竖排、绝不断字"
+                                                color: root.th.textTertiary
+                                                font.family: root.th.fontFamily
+                                                font.pixelSize: root.th.fsCaption
+                                                elide: Text.ElideRight
+                                                Layout.fillWidth: true
+                                            }
+                                        }
+                                        AppButton {
+                                            th: root.th
+                                            implicitWidth: 126
+                                            implicitHeight: 32
+                                            text: "+ 添加共用型号"
+                                            onClicked: root.addSharedModel()
+                                        }
+                                    }
+
+                                    Repeater {
+                                        model: root.sharedModelsList()
+                                        delegate: RowLayout {
+                                            property int sIdx: index
+                                            Layout.fillWidth: true
+                                            spacing: root.th.gapS
+                                            Text {
+                                                Layout.preferredWidth: 56
+                                                text: "共用 " + (sIdx + 1)
+                                                color: root.th.textSecondary
+                                                font.family: root.th.fontFamily
+                                                font.pixelSize: root.th.fsCaption
+                                                font.bold: true
+                                            }
+                                            InputField {
+                                                Layout.fillWidth: true
+                                                implicitHeight: 34
+                                                th: root.th
+                                                text: modelData.model_no || ""
+                                                placeholderText: "输入共用生产型号（如 2S43463A0）"
+                                                onEditingFinished: if (text.trim() !== (modelData.model_no || "")) root.updateSharedModel(sIdx, "model_no", text)
+                                            }
+                                            InputField {
+                                                Layout.fillWidth: true
+                                                implicitHeight: 34
+                                                th: root.th
+                                                text: modelData.customer_name || ""
+                                                placeholderText: "对应客户名称（与主客户相同时可留空）"
+                                                onEditingFinished: if (text.trim() !== (modelData.customer_name || "")) root.updateSharedModel(sIdx, "customer_name", text)
+                                            }
+                                            AppButton {
+                                                th: root.th
+                                                implicitWidth: 50
+                                                implicitHeight: 34
+                                                text: "删"
+                                                onClicked: root.removeSharedModel(sIdx)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -768,7 +928,7 @@ Item {
                 miApi: root.miApi
                 hostWidth: root.hostWidth
                 libraryData: root.libraryData
-                modelNo: root.doc ? (root.doc.header.model_no || "") : ""
+                modelNo: root.inlineModels()
                 steps: (root.doc && Array.isArray(root.doc.process_steps)) ? root.doc.process_steps : []
                 onStepsChangedRequested: {
                     if (!root.doc) return
@@ -801,7 +961,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 th: root.th
-                modelNo: root.doc ? (root.doc.header.model_no || "") : ""
+                modelNo: root.inlineModels()
                 revisions: (root.doc && Array.isArray(root.doc.revisions)) ? root.doc.revisions : []
                 feedback: (root.doc && root.doc.feedback) ? root.doc.feedback : ({})
                 onRevisionsChangedRequested: {

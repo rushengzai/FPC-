@@ -260,8 +260,19 @@ Item {
 
                             Text {
                                 Layout.fillWidth: true
-                                text: "生产型号：" + (root.header && root.header.model_no ? root.header.model_no : "-")
+                                text: {
+                                    var out = []
+                                    var mainNo = (root.header && root.header.model_no) ? String(root.header.model_no).trim() : ""
+                                    if (mainNo) out.push(mainNo)
+                                    var shared = (root.header && Array.isArray(root.header.shared_models)) ? root.header.shared_models : []
+                                    for (var i = 0; i < shared.length; i++) {
+                                        var m = String(shared[i].model_no || "").trim()
+                                        if (m && out.indexOf(m) === -1) out.push(m)
+                                    }
+                                    return "生产型号：" + (out.length > 0 ? out.join(" / ") : "-")
+                                }
                                 color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall; font.bold: true
+                                wrapMode: Text.WordWrap
                             }
                             Text {
                                 Layout.fillWidth: true
