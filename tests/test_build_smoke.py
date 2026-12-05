@@ -66,6 +66,40 @@ class TestBuildSmoke(unittest.TestCase):
         flags = app_entry.split("Flags:", 1)[1].split()
         self.assertIn("runasoriginaluser", flags)
 
+    def test_upgrade_checks_native_desktop_sid_and_restricts_admin_migration(self):
+        script = (ROOT / "build" / "installer.iss").read_text(encoding="utf-8-sig")
+        self.assertNotIn("Get-WmiObject", script)
+        self.assertNotIn("exit 45", script)
+        self.assertIn("if EqualSid(LeftSid, RightSid) then Result := 0 else Result := 40", script)
+        init = script.split("function InitializeSetup(): Boolean;", 1)[1].split("\nend;", 1)[0]
+        self.assertLess(init.index("DesktopAccountStatus()"), init.index("StopRunningApp()"))
+        worker = script.split("function RunAsDesktopUser(", 1)[1].split("\nend;", 1)[0]
+        self.assertLess(worker.index("exit 47"), worker.index("$hkcu="))
+        self.assertIn("if Code = 47 then Result := RunRestricted(App, Params)", worker)
+        restricted = script.split("function RunRestricted(", 1)[1].split("\nend;", 1)[0]
+        for check in ("SaferComputeTokenFromLevel", "LimitIntegrityToMedium(Token)"):
+            self.assertLess(restricted.index(check), restricted.index("CreateProcessAsUser(Token,"))
+
+    def test_tray_shutdown_requires_consent_and_filters_every_attempt_by_session(self):
+        script = (ROOT / "build" / "installer.iss").read_text(encoding="utf-8-sig")
+        stop = script.split("function StopRunningApp(): Boolean;", 1)[1].split("\nend;", 1)[0]
+        steps = ["IDNO) <> IDYES then Exit", "ProcessIdToSessionId", "$p.SessionId -eq ",
+                 "ExecAsOriginalUser(PowerShell, StopCommand", "WaitForAppExit(5)",
+                 "Exec(PowerShell, StopCommand", "WaitForAppExit(10)", '/FI "SESSION eq ',
+                 "Exec(ExpandConstant('{sys}\\taskkill.exe'), Params"]
+        offsets = [stop.index(step) for step in steps]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertNotIn("/F /IM", stop)
+
+    def test_fresh_install_needs_no_powershell_or_wmi(self):
+        script = (ROOT / "build" / "installer.iss").read_text(encoding="utf-8-sig")
+        prepare = script.split("function PrepareToInstall(", 1)[1].split("\nend;", 1)[0]
+        self.assertLess(prepare.index("UnderUserData("), prepare.index("HasUserInstallArtifacts()"))
+        self.assertIn("if HasUserInstallArtifacts() then begin\n      Code := UninstallLegacyPerUserInstall()", prepare)
+        self.assertNotIn("RunAsDesktopUser(", prepare)
+        post = script.split("procedure CurStepChanged(", 1)[1].split("\nend;", 1)[0]
+        self.assertLess(post.index("not RegValueExists("), post.index("RunAsDesktopUser("))
+
     def test_installer_cleans_stale_qml_dirs_on_upgrade(self):
         script = (ROOT / "build" / "installer.iss").read_text(encoding="utf-8-sig")
         delete_section = script.split("[InstallDelete]", 1)[1].split("\n[", 1)[0]

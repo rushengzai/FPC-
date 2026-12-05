@@ -76,6 +76,100 @@ const
 var
   HadAutostartBeforeUpgrade, MachineUpgrade, UserMigrationDone: Boolean;
 
+type
+  TProcessHandles = record
+    Process, Thread: THandle;
+    ProcessId, ThreadId: DWORD;
+  end;
+  TSidLabel = record
+    Sid, Attributes: NativeUInt;
+  end;
+  TStartupBuffer = record
+    Size: DWORD;
+    Fields: array[0..24] of DWORD;
+  end;
+
+function ShellWindow(): HWND; external 'GetShellWindow@user32.dll stdcall';
+function WindowProcess(Window: HWND; var Pid: DWORD): DWORD; external 'GetWindowThreadProcessId@user32.dll stdcall';
+function OpenProcess(Access: DWORD; Inherit: BOOL; Pid: DWORD): THandle; external 'OpenProcess@kernel32.dll stdcall';
+function CurrentProcess(): THandle; external 'GetCurrentProcess@kernel32.dll stdcall';
+function CurrentPid(): DWORD; external 'GetCurrentProcessId@kernel32.dll stdcall';
+function ProcessIdToSessionId(Pid: DWORD; var Session: DWORD): BOOL; external 'ProcessIdToSessionId@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): BOOL; external 'CloseHandle@kernel32.dll stdcall';
+function OpenProcessToken(Process: THandle; Access: DWORD; var Token: THandle): BOOL; external 'OpenProcessToken@advapi32.dll stdcall';
+function GetTokenInformation(Token: THandle; Kind: DWORD; Buffer: NativeUInt; Size: DWORD; var Needed: DWORD): BOOL; external 'GetTokenInformation@advapi32.dll stdcall';
+function LocalAlloc(Flags: UINT; Bytes: NativeUInt): NativeUInt; external 'LocalAlloc@kernel32.dll stdcall';
+function LocalFree(Buffer: NativeUInt): NativeUInt; external 'LocalFree@kernel32.dll stdcall';
+procedure ReadPointer(var Value: NativeUInt; Source, Size: NativeUInt); external 'RtlMoveMemory@kernel32.dll stdcall';
+procedure ReadDword(var Value: DWORD; Source, Size: NativeUInt); external 'RtlMoveMemory@kernel32.dll stdcall';
+function EqualSid(Left, Right: NativeUInt): BOOL; external 'EqualSid@advapi32.dll stdcall';
+function GetSidSubAuthority(Sid: NativeUInt; Index: DWORD): NativeUInt; external 'GetSidSubAuthority@advapi32.dll stdcall';
+
+function TokenInfoBuffer(Token: THandle; Kind: DWORD): NativeUInt;
+var
+  Needed: DWORD;
+begin
+  Result := 0;
+  Needed := 0;
+  GetTokenInformation(Token, Kind, 0, 0, Needed);
+  if Needed = 0 then Exit;
+  Result := LocalAlloc(0, Needed);
+  if Result <> 0 then
+    if not GetTokenInformation(Token, Kind, Result, Needed, Needed) then begin
+      LocalFree(Result);
+      Result := 0;
+    end;
+end;
+
+{ TOKEN_USER 内的 SID 引用原缓冲区，两个缓冲区须一直保留到 EqualSid 完成。 }
+function TokenUserBuffer(Process: THandle): NativeUInt;
+var
+  Token: THandle;
+begin
+  Result := 0;
+  if not OpenProcessToken(Process, $0008, Token) then Exit;
+  try
+    Result := TokenInfoBuffer(Token, 1);
+  finally
+    CloseHandle(Token);
+  end;
+end;
+
+function DesktopAccountStatus(): Integer;
+var
+  Pid: DWORD;
+  Shell: THandle;
+  Left, Right, LeftSid, RightSid: NativeUInt;
+begin
+  Result := 41;
+  if WindowProcess(ShellWindow(), Pid) = 0 then Exit;
+  Shell := OpenProcess($1000, False, Pid); { PROCESS_QUERY_LIMITED_INFORMATION }
+  if Shell = 0 then Exit;
+  try
+    Left := TokenUserBuffer(CurrentProcess());
+    Right := TokenUserBuffer(Shell);
+    try
+      if (Left = 0) or (Right = 0) then Exit;
+      ReadPointer(LeftSid, Left, SizeOf(LeftSid));
+      ReadPointer(RightSid, Right, SizeOf(RightSid));
+      if EqualSid(LeftSid, RightSid) then Result := 0 else Result := 40;
+    finally
+      LocalFree(Left);
+      LocalFree(Right);
+    end;
+  finally
+    CloseHandle(Shell);
+  end;
+end;
+
+function AccountError(Code: Integer): String;
+begin
+  if Code = 40 then
+    Result := '安装账户与桌面登录账户不同（40）。请用原用户双击安装包，让安装器请求提权。'
+  else
+    Result := '无法读取桌面登录账户，请在已登录的 Windows 桌面中运行安装包。';
+end;
+
 function GetFileAttributesW(Path: String): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
 
@@ -111,56 +205,155 @@ begin
   Result := Result + '))';
 end;
 
-{ 原用户进程自己解析 HKCU 和用户目录。管理员进程只接收退出码，不接收可执行路径。 }
+function SaferCreateLevel(Scope, Level, Flags: DWORD; var Handle: THandle; Reserved: NativeUInt): BOOL; external 'SaferCreateLevel@advapi32.dll stdcall';
+function SaferComputeTokenFromLevel(Level, Input: THandle; var Token: THandle; Flags: DWORD; Reserved: NativeUInt): BOOL; external 'SaferComputeTokenFromLevel@advapi32.dll stdcall';
+function SaferCloseLevel(Level: THandle): BOOL; external 'SaferCloseLevel@advapi32.dll stdcall';
+function ConvertStringSidToSid(Sid: String; var Buffer: NativeUInt): BOOL; external 'ConvertStringSidToSidW@advapi32.dll stdcall';
+function GetLengthSid(Sid: NativeUInt): DWORD; external 'GetLengthSid@advapi32.dll stdcall';
+function SetTokenLabel(Token: THandle; Kind: DWORD; var LabelInfo: TSidLabel; Bytes: DWORD): BOOL; external 'SetTokenInformation@advapi32.dll stdcall';
+function CreateProcessAsUser(Token: THandle; App, Cmd: String; ProcessAttr, ThreadAttr: NativeUInt;
+  Inherit: BOOL; Flags: DWORD; Env: NativeUInt; Dir: String; var Startup: TStartupBuffer;
+  var Handles: TProcessHandles): BOOL; external 'CreateProcessAsUserW@advapi32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD; external 'WaitForSingleObject@kernel32.dll stdcall';
+function GetExitCodeProcess(Handle: THandle; var Code: DWORD): BOOL; external 'GetExitCodeProcess@kernel32.dll stdcall';
+
+function LimitIntegrityToMedium(Token: THandle): Boolean;
+var
+  Info, Sid: NativeUInt;
+  Rid: DWORD;
+  LabelInfo: TSidLabel;
+begin
+  Result := False;
+  Info := TokenInfoBuffer(Token, 25); { TokenIntegrityLevel }
+  if Info = 0 then Exit;
+  try
+    ReadPointer(Sid, Info, SizeOf(Sid));
+    ReadDword(Rid, GetSidSubAuthority(Sid, 0), SizeOf(Rid));
+  finally
+    LocalFree(Info);
+  end;
+  if Rid <= $2000 then begin
+    Result := True;
+    Exit;
+  end;
+  if not ConvertStringSidToSid('S-1-16-8192', LabelInfo.Sid) then Exit;
+  try
+    LabelInfo.Attributes := $20; { SE_GROUP_INTEGRITY }
+    Result := SetTokenLabel(Token, 25, LabelInfo, SizeOf(LabelInfo) + GetLengthSid(LabelInfo.Sid));
+  finally
+    LocalFree(LabelInfo.Sid);
+  end;
+end;
+
+{ 同一账户也可能持有完整管理员令牌。先移除管理员权限，完整性限制为中级或更低。 }
+function RunRestricted(const App, Params: String): Integer;
+var
+  Level, Token: THandle;
+  Handles: TProcessHandles;
+  Startup: TStartupBuffer;
+  Code: DWORD;
+begin
+  Result := 41;
+  if not SaferCreateLevel(1, $20000, 1, Level, 0) then Exit; { SAFER_LEVELID_NORMALUSER }
+  try
+    if not SaferComputeTokenFromLevel(Level, 0, Token, 0, 0) then Exit;
+    try
+      if not LimitIntegrityToMedium(Token) then Exit;
+      if SizeOf(Token) = 4 then Startup.Size := 68 else Startup.Size := 104;
+      if not CreateProcessAsUser(Token, App, '"' + App + '" ' + Params, 0, 0, False,
+           $08000000, 0, ExpandConstant('{sys}'), Startup, Handles) then Exit;
+      CloseHandle(Handles.Thread);
+      try
+        if WaitForSingleObject(Handles.Process, $FFFFFFFF) = 0 then
+          if GetExitCodeProcess(Handles.Process, Code) then Result := Integer(Code);
+      finally
+        CloseHandle(Handles.Process);
+      end;
+    finally
+      CloseHandle(Token);
+    end;
+  finally
+    SaferCloseLevel(Level);
+  end;
+end;
+
 function RunAsDesktopUser(const Body: String): Integer;
 var
-  Params: String;
+  Params, App: String;
   Code: Integer;
 begin
+  App := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
   Params := '-NoLogo -NoProfile -NonInteractive -Command "' +
     '$ErrorActionPreference=''Stop''; try { ' +
     '$id=[Security.Principal.WindowsIdentity]::GetCurrent(); ' +
     '$who=New-Object Security.Principal.WindowsPrincipal($id); ' +
-    '$elevated=$who.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); ' +
-    'if ($elevated) { ' +
-      '$session=[Diagnostics.Process]::GetCurrentProcess().SessionId; ' +
-      '$shells=@(Get-WmiObject Win32_Process -Filter (''Name='' + [char]39 + ''explorer.exe'' + [char]39 + '' AND SessionId='' + $session)); ' +
-      'if (!$shells.Count) {exit 40}; foreach ($sh in $shells) { ' +
-        'if ($sh.GetOwnerSid().Sid -ne $id.User.Value) {exit 40} } }; ' +
+    'if ($who.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {exit 47}; ' +
     '$hkcu=[Microsoft.Win32.Registry]::CurrentUser; ' +
     '$run=' + PSString(AutostartRunKey) + '; $name=' + PSString(AutostartValueName) + '; ' +
     Body + '; exit 0 } catch {exit 41}"';
-  Result := -1;
-  if ExecAsOriginalUser(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params,
-       ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code) then Result := Code;
+  Result := 41;
+  if ExecAsOriginalUser(App, Params, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code) then begin
+    Result := Code;
+    { UAC 没有提供普通令牌时，首个进程在读取 HKCU 之前即返回 47。 }
+    if Code = 47 then Result := RunRestricted(App, Params);
+  end;
   Log(Format('原用户操作退出码：%d', [Result]));
+end;
+
+function WaitForAppExit(Attempts: Integer): Boolean;
+var
+  I: Integer;
+begin
+  for I := 1 to Attempts do begin
+    if not CheckForMutexes('FPCInspectMutex') then Break;
+    Sleep(200);
+  end;
+  Result := not CheckForMutexes('FPCInspectMutex');
 end;
 
 function StopRunningApp(): Boolean;
 var
-  I: Integer;
+  Code: Integer;
+  Session: DWORD;
+  PowerShell, StopCommand, Params: String;
 begin
   Result := not CheckForMutexes('FPCInspectMutex');
   if Result then Exit;
   if SuppressibleMsgBox('FPC 工程自检工具仍在运行。请先保存正在编辑的 MI 单据。' + #13#10 +
        '已保存并允许关闭程序？选择“否”可退出安装或稍后重试。',
        mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES then Exit;
-  RunAsDesktopUser(
-    '$me=[Diagnostics.Process]::GetCurrentProcess(); ' +
-    'foreach ($p in [Diagnostics.Process]::GetProcessesByName(''FPCInspect'')) { ' +
-    'if ($p.SessionId -eq $me.SessionId) { $p.Kill() } }');
-  for I := 1 to 10 do begin
-    if not CheckForMutexes('FPCInspectMutex') then Break;
-    Sleep(200);
+  if ProcessIdToSessionId(CurrentPid(), Session) then begin
+    PowerShell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+    StopCommand := '-NoLogo -NoProfile -NonInteractive -Command "' +
+      '$failed=0; foreach ($p in [Diagnostics.Process]::GetProcessesByName(''FPCInspect'')) { ' +
+      'try { if ($p.SessionId -eq ' + IntToStr(Session) + ') { $p.Kill() } } catch { $failed=1 } }; exit $failed"';
+    ExecAsOriginalUser(PowerShell, StopCommand, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code);
+    Result := WaitForAppExit(5);
+    if not Result then begin
+      Exec(PowerShell, StopCommand, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code);
+      Result := WaitForAppExit(10);
+    end;
+    if not Result then begin
+      Params := '/F /FI "SESSION eq ' + IntToStr(Session) + '" /IM {#MyAppExeName}';
+      Exec(ExpandConstant('{sys}\taskkill.exe'), Params, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code);
+      Result := WaitForAppExit(10);
+    end;
   end;
   Sleep(300);
-  Result := not CheckForMutexes('FPCInspectMutex');
   if not Result then
     SuppressibleMsgBox('程序仍在运行。请从托盘退出 FPC 工程自检工具后再安装。', mbError, MB_OK, IDOK);
 end;
 
 function InitializeSetup(): Boolean;
+var
+  Code: Integer;
 begin
+  Code := DesktopAccountStatus();
+  if Code <> 0 then begin
+    SuppressibleMsgBox(AccountError(Code), mbError, MB_OK, IDOK);
+    Result := False;
+    Exit;
+  end;
   Result := StopRunningApp();
 end;
 
@@ -173,8 +366,6 @@ begin
       'if ($dest -ieq $data -or $dest.StartsWith($data+''\'',[StringComparison]::OrdinalIgnoreCase)) {exit 46} }; ' +
     '$dir=[IO.Path]::Combine([Environment]::GetFolderPath(''LocalApplicationData''),''Programs\FPCInspect''); ' +
     '$key=$hkcu.OpenSubKey($sub); $registered=$null -ne $key; ' +
-    'if ($elevated) { ' +
-      'if ($registered -or [IO.File]::Exists([IO.Path]::Combine($dir,''FPCInspect.exe''))) {exit 45}; exit 0 }; ' +
     'if ([IO.Directory]::Exists($dir)) { ' +
       '$node=New-Object IO.DirectoryInfo($dir); while ($node) { ' +
         'if ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) {exit 44}; $node=$node.Parent } }; ' +
@@ -224,6 +415,22 @@ begin
       'if ([IO.File]::Exists($lnk)) { [IO.File]::Delete($lnk) } }');
 end;
 
+function UnderUserData(const Dest, Base: String): Boolean;
+var
+  Data: String;
+begin
+  Data := AddBackslash(ExpandConstant(Base + '\FPCInspect'));
+  Result := CompareText(Copy(AddBackslash(Dest), 1, Length(Data)), Data) = 0;
+end;
+
+function HasUserInstallArtifacts(): Boolean;
+begin
+  Result := RegKeyExists(HKCU, OldUninstallKey)
+    or DirExists(ExpandConstant('{localappdata}\Programs\FPCInspect'))
+    or FileExists(ExpandConstant('{userdesktop}\{#MyAppName}.lnk'))
+    or FileExists(ExpandConstant('{userprograms}\{#MyAppName}.lnk'));
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
@@ -234,16 +441,18 @@ begin
   MachineUpgrade := RegQueryStringValue(HKLM, OldUninstallKey, 'Inno Setup: App Path', PreviousDir)
     and (CompareText(RemoveBackslashUnlessRoot(PreviousDir), ExpandConstant('{app}')) = 0);
   if not UserMigrationDone then begin
-    Code := RunAsDesktopUser('$k=$hkcu.OpenSubKey($run); if ($k -and $null -ne $k.GetValue($name)) {exit 10}');
-    if (Code <> 0) and (Code <> 10) then begin
-      Result := '无法确认原登录用户。请用原用户双击安装包，让安装器请求提权。';
+    if UnderUserData(ExpandConstant('{app}'), '{userappdata}') or
+       UnderUserData(ExpandConstant('{app}'), '{localappdata}') then begin
+      Result := '安装目录指向用户数据目录（46），请选择程序目录。';
       Exit;
     end;
-    HadAutostartBeforeUpgrade := HadAutostartBeforeUpgrade or (Code = 10);
-    Code := UninstallLegacyPerUserInstall();
-    if Code <> 0 then begin
-      Result := Format('旧用户级安装未能安全迁移（%d）。请用原用户检查或修复旧安装后重试。', [Code]);
-      Exit;
+    HadAutostartBeforeUpgrade := HadAutostartBeforeUpgrade or RegValueExists(HKCU, AutostartRunKey, AutostartValueName);
+    if HasUserInstallArtifacts() then begin
+      Code := UninstallLegacyPerUserInstall();
+      if Code <> 0 then begin
+        Result := Format('旧用户级安装未能安全迁移（%d）。请用原用户检查旧安装和 Windows PowerShell 后重试。', [Code]);
+        Exit;
+      end;
     end;
     UserMigrationDone := True;
   end;
@@ -255,6 +464,7 @@ var
   Condition: String;
 begin
   if CurStep <> ssPostInstall then Exit;
+  if not HadAutostartBeforeUpgrade and not RegValueExists(HKCU, AutostartRunKey, AutostartValueName) then Exit;
   Condition := '$k -and $null -ne $k.GetValue($name)';
   if HadAutostartBeforeUpgrade then Condition := '$true';
   if RunAsDesktopUser('$k=$hkcu.OpenSubKey($run); if (' + Condition + ') { ' +
