@@ -18,6 +18,7 @@ Item {
 
     signal toggleDarkMode(bool nextDark, var originItem)
     signal docModified(var updatedDoc)
+    signal docMutatedInPlace()
     signal requestBack()
     signal requestSave(var updatedDoc)
     signal requestExport(var updatedDoc)
@@ -157,6 +158,23 @@ Item {
         docModified(nextDoc)
         if (fallbackToast)
             toastRequested(fallbackToast)
+    }
+
+    // 空白点击焦点吸收器
+    Item { id: editorFocusSink }
+
+    function mutateHeaderInPlace(field, value) {
+        if (!doc || !doc.header) return
+        if (doc.header[field] === value) return
+        doc.header[field] = value
+        docMutatedInPlace()
+    }
+
+    function mutateBomFieldInPlace(idx, field, value) {
+        if (!doc || !Array.isArray(doc.bom_items) || idx < 0 || idx >= doc.bom_items.length) return
+        if (doc.bom_items[idx][field] === value) return
+        doc.bom_items[idx][field] = value
+        docMutatedInPlace()
     }
 
     function updateHeaderField(field, value) {
@@ -352,6 +370,13 @@ Item {
         customMatInput.forceActiveFocus()
     }
 
+    /* 全编辑页空白处点击自动清除输入框焦点 */
+    MouseArea {
+        anchors.fill: parent
+        z: -1
+        onPressed: editorFocusSink.forceActiveFocus()
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: root.th.gapXl
@@ -475,7 +500,14 @@ Item {
                 contentWidth: width
                 contentHeight: tab1Col.implicitHeight + root.th.gapL
                 clip: true
+                boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                MouseArea {
+                    anchors.fill: parent
+                    z: -1
+                    onPressed: editorFocusSink.forceActiveFocus()
+                }
 
                 ColumnLayout {
                     id: tab1Col
@@ -513,7 +545,8 @@ Item {
                                     InputField {
                                         Layout.fillWidth: true; implicitHeight: 34; th: root.th
                                         text: root.doc ? (root.doc.header.model_no || "") : ""
-                                        onEditingFinished: if (root.doc && text !== (root.doc.header.model_no || "")) root.updateHeaderField("model_no", text.trim())
+                                        onTextChanged: if (activeFocus) root.mutateHeaderInPlace("model_no", text.trim())
+                                        onEditingFinished: if (root.doc) root.updateHeaderField("model_no", text.trim())
                                     }
                                 }
                                 ColumnLayout {
@@ -522,7 +555,8 @@ Item {
                                     InputField {
                                         Layout.fillWidth: true; implicitHeight: 34; th: root.th
                                         text: root.doc ? (root.doc.header.board_type || "") : ""
-                                        onEditingFinished: if (root.doc && text !== (root.doc.header.board_type || "")) root.updateHeaderField("board_type", text.trim())
+                                        onTextChanged: if (activeFocus) root.mutateHeaderInPlace("board_type", text.trim())
+                                        onEditingFinished: if (root.doc) root.updateHeaderField("board_type", text.trim())
                                     }
                                 }
                                 ColumnLayout {
@@ -531,7 +565,8 @@ Item {
                                     InputField {
                                         Layout.fillWidth: true; implicitHeight: 34; th: root.th
                                         text: root.doc ? (root.doc.header.customer_code || "") : ""
-                                        onEditingFinished: if (root.doc && text !== (root.doc.header.customer_code || "")) root.updateHeaderField("customer_code", text.trim())
+                                        onTextChanged: if (activeFocus) root.mutateHeaderInPlace("customer_code", text.trim())
+                                        onEditingFinished: if (root.doc) root.updateHeaderField("customer_code", text.trim())
                                     }
                                 }
                                 ColumnLayout {
@@ -540,7 +575,8 @@ Item {
                                     InputField {
                                         Layout.fillWidth: true; implicitHeight: 34; th: root.th
                                         text: root.doc ? (root.doc.header.customer_name || "") : ""
-                                        onEditingFinished: if (root.doc && text !== (root.doc.header.customer_name || "")) root.updateHeaderField("customer_name", text)
+                                        onTextChanged: if (activeFocus) root.mutateHeaderInPlace("customer_name", text)
+                                        onEditingFinished: if (root.doc) root.updateHeaderField("customer_name", text)
                                     }
                                 }
 
@@ -586,27 +622,27 @@ Item {
                                     InputField {
                                         Layout.fillWidth: true; implicitHeight: 34; th: root.th
                                         text: root.doc ? (root.doc.header.rohs_hf || "") : ""
-                                        onEditingFinished: root.updateHeaderField("rohs_hf", text)
+                                        onTextChanged: if (activeFocus) root.mutateHeaderInPlace("rohs_hf", text)
                                     }
                                 }
 
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 3
                                     Text { text: "批号"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                                    InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; text: root.doc ? (root.doc.header.lot_no || "") : ""; onEditingFinished: root.updateHeaderField("lot_no", text) }
+                                    InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; text: root.doc ? (root.doc.header.lot_no || "") : ""; onTextChanged: if (activeFocus) root.mutateHeaderInPlace("lot_no", text) }
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 3
                                     Text { text: "卡号"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                                    InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; text: root.doc ? (root.doc.header.card_no || "") : ""; onEditingFinished: root.updateHeaderField("card_no", text) }
+                                    InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; text: root.doc ? (root.doc.header.card_no || "") : ""; onTextChanged: if (activeFocus) root.mutateHeaderInPlace("card_no", text) }
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 3
                                     Text { text: "订单数量 / 下料数量"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
                                     RowLayout {
                                         spacing: 4
-                                        InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "订单"; text: root.doc ? (root.doc.header.order_qty || "") : ""; onEditingFinished: root.updateHeaderField("order_qty", text) }
-                                        InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "下料"; text: root.doc ? (root.doc.header.cut_qty || "") : ""; onEditingFinished: root.updateHeaderField("cut_qty", text) }
+                                        InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "订单"; text: root.doc ? (root.doc.header.order_qty || "") : ""; onTextChanged: if (activeFocus) root.mutateHeaderInPlace("order_qty", text) }
+                                        InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "下料"; text: root.doc ? (root.doc.header.cut_qty || "") : ""; onTextChanged: if (activeFocus) root.mutateHeaderInPlace("cut_qty", text) }
                                     }
                                 }
                                 ColumnLayout {
@@ -614,8 +650,8 @@ Item {
                                     Text { text: "交货数量 / 交货日期"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
                                     RowLayout {
                                         spacing: 4
-                                        InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "交货量"; text: root.doc ? (root.doc.header.delivery_qty || "") : ""; onEditingFinished: root.updateHeaderField("delivery_qty", text) }
-                                        InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "日期"; text: root.doc ? (root.doc.header.delivery_date || "") : ""; onEditingFinished: root.updateHeaderField("delivery_date", text) }
+                                        InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "交货量"; text: root.doc ? (root.doc.header.delivery_qty || "") : ""; onTextChanged: if (activeFocus) root.mutateHeaderInPlace("delivery_qty", text) }
+                                        InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "日期"; text: root.doc ? (root.doc.header.delivery_date || "") : ""; onTextChanged: if (activeFocus) root.mutateHeaderInPlace("delivery_date", text) }
                                     }
                                 }
 
@@ -624,24 +660,24 @@ Item {
                                     Text { text: "编制 / 日期"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
                                     RowLayout {
                                         spacing: 4
-                                        InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "编制"; text: root.doc ? (root.doc.header.author || "") : ""; onEditingFinished: root.updateHeaderField("author", text) }
-                                        InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "日期"; text: root.doc ? (root.doc.header.author_date || "") : ""; onEditingFinished: root.updateHeaderField("author_date", text) }
+                                        InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "编制"; text: root.doc ? (root.doc.header.author || "") : ""; onTextChanged: if (activeFocus) root.mutateHeaderInPlace("author", text) }
+                                        InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "日期"; text: root.doc ? (root.doc.header.author_date || "") : ""; onTextChanged: if (activeFocus) root.mutateHeaderInPlace("author_date", text) }
                                     }
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 3
                                     Text { text: "审核"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                                    InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; text: root.doc ? (root.doc.header.reviewer || "") : ""; onEditingFinished: root.updateHeaderField("reviewer", text) }
+                                    InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; text: root.doc ? (root.doc.header.reviewer || "") : ""; onTextChanged: if (activeFocus) root.mutateHeaderInPlace("reviewer", text) }
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 3
                                     Text { text: "核准"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                                    InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; text: root.doc ? (root.doc.header.approver || "") : ""; onEditingFinished: root.updateHeaderField("approver", text) }
+                                    InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; text: root.doc ? (root.doc.header.approver || "") : ""; onTextChanged: if (activeFocus) root.mutateHeaderInPlace("approver", text) }
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 3
                                     Text { text: "文件编号"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                                    InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; text: root.doc ? (root.doc.header.doc_code || "XYTD-QW-BD-68") : "XYTD-QW-BD-68"; onEditingFinished: root.updateHeaderField("doc_code", text) }
+                                    InputField { Layout.fillWidth: true; implicitHeight: 34; th: root.th; text: root.doc ? (root.doc.header.doc_code || "XYTD-QW-BD-68") : "XYTD-QW-BD-68"; onTextChanged: if (activeFocus) root.mutateHeaderInPlace("doc_code", text) }
                                 }
                             }
 
@@ -712,6 +748,12 @@ Item {
                                                 th: root.th
                                                 text: modelData.model_no || ""
                                                 placeholderText: "输入共用生产型号（如 2S43463A0）"
+                                                onTextChanged: {
+                                                    if (activeFocus && root.doc && root.doc.header && Array.isArray(root.doc.header.shared_models) && root.doc.header.shared_models[sIdx]) {
+                                                        root.doc.header.shared_models[sIdx].model_no = text.trim()
+                                                        root.docMutatedInPlace()
+                                                    }
+                                                }
                                                 onEditingFinished: if (text.trim() !== (modelData.model_no || "")) root.updateSharedModel(sIdx, "model_no", text)
                                             }
                                             InputField {
@@ -720,6 +762,12 @@ Item {
                                                 th: root.th
                                                 text: modelData.customer_name || ""
                                                 placeholderText: "对应客户名称（与主客户相同时可留空）"
+                                                onTextChanged: {
+                                                    if (activeFocus && root.doc && root.doc.header && Array.isArray(root.doc.header.shared_models) && root.doc.header.shared_models[sIdx]) {
+                                                        root.doc.header.shared_models[sIdx].customer_name = text.trim()
+                                                        root.docMutatedInPlace()
+                                                    }
+                                                }
                                                 onEditingFinished: if (text.trim() !== (modelData.customer_name || "")) root.updateSharedModel(sIdx, "customer_name", text)
                                             }
                                             AppButton {
@@ -883,27 +931,27 @@ Item {
                                             InputField {
                                                 Layout.preferredWidth: 110; implicitHeight: 30; th: root.th
                                                 text: modelData.spec_type || ""; placeholderText: "规格(卷料等)"
-                                                onEditingFinished: if (text !== (modelData.spec_type || "")) root.updateBomField(bIdx, "spec_type", text)
+                                                onTextChanged: if (activeFocus) root.mutateBomFieldInPlace(bIdx, "spec_type", text)
                                             }
                                             InputField {
                                                 Layout.preferredWidth: 100; implicitHeight: 30; th: root.th
                                                 text: modelData.thickness || ""; placeholderText: "厚度/型号"
-                                                onEditingFinished: if (text !== (modelData.thickness || "")) root.updateBomField(bIdx, "thickness", text)
+                                                onTextChanged: if (activeFocus) root.mutateBomFieldInPlace(bIdx, "thickness", text)
                                             }
                                             InputField {
                                                 Layout.preferredWidth: 180; implicitHeight: 30; th: root.th
                                                 text: modelData.panel_size || ""; placeholderText: "生产板/开料尺寸"
-                                                onEditingFinished: if (text !== (modelData.panel_size || "")) root.updateBomField(bIdx, "panel_size", text)
+                                                onTextChanged: if (activeFocus) root.mutateBomFieldInPlace(bIdx, "panel_size", text)
                                             }
                                             InputField {
                                                 Layout.preferredWidth: 180; implicitHeight: 30; th: root.th
                                                 text: modelData.unit_usage || ""; placeholderText: "单元数/PNL 或条数"
-                                                onEditingFinished: if (text !== (modelData.unit_usage || "")) root.updateBomField(bIdx, "unit_usage", text)
+                                                onTextChanged: if (activeFocus) root.mutateBomFieldInPlace(bIdx, "unit_usage", text)
                                             }
                                             InputField {
                                                 Layout.fillWidth: true; implicitHeight: 30; th: root.th
                                                 text: modelData.remark || ""; placeholderText: "备注"
-                                                onEditingFinished: if (text !== (modelData.remark || "")) root.updateBomField(bIdx, "remark", text)
+                                                onTextChanged: if (activeFocus) root.mutateBomFieldInPlace(bIdx, "remark", text)
                                             }
                                             Pill {
                                                 visible: !!modelData.has_lot_card
@@ -928,6 +976,7 @@ Item {
                 miApi: root.miApi
                 hostWidth: root.hostWidth
                 libraryData: root.libraryData
+                libraryCache: root.libraryCache
                 modelNo: root.inlineModels()
                 steps: (root.doc && Array.isArray(root.doc.process_steps)) ? root.doc.process_steps : []
                 onStepsChangedRequested: {
@@ -936,6 +985,7 @@ Item {
                     next.process_steps = nextSteps
                     root.docModified(next)
                 }
+                onStepsMutatedInPlace: root.docMutatedInPlace()
                 onToastRequested: root.toastRequested(message)
             }
 

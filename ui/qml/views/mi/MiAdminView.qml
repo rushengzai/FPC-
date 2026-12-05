@@ -44,6 +44,17 @@ Item {
     property var batchSelectedMap: ({})
     property int batchVersion: 0
 
+    // 原物料种类 / 下拉选项种类 弹窗态
+    property string editingMatTypeKey: ""
+    property bool editingMatTypeMulti: true
+    property bool editingMatTypeLot: false
+    property string pendingDeleteMatTypeKey: ""
+    property string pendingDeleteMatTypeName: ""
+    property string editingParamCatKey: ""
+    property bool editingParamCatBuiltin: false
+    property string pendingDeleteParamCatKey: ""
+    property string pendingDeleteParamCatLabel: ""
+
     // 新绑定行的下拉选定值
     property string newBindModuleId: ""
     property string newBindAnchorKey: ""
@@ -331,6 +342,65 @@ Item {
         return (byKey && Array.isArray(byKey[selectedParamKey])) ? byKey[selectedParamKey] : []
     }
 
+    function paramCategories() {
+        return (libraryCache && Array.isArray(libraryCache.paramCategories)) ? libraryCache.paramCategories : []
+    }
+
+    function currentParamCategory() {
+        var map = (libraryCache && libraryCache.paramCategoryByKey) ? libraryCache.paramCategoryByKey : null
+        return (map && map[selectedParamKey]) ? map[selectedParamKey] : null
+    }
+
+    function openMaterialTypeDialog(existing) {
+        if (existing) {
+            editingMatTypeKey = existing.key || ""
+            matTypeNameInput.text = existing.name || ""
+            editingMatTypeMulti = !!existing.allow_multiple
+            editingMatTypeLot = !!existing.has_lot_card
+            matTypePanelInput.text = existing.default_panel_size || ""
+            matTypeUsageInput.text = existing.default_unit_usage || ""
+        } else {
+            editingMatTypeKey = ""
+            matTypeNameInput.text = ""
+            editingMatTypeMulti = true
+            editingMatTypeLot = false
+            matTypePanelInput.text = ""
+            matTypeUsageInput.text = ""
+        }
+        materialTypeDialog.open()
+        matTypeNameInput.forceActiveFocus()
+    }
+
+    function openDeleteMaterialTypeDialog(existing) {
+        if (!existing || existing.key === "soft_board") return
+        pendingDeleteMatTypeKey = existing.key
+        pendingDeleteMatTypeName = existing.name || ""
+        deleteMatTypeDialog.open()
+    }
+
+    function openParamCatDialog(existing) {
+        if (existing) {
+            editingParamCatKey = existing.key || ""
+            editingParamCatBuiltin = !!existing.is_builtin
+            paramCatLabelInput.text = existing.label || ""
+            paramCatKeywordsInput.text = Array.isArray(existing.keywords) ? existing.keywords.join("、") : ""
+        } else {
+            editingParamCatKey = ""
+            editingParamCatBuiltin = false
+            paramCatLabelInput.text = ""
+            paramCatKeywordsInput.text = ""
+        }
+        paramCatDialog.open()
+        paramCatLabelInput.forceActiveFocus()
+    }
+
+    function openDeleteParamCatDialog(existing) {
+        if (!existing || existing.is_builtin) return
+        pendingDeleteParamCatKey = existing.key
+        pendingDeleteParamCatLabel = existing.label || ""
+        deleteParamCatDialog.open()
+    }
+
     function officialModules() {
         return (libraryCache && Array.isArray(libraryCache.officialModules)) ? libraryCache.officialModules : []
     }
@@ -386,6 +456,14 @@ Item {
             if (!mmap || !mmap[focusedMaterialId])
                 focusedMaterialId = ""
         }
+        var tmap = (libraryCache && libraryCache.materialTypeMap) ? libraryCache.materialTypeMap : null
+        var tlist = materialTypes()
+        if (tlist.length > 0 && (!tmap || !tmap[selectedTypeKey]))
+            switchMaterialType(tlist[0].key)
+        var cmap = (libraryCache && libraryCache.paramCategoryByKey) ? libraryCache.paramCategoryByKey : null
+        var clist = paramCategories()
+        if (clist.length > 0 && (!cmap || !cmap[selectedParamKey]))
+            selectedParamKey = clist[0].key
     }
 
     ColumnLayout {
@@ -459,13 +537,53 @@ Item {
                 Layout.fillWidth: true; Layout.fillHeight: true; spacing: root.th.gapM
 
                 Card {
-                    th: root.th; Layout.preferredWidth: 245; Layout.fillHeight: true
+                    th: root.th; Layout.preferredWidth: 260; Layout.fillHeight: true
                     ColumnLayout {
                         anchors.fill: parent; anchors.margins: root.th.gapM; spacing: root.th.gapS
                         RowLayout {
                             Layout.fillWidth: true; spacing: 6
                             Pill { th: root.th; kind: "ok"; label: "原物料管理"; interactive: true; active: root.selectedDictMode === "material"; onClicked: root.selectedDictMode = "material" }
                             Pill { th: root.th; kind: "info"; label: "常用下拉选项"; interactive: true; active: root.selectedDictMode === "param"; onClicked: root.selectedDictMode = "param" }
+                        }
+
+                        /* 原物料种类快捷操作栏 */
+                        RowLayout {
+                            visible: root.selectedDictMode === "material"
+                            Layout.fillWidth: true; spacing: 4
+                            AppButton {
+                                th: root.th; primary: true; Layout.fillWidth: true; implicitHeight: 30; text: "+ 新增材料种类"
+                                onClicked: root.openMaterialTypeDialog(null)
+                            }
+                            AppButton {
+                                visible: root.currentTypeObj() !== null
+                                th: root.th; implicitWidth: 42; implicitHeight: 30; text: "改"
+                                onClicked: root.openMaterialTypeDialog(root.currentTypeObj())
+                            }
+                            AppButton {
+                                visible: root.currentTypeObj() !== null && root.selectedTypeKey !== "soft_board"
+                                th: root.th; implicitWidth: 42; implicitHeight: 30; text: "删"
+                                onClicked: root.openDeleteMaterialTypeDialog(root.currentTypeObj())
+                            }
+                        }
+
+                        /* 常用下拉选项种类快捷操作栏 */
+                        RowLayout {
+                            visible: root.selectedDictMode === "param"
+                            Layout.fillWidth: true; spacing: 4
+                            AppButton {
+                                th: root.th; primary: true; Layout.fillWidth: true; implicitHeight: 30; text: "+ 新增下拉种类"
+                                onClicked: root.openParamCatDialog(null)
+                            }
+                            AppButton {
+                                visible: root.currentParamCategory() !== null
+                                th: root.th; implicitWidth: 42; implicitHeight: 30; text: "改"
+                                onClicked: root.openParamCatDialog(root.currentParamCategory())
+                            }
+                            AppButton {
+                                visible: root.currentParamCategory() !== null && !root.currentParamCategory().is_builtin
+                                th: root.th; implicitWidth: 42; implicitHeight: 30; text: "删"
+                                onClicked: root.openDeleteParamCatDialog(root.currentParamCategory())
+                            }
                         }
 
                         ListView {
@@ -475,6 +593,7 @@ Item {
                             model: root.materialTypes()
                             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                             delegate: Rectangle {
+                                id: matTypeRow
                                 property bool active: root.selectedTypeKey === modelData.key
                                 width: ListView.view.width - 4; implicitHeight: 42; radius: 8
                                 color: active ? root.th.brandSoft : (matTypeHover.containsMouse ? root.th.surfaceHover : root.th.surfaceSubtle)
@@ -483,8 +602,8 @@ Item {
                                 MouseArea { id: matTypeHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.switchMaterialType(modelData.key) }
                                 RowLayout {
                                     anchors { fill: parent; leftMargin: 12; rightMargin: 8 }
-                                    Text { Layout.fillWidth: true; text: modelData.name; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: active; elide: Text.ElideRight }
-                                    Text { text: modelData.allow_multiple ? "可多份" : "单份"; color: root.th.textTertiary; font.pixelSize: root.th.fsMicro }
+                                    Text { Layout.fillWidth: true; text: modelData.name; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: matTypeRow.active; elide: Text.ElideRight }
+                                    Text { text: modelData.key === "soft_board" ? "主基材" : (modelData.allow_multiple ? "可多份" : "单份"); color: root.th.textTertiary; font.pixelSize: root.th.fsMicro }
                                 }
                             }
                         }
@@ -493,23 +612,28 @@ Item {
                             visible: root.selectedDictMode === "param"
                             Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 4
                             boundsBehavior: Flickable.StopAtBounds
-                            model: [
-                                { key: "inks", label: "油墨型号" },
-                                { key: "immersion_gold", label: "沉镍金规格" },
-                                { key: "aux_third_ops", label: "辅料加工方式" },
-                                { key: "aux_files", label: "辅料文件 / 模具" },
-                                { key: "aux_orientations", label: "辅料加工朝向" },
-                                { key: "board_types", label: "产品板类选项" },
-                                { key: "customer_levels", label: "客户级别选项" }
-                            ]
+                            model: root.paramCategories()
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                             delegate: Rectangle {
+                                id: paramCatRow
                                 property bool active: root.selectedParamKey === modelData.key
-                                width: ListView.view.width - 4; implicitHeight: 40; radius: 8
+                                property bool hasKw: Array.isArray(modelData.keywords) && modelData.keywords.length > 0
+                                width: ListView.view.width - 4; implicitHeight: 44; radius: 8
                                 color: active ? root.th.brandSoft : (paramHover.containsMouse ? root.th.surfaceHover : root.th.surfaceSubtle)
                                 border.width: active ? 1.5 : 1
                                 border.color: active ? root.th.brand : root.th.border
                                 MouseArea { id: paramHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.selectedParamKey = modelData.key }
-                                Text { anchors { fill: parent; leftMargin: 12 } verticalAlignment: Text.AlignVCenter; text: modelData.label; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: active }
+                                ColumnLayout {
+                                    anchors { fill: parent; leftMargin: 12; rightMargin: 8; topMargin: 4; bottomMargin: 4 }
+                                    spacing: 1
+                                    Text { Layout.fillWidth: true; text: modelData.label || modelData.key; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall; font.bold: paramCatRow.active; elide: Text.ElideRight }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: paramCatRow.hasKw ? ("关键词：" + modelData.keywords.join(" / ")) : (modelData.is_builtin ? "固定字段下拉" : "未设触发关键词")
+                                        color: paramCatRow.hasKw ? root.th.okFg : root.th.textTertiary
+                                        font.family: root.th.fontFamily; font.pixelSize: root.th.fsMicro; elide: Text.ElideRight
+                                    }
+                                }
                             }
                         }
                     }
@@ -653,6 +777,49 @@ Item {
                                         if (res.ok) root.toastRequested("已绑定自动加入工序")
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    /* 选中常用下拉选项时，顶部展示该种类的触发关键词与配置入口 */
+                    Card {
+                        th: root.th
+                        visible: root.selectedDictMode === "param" && root.currentParamCategory() !== null
+                        Layout.fillWidth: true
+                        implicitHeight: paramMetaRow.implicitHeight + root.th.gapL * 2
+
+                        RowLayout {
+                            id: paramMetaRow
+                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: root.th.gapL }
+                            spacing: root.th.gapS
+                            ColumnLayout {
+                                Layout.fillWidth: true; spacing: 3
+                                RowLayout {
+                                    spacing: 8
+                                    Text {
+                                        text: root.currentParamCategory() ? (root.currentParamCategory().label || "") : ""
+                                        color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: true
+                                    }
+                                    Pill {
+                                        visible: !!(root.currentParamCategory() && root.currentParamCategory().is_builtin)
+                                        th: root.th; kind: "info"; label: "系统内置"
+                                    }
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: {
+                                        var c = root.currentParamCategory()
+                                        var kws = (c && Array.isArray(c.keywords)) ? c.keywords : []
+                                        return kws.length > 0
+                                               ? ("写流程卡时，工序名称或说明里包含【" + kws.join(" / ") + "】将自动弹出下方选项供一键选择")
+                                               : "未设置触发关键词（仅用于固定表头或辅料下拉；点右侧可添加关键词让主件流程也能自动弹出）"
+                                    }
+                                    color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; elide: Text.ElideRight
+                                }
+                            }
+                            AppButton {
+                                th: root.th; implicitWidth: 118; implicitHeight: 32; text: "改名称 / 关键词"
+                                onClicked: root.openParamCatDialog(root.currentParamCategory())
                             }
                         }
                     }
@@ -1248,6 +1415,191 @@ Item {
                         if (res.ok) {
                             batchGroupDialog.close()
                             root.toastRequested("已将 " + ids.length + " 个材料" + (gid ? ("移入「" + root.groupName(gid) + "」分组") : "移回未分组"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---- 新增 / 编辑原物料种类弹窗 ---- */
+    ModalDialog {
+        id: materialTypeDialog
+        th: root.th; hostWidth: root.hostWidth; preferredWidth: 460
+        contentItem: ColumnLayout {
+            spacing: root.th.gapM
+            Text {
+                text: root.editingMatTypeKey ? "编辑原物料种类" : "新增原物料种类"
+                color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true
+            }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 4
+                Text { text: "材料种类名称 *"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
+                InputField { id: matTypeNameInput; Layout.fillWidth: true; th: root.th; placeholderText: "如：导电胶 / 铝片补强 / 离型膜" }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: root.th.gapL
+                ToggleField {
+                    th: root.th
+                    enabled: root.editingMatTypeKey !== "soft_board"
+                    checked: root.editingMatTypeMulti
+                    valueText: checked ? "允许选多份（如补强1/2）" : "仅限单份"
+                    onToggled: root.editingMatTypeMulti = checked
+                }
+                ToggleField {
+                    th: root.th
+                    checked: root.editingMatTypeLot
+                    valueText: checked ? "自动出辅料 LOT 卡" : "仅写入 BOM"
+                    onToggled: root.editingMatTypeLot = checked
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: root.th.gapS
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 4
+                    Text { text: "默认生产板/开料尺寸（选填）"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
+                    InputField { id: matTypePanelInput; Layout.fillWidth: true; th: root.th; placeholderText: "如：外购 或 250*255mm" }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 4
+                    Text { text: "默认单元数/用量（选填）"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
+                    InputField { id: matTypeUsageInput; Layout.fillWidth: true; th: root.th; placeholderText: "如：一张板共需4条" }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: root.th.gapS
+                Item { Layout.fillWidth: true }
+                AppButton { th: root.th; text: "取消"; onClicked: materialTypeDialog.close() }
+                AppButton {
+                    th: root.th; primary: true; text: root.editingMatTypeKey ? "保存修改" : "创建种类"
+                    onClicked: {
+                        var tName = matTypeNameInput.text.trim()
+                        if (!tName) { root.toastRequested("请先填写材料种类名称"); return }
+                        if (!root.miApi) return
+                        var old = root.editingMatTypeKey ? root.currentTypeObj() : null
+                        var payload = old ? root.deepClone(old) : {
+                            key: "", default_count: 0, default_third_op: "", default_file_pattern: "",
+                            default_single_file: "", default_orientation: "", default_pi_ad: "",
+                            default_third_steps: [], sort_order: (root.materialTypes().length + 1) * 10
+                        }
+                        payload.name = tName
+                        payload.allow_multiple = root.editingMatTypeKey === "soft_board" ? false : root.editingMatTypeMulti
+                        payload.has_lot_card = root.editingMatTypeLot
+                        payload.default_panel_size = matTypePanelInput.text.trim()
+                        payload.default_unit_usage = matTypeUsageInput.text.trim()
+                        var res = root.callApi(root.miApi.saveMaterialType(JSON.stringify(payload)))
+                        if (res.ok && res.data) {
+                            materialTypeDialog.close()
+                            root.switchMaterialType(res.data.key)
+                            root.toastRequested(root.editingMatTypeKey ? ("已更新材料种类「" + tName + "」") : ("已新增材料种类「" + tName + "」"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---- 删除原物料种类确认弹窗 ---- */
+    ModalDialog {
+        id: deleteMatTypeDialog
+        th: root.th; hostWidth: root.hostWidth; preferredWidth: 440
+        contentItem: ColumnLayout {
+            spacing: root.th.gapM
+            Text { text: "确认删除原物料种类「" + root.pendingDeleteMatTypeName + "」？"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true }
+            Text { Layout.fillWidth: true; text: "删除后，该种类下的分组、标准型号与自动加工序规则将一并移除；已保存的历史 MI 单据不受影响。"; color: root.th.warnFg; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall; wrapMode: Text.WordWrap }
+            RowLayout {
+                Layout.fillWidth: true; spacing: root.th.gapS
+                Item { Layout.fillWidth: true }
+                AppButton { th: root.th; text: "取消"; onClicked: deleteMatTypeDialog.close() }
+                AppButton {
+                    th: root.th; primary: true; text: "确认删除"
+                    onClicked: {
+                        if (!root.miApi || !root.pendingDeleteMatTypeKey) return
+                        var res = root.callApi(root.miApi.deleteMaterialType(root.pendingDeleteMatTypeKey))
+                        if (res.ok) {
+                            deleteMatTypeDialog.close()
+                            root.toastRequested("已删除材料种类「" + root.pendingDeleteMatTypeName + "」")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---- 新增 / 编辑下拉选项种类弹窗 ---- */
+    ModalDialog {
+        id: paramCatDialog
+        th: root.th; hostWidth: root.hostWidth; preferredWidth: 480
+        contentItem: ColumnLayout {
+            spacing: root.th.gapM
+            Text {
+                text: root.editingParamCatKey ? "修改下拉选项种类" : "新增下拉选项种类"
+                color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true
+            }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 4
+                Text { text: "种类名称 *"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
+                InputField { id: paramCatLabelInput; Layout.fillWidth: true; th: root.th; placeholderText: "如：压合条件 / 烘烤参数 / 丝印字符颜色" }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 4
+                Text { text: "自动弹出下拉的触发关键词（多个用顿号或逗号隔开，选填）"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
+                InputField { id: paramCatKeywordsInput; Layout.fillWidth: true; th: root.th; placeholderText: "如：油墨、丝印、绿油、黑油" }
+                Text {
+                    Layout.fillWidth: true
+                    text: "写流程卡时，只要某道工序的名称或说明里包含这里任意一个关键词，系统就会自动给出这组下拉选项供工程师一键选取。"
+                    color: root.th.textTertiary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; wrapMode: Text.WordWrap
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: root.th.gapS
+                Item { Layout.fillWidth: true }
+                AppButton { th: root.th; text: "取消"; onClicked: paramCatDialog.close() }
+                AppButton {
+                    th: root.th; primary: true; text: root.editingParamCatKey ? "保存修改" : "创建种类"
+                    onClicked: {
+                        var lbl = paramCatLabelInput.text.trim()
+                        if (!lbl) { root.toastRequested("请先填写下拉种类名称"); return }
+                        if (!root.miApi) return
+                        var old = root.editingParamCatKey ? root.currentParamCategory() : null
+                        var res = root.callApi(root.miApi.saveParamDictCategory(JSON.stringify({
+                            key: root.editingParamCatKey,
+                            label: lbl,
+                            keywords: paramCatKeywordsInput.text.trim(),
+                            is_builtin: root.editingParamCatBuiltin,
+                            sort_order: old ? (old.sort_order || 10) : ((root.paramCategories().length + 1) * 10)
+                        })))
+                        if (res.ok && res.data) {
+                            paramCatDialog.close()
+                            root.selectedParamKey = res.data.key
+                            root.toastRequested(root.editingParamCatKey ? ("已保存「" + lbl + "」设置") : ("已新增下拉种类「" + lbl + "」"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---- 删除自定义下拉种类确认弹窗 ---- */
+    ModalDialog {
+        id: deleteParamCatDialog
+        th: root.th; hostWidth: root.hostWidth; preferredWidth: 420
+        contentItem: ColumnLayout {
+            spacing: root.th.gapM
+            Text { text: "确认删除下拉种类「" + root.pendingDeleteParamCatLabel + "」？"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true }
+            Text { Layout.fillWidth: true; text: "删除后该种类下的所有下拉选项也将一起清除，已保存的历史 MI 单据不受影响。"; color: root.th.warnFg; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall; wrapMode: Text.WordWrap }
+            RowLayout {
+                Layout.fillWidth: true; spacing: root.th.gapS
+                Item { Layout.fillWidth: true }
+                AppButton { th: root.th; text: "取消"; onClicked: deleteParamCatDialog.close() }
+                AppButton {
+                    th: root.th; primary: true; text: "确认删除"
+                    onClicked: {
+                        if (!root.miApi || !root.pendingDeleteParamCatKey) return
+                        var res = root.callApi(root.miApi.deleteParamDictCategory(root.pendingDeleteParamCatKey))
+                        if (res.ok) {
+                            deleteParamCatDialog.close()
+                            root.toastRequested("已删除下拉种类「" + root.pendingDeleteParamCatLabel + "」")
                         }
                     }
                 }

@@ -35,6 +35,9 @@ Item {
         bindingCountByType: {},
         bindingCountByGroup: {},
         bindingCountByMaterial: {},
+        paramCategories: [],
+        paramCategoryByKey: {},
+        keywordParamCategories: [],
         paramItemsByKey: {}
     })
     property var documentsList: []
@@ -164,6 +167,25 @@ Item {
             paramItemsByKey[pk].push(pitems[p])
         }
 
+        var paramCategories = Array.isArray(data.param_dict_categories) ? data.param_dict_categories : []
+        var paramCategoryByKey = {}
+        var keywordParamCategories = []
+        var paramDicts = (data.param_dicts && typeof data.param_dicts === "object") ? data.param_dicts : {}
+        for (var pc = 0; pc < paramCategories.length; pc++) {
+            var cat = paramCategories[pc]
+            paramCategoryByKey[cat.key] = cat
+            var kws = Array.isArray(cat.keywords) ? cat.keywords : []
+            var opts = Array.isArray(paramDicts[cat.key]) ? paramDicts[cat.key] : []
+            if (kws.length > 0 && opts.length > 0) {
+                keywordParamCategories.push({
+                    key: cat.key,
+                    label: cat.label || cat.key,
+                    keywords: kws,
+                    options: opts
+                })
+            }
+        }
+
         return {
             officialModules: officialModules,
             moduleNameMap: moduleNameMap,
@@ -181,6 +203,9 @@ Item {
             bindingCountByType: bindingCountByType,
             bindingCountByGroup: bindingCountByGroup,
             bindingCountByMaterial: bindingCountByMaterial,
+            paramCategories: paramCategories,
+            paramCategoryByKey: paramCategoryByKey,
+            keywordParamCategories: keywordParamCategories,
             paramItemsByKey: paramItemsByKey
         }
     }
@@ -345,6 +370,7 @@ Item {
                 root.currentDoc = updatedDoc
                 root.docDirty = true
             }
+            onDocMutatedInPlace: root.docDirty = true
             onRequestBack: {
                 root.viewMode = "list"
                 root.refreshDocuments()
