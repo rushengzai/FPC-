@@ -1018,6 +1018,7 @@ Item {
                 th: root.th
                 miApi: root.miApi
                 hostWidth: root.hostWidth
+                hostHeight: root.hostHeight
                 libraryData: root.libraryData
                 libraryCache: root.libraryCache
                 modelNo: root.inlineModels()

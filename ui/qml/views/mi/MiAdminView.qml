@@ -2,6 +2,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../../components"
+import "MiAlignUtil.js" as AlignUtil
 
 /* 管理端工作台（3 页签极简重构版）：
    1. 材料与自动加工序（原物料型号 + 选它自动加哪套工序，原地一页闭环）
@@ -53,6 +54,7 @@ Item {
     property string editingParamCatKey: ""
     property bool editingParamCatBuiltin: false
     property string pendingDeleteParamCatKey: ""
+    property int adminDescEditStepIdx: -1
     property string pendingDeleteParamCatLabel: ""
 
     // 新绑定行的下拉选定值
@@ -395,10 +397,67 @@ Item {
     }
 
     function openDeleteParamCatDialog(existing) {
-        if (!existing || existing.is_builtin) return
+        if (!existing) return
         pendingDeleteParamCatKey = existing.key
         pendingDeleteParamCatLabel = existing.label || ""
         deleteParamCatDialog.open()
+    }
+
+    function matchedKeywordCategories(stepName, stepDesc) {
+        var cats = (libraryCache && Array.isArray(libraryCache.keywordParamCategories))
+                   ? libraryCache.keywordParamCategories : []
+        if (cats.length === 0) return []
+        var hay = (String(stepName || "") + " " + String(stepDesc || "")).toLowerCase()
+        if (!hay.trim()) return []
+        var out = []
+        for (var i = 0; i < cats.length; i++) {
+            var cat = cats[i]
+            var kws = Array.isArray(cat.keywords) ? cat.keywords : []
+            for (var j = 0; j < kws.length; j++) {
+                var kw = String(kws[j] || "").trim().toLowerCase()
+                if (kw && hay.indexOf(kw) !== -1) { out.push(cat); break }
+            }
+        }
+        return out
+    }
+
+    function applyAdminStepInlineAlign(sIdx, textAreaItem, targetAlign) {
+        if (!Array.isArray(root.editingModSteps) || sIdx < 0 || sIdx >= root.editingModSteps.length || !textAreaItem)
+            return
+        var fullText = textAreaItem.text || ""
+        if (!fullText.trim()) {
+            root.toastRequested("请先输入工艺说明文字再设置对齐")
+            return
+        }
+        var s = textAreaItem.selectionStart
+        var e = textAreaItem.selectionEnd
+        if (e <= s && textAreaItem.lastSelEnd > textAreaItem.lastSelStart && textAreaItem.lastSelEnd <= fullText.length) {
+            s = textAreaItem.lastSelStart
+            e = textAreaItem.lastSelEnd
+        }
+        var next = root.deepClone(root.editingModSteps)
+        next[sIdx].description = fullText
+        next[sIdx].desc_segments = AlignUtil.applySelectionAlign(fullText, next[sIdx].desc_segments, s, e, targetAlign)
+        root.editingModSteps = next
+    }
+
+    function openAdminDescEditor(sIdx, startFullScreen) {
+        if (!Array.isArray(root.editingModSteps) || sIdx < 0 || sIdx >= root.editingModSteps.length)
+            return
+        var st = root.editingModSteps[sIdx]
+        root.adminDescEditStepIdx = sIdx
+        var title = "编辑第 " + (sIdx + 1) + " 道工序「" + (st.name || "未命名") + "」工艺说明"
+        var cats = root.matchedKeywordCategories(st.name, st.description)
+        adminDescEditorDialog.openEditor(title, st.description || "", st.desc_segments || [], cats, !!startFullScreen)
+    }
+
+    function moveAdminModStep(sIdx, delta) {
+        var nextIdx = sIdx + delta
+        if (nextIdx < 0 || nextIdx >= root.editingModSteps.length) return
+        var arr = root.deepClone(root.editingModSteps)
+        var item = arr.splice(sIdx, 1)[0]
+        arr.splice(nextIdx, 0, item)
+        root.editingModSteps = arr
     }
 
     function officialModules() {
@@ -435,7 +494,7 @@ Item {
             modNameField.text = ""
             modCatField.text = "常用工序"
             editingModSteps = [{
-                name: "", anchor_key: "", description: "", model_placeholder: false,
+                name: "", anchor_key: "", description: "", desc_segments: [], model_placeholder: false,
                 file_suffix: "", extra_param: "", remark: "", sub_rows: []
             }]
         }
@@ -464,6 +523,8 @@ Item {
         var clist = paramCategories()
         if (clist.length > 0 && (!cmap || !cmap[selectedParamKey]))
             selectedParamKey = clist[0].key
+        else if (clist.length === 0)
+            selectedParamKey = ""
     }
 
     ColumnLayout {
@@ -580,7 +641,7 @@ Item {
                                 onClicked: root.openParamCatDialog(root.currentParamCategory())
                             }
                             AppButton {
-                                visible: root.currentParamCategory() !== null && !root.currentParamCategory().is_builtin
+                                visible: root.currentParamCategory() !== null
                                 th: root.th; implicitWidth: 42; implicitHeight: 30; text: "删"
                                 onClicked: root.openDeleteParamCatDialog(root.currentParamCategory())
                             }
@@ -820,6 +881,10 @@ Item {
                             AppButton {
                                 th: root.th; implicitWidth: 118; implicitHeight: 32; text: "改名称 / 关键词"
                                 onClicked: root.openParamCatDialog(root.currentParamCategory())
+                            }
+                            AppButton {
+                                th: root.th; implicitWidth: 84; implicitHeight: 32; text: "删除种类"
+                                onClicked: root.openDeleteParamCatDialog(root.currentParamCategory())
                             }
                         }
                     }
@@ -1100,13 +1165,17 @@ Item {
         }
     }
 
-    /* ---- 标准工序模块编辑器弹窗 ---- */
+    /* ---- 标准工序模块编辑器弹窗（与客户端主件流程对齐：宽屏多行 + 选中对齐 + 全屏写） ---- */
     ModalDialog {
         id: officialModuleDialog
-        th: root.th; hostWidth: root.hostWidth; preferredWidth: 760
+        th: root.th; hostWidth: root.hostWidth; preferredWidth: Math.min(980, Math.max(760, root.hostWidth - 60))
         contentItem: ColumnLayout {
             spacing: root.th.gapM
-            Text { text: root.editingModId ? "编辑标准工序模块" : "新建标准工序模块"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true }
+            RowLayout {
+                Layout.fillWidth: true
+                Text { Layout.fillWidth: true; text: root.editingModId ? "编辑标准工序模块" : "新建标准工序模块"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true }
+                AppButton { th: root.th; implicitWidth: 64; implicitHeight: 30; text: "关闭"; onClicked: officialModuleDialog.close() }
+            }
             RowLayout {
                 Layout.fillWidth: true; spacing: root.th.gapS
                 ColumnLayout {
@@ -1115,67 +1184,195 @@ Item {
                     InputField { id: modNameField; Layout.fillWidth: true; th: root.th; placeholderText: "如：贴PI补强套装 或 等离子清洗" }
                 }
                 ColumnLayout {
-                    Layout.preferredWidth: 180; spacing: 4
+                    Layout.preferredWidth: 200; spacing: 4
                     Text { text: "所属分组"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
                     InputField { id: modCatField; Layout.fillWidth: true; th: root.th; placeholderText: "如：补强与辅料" }
                 }
             }
             RowLayout {
                 Layout.fillWidth: true
-                Text { Layout.fillWidth: true; text: "包含的工序列表（可点右侧“+ 加一道工序”组成套装）"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
+                Text { Layout.fillWidth: true; text: "包含的工序列表（支持多行直接输入、选中文字设左/右对齐，或点「全屏」大屏专注编写）"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
                 AppButton {
                     th: root.th; implicitWidth: 112; implicitHeight: 30; text: "+ 加一道工序"
                     onClicked: {
                         var arr = root.deepClone(root.editingModSteps)
-                        arr.push({ name: "", anchor_key: "", description: "", model_placeholder: false, file_suffix: "", extra_param: "", remark: "", sub_rows: [] })
+                        arr.push({ name: "", anchor_key: "", description: "", desc_segments: [], model_placeholder: false, file_suffix: "", extra_param: "", remark: "", sub_rows: [] })
                         root.editingModSteps = arr
                     }
                 }
             }
-            RowLayout {
-                Layout.fillWidth: true; spacing: 6
-                Text { Layout.preferredWidth: 120; text: "工序名称"; color: root.th.textTertiary; font.pixelSize: root.th.fsCaption }
-                Text { Layout.fillWidth: true; text: "工艺说明 / 默认参数"; color: root.th.textTertiary; font.pixelSize: root.th.fsCaption }
-                Text { Layout.preferredWidth: 96; text: "附带文件后缀"; color: root.th.textTertiary; font.pixelSize: root.th.fsCaption }
-                Text { Layout.preferredWidth: 112; text: "自动填生产型号"; color: root.th.textTertiary; font.pixelSize: root.th.fsCaption }
-                Text { Layout.preferredWidth: 46; text: "操作"; color: root.th.textTertiary; font.pixelSize: root.th.fsCaption }
-            }
             Flickable {
-                Layout.fillWidth: true; Layout.preferredHeight: 260
+                Layout.fillWidth: true; Layout.preferredHeight: Math.min(440, Math.max(280, root.hostHeight - 320))
                 contentWidth: width; contentHeight: offModStepsCol.implicitHeight; clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                 ColumnLayout {
-                    id: offModStepsCol; width: parent.width - 8; spacing: 8
+                    id: offModStepsCol; width: parent.width - 10; spacing: 10
                     Repeater {
                         model: root.editingModSteps
-                        delegate: RowLayout {
+                        delegate: Rectangle {
+                            id: adminStepCard
                             property int sIdx: index
-                            Layout.fillWidth: true; spacing: 6
-                            InputField {
-                                Layout.preferredWidth: 120; implicitHeight: 36; th: root.th
-                                text: modelData.name || ""; placeholderText: "如 钻孔"
-                                onEditingFinished: { var a = root.deepClone(root.editingModSteps); a[sIdx].name = text; root.editingModSteps = a }
-                            }
-                            InputField {
-                                Layout.fillWidth: true; implicitHeight: 36; th: root.th
-                                text: modelData.description || ""; placeholderText: "填写默认工艺要求"
-                                onEditingFinished: { var a = root.deepClone(root.editingModSteps); a[sIdx].description = text; root.editingModSteps = a }
-                            }
-                            InputField {
-                                Layout.preferredWidth: 96; implicitHeight: 36; th: root.th
-                                text: modelData.file_suffix || ""; placeholderText: "如 F01.DRL"
-                                onEditingFinished: { var a = root.deepClone(root.editingModSteps); a[sIdx].file_suffix = text; root.editingModSteps = a }
-                            }
-                            ToggleField {
-                                Layout.preferredWidth: 112
-                                th: root.th
-                                checked: !!modelData.model_placeholder; valueText: checked ? "自动带" : "不带"
-                                onToggled: { var a = root.deepClone(root.editingModSteps); a[sIdx].model_placeholder = checked; root.editingModSteps = a }
-                            }
-                            AppButton {
-                                th: root.th; implicitWidth: 46; implicitHeight: 34; text: "删"; enabled: root.editingModSteps.length > 1
-                                onClicked: { var a = root.deepClone(root.editingModSteps); a.splice(sIdx, 1); root.editingModSteps = a }
+                            property var descPreview: AlignUtil.previewGroups(modelData.description || "", modelData.desc_segments || [])
+                            Layout.fillWidth: true
+                            implicitHeight: adminStepCol.implicitHeight + 20
+                            radius: root.th.radiusControl
+                            color: root.th.surfaceSubtle
+                            border.width: 1
+                            border.color: root.th.border
+
+                            ColumnLayout {
+                                id: adminStepCol
+                                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                                spacing: 8
+
+                                /* 第 1 行：序号 / 工序名 / 带型号 / 文件后缀 / 参数规格 / 排序删 */
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Rectangle {
+                                        implicitWidth: 28; implicitHeight: 34; radius: 6
+                                        color: root.th.surface; border.width: 1; border.color: root.th.border
+                                        Text { anchors.centerIn: parent; text: String(adminStepCard.sIdx + 1); color: root.th.brand; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall; font.bold: true }
+                                    }
+                                    InputField {
+                                        Layout.preferredWidth: 140; implicitHeight: 34; th: root.th
+                                        text: modelData.name || ""; placeholderText: "工序名称（如 贴钢片补强）"
+                                        onTextChanged: if (activeFocus && root.editingModSteps[adminStepCard.sIdx]) root.editingModSteps[adminStepCard.sIdx].name = text
+                                    }
+                                    ToggleField {
+                                        th: root.th
+                                        checked: !!modelData.model_placeholder; valueText: "带型号"
+                                        onToggled: {
+                                            var a = root.deepClone(root.editingModSteps)
+                                            a[adminStepCard.sIdx].model_placeholder = checked
+                                            root.editingModSteps = a
+                                        }
+                                    }
+                                    InputField {
+                                        Layout.preferredWidth: 112; implicitHeight: 34; th: root.th
+                                        text: modelData.file_suffix || ""; placeholderText: "文件/层别"
+                                        onTextChanged: if (activeFocus && root.editingModSteps[adminStepCard.sIdx]) root.editingModSteps[adminStepCard.sIdx].file_suffix = text
+                                    }
+                                    InputField {
+                                        Layout.fillWidth: true; implicitHeight: 34; th: root.th
+                                        text: modelData.extra_param || ""; placeholderText: "关键参数/规格（如 最小孔径）"
+                                        onTextChanged: if (activeFocus && root.editingModSteps[adminStepCard.sIdx]) root.editingModSteps[adminStepCard.sIdx].extra_param = text
+                                    }
+                                    AppButton {
+                                        th: root.th; implicitWidth: 30; implicitHeight: 30; text: "↑"
+                                        enabled: adminStepCard.sIdx > 0
+                                        onClicked: root.moveAdminModStep(adminStepCard.sIdx, -1)
+                                    }
+                                    AppButton {
+                                        th: root.th; implicitWidth: 30; implicitHeight: 30; text: "↓"
+                                        enabled: adminStepCard.sIdx < root.editingModSteps.length - 1
+                                        onClicked: root.moveAdminModStep(adminStepCard.sIdx, 1)
+                                    }
+                                    AppButton {
+                                        th: root.th; implicitWidth: 44; implicitHeight: 30; text: "删"; enabled: root.editingModSteps.length > 1
+                                        onClicked: { var a = root.deepClone(root.editingModSteps); a.splice(adminStepCard.sIdx, 1); root.editingModSteps = a }
+                                    }
+                                }
+
+                                /* 第 2 行：全宽多行自适应工艺说明 + 选中对齐快捷钮 + 全屏编辑 */
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        implicitHeight: Math.max(44, Math.min(140, adminDescArea.contentHeight + 14))
+                                        radius: root.th.radiusControl
+                                        color: root.th.surface
+                                        border.width: adminDescArea.activeFocus ? 2 : 1
+                                        border.color: adminDescArea.activeFocus ? root.th.brand : root.th.borderStrong
+                                        Flickable {
+                                            anchors.fill: parent; anchors.margins: 2; clip: true
+                                            contentWidth: width; contentHeight: adminDescArea.contentHeight + 10
+                                            boundsBehavior: Flickable.StopAtBounds
+                                            interactive: contentHeight > height
+                                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                            TextArea {
+                                                id: adminDescArea
+                                                property int lastSelStart: 0
+                                                property int lastSelEnd: 0
+                                                width: parent.width
+                                                text: modelData.description || ""
+                                                placeholderText: "填写默认工艺说明（支持回车多行，拖选文字点右侧 左/右 对齐，未选中默认居中；点「全屏」大框编辑）"
+                                                placeholderTextColor: root.th.textTertiary
+                                                color: root.th.textPrimary
+                                                font.family: root.th.fontFamily
+                                                font.pixelSize: root.th.fsBodySmall
+                                                wrapMode: TextEdit.Wrap
+                                                selectByMouse: true
+                                                leftPadding: 10; rightPadding: 10; topPadding: 6; bottomPadding: 6
+                                                background: null
+                                                onSelectionStartChanged: if (selectionEnd > selectionStart) { lastSelStart = selectionStart; lastSelEnd = selectionEnd }
+                                                onSelectionEndChanged: if (selectionEnd > selectionStart) { lastSelStart = selectionStart; lastSelEnd = selectionEnd }
+                                                onTextChanged: {
+                                                    if (activeFocus && root.editingModSteps[adminStepCard.sIdx]) {
+                                                        var curStep = root.editingModSteps[adminStepCard.sIdx]
+                                                        var oldTxt = String(curStep.description || "")
+                                                        if (Array.isArray(curStep.desc_segments) && curStep.desc_segments.length > 0)
+                                                            curStep.desc_segments = AlignUtil.syncSegmentsOnTextEdit(oldTxt, text, curStep.desc_segments)
+                                                        curStep.description = text
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    RowLayout {
+                                        Layout.alignment: Qt.AlignTop
+                                        spacing: 4
+                                        Rectangle {
+                                            implicitWidth: 32; implicitHeight: 36; radius: 6
+                                            color: maAdmL.containsMouse ? root.th.brandSoft : root.th.surface
+                                            border.width: 1; border.color: maAdmL.containsMouse ? root.th.brand : root.th.borderStrong
+                                            Text { anchors.centerIn: parent; text: "左"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
+                                            MouseArea { id: maAdmL; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: root.applyAdminStepInlineAlign(adminStepCard.sIdx, adminDescArea, "left") }
+                                        }
+                                        Rectangle {
+                                            implicitWidth: 32; implicitHeight: 36; radius: 6
+                                            color: maAdmC.containsMouse ? root.th.brandSoft : root.th.surface
+                                            border.width: 1; border.color: maAdmC.containsMouse ? root.th.brand : root.th.borderStrong
+                                            Text { anchors.centerIn: parent; text: "中"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
+                                            MouseArea { id: maAdmC; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: root.applyAdminStepInlineAlign(adminStepCard.sIdx, adminDescArea, "center") }
+                                        }
+                                        Rectangle {
+                                            implicitWidth: 32; implicitHeight: 36; radius: 6
+                                            color: maAdmR.containsMouse ? root.th.brandSoft : root.th.surface
+                                            border.width: 1; border.color: maAdmR.containsMouse ? root.th.brand : root.th.borderStrong
+                                            Text { anchors.centerIn: parent; text: "右"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
+                                            MouseArea { id: maAdmR; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: root.applyAdminStepInlineAlign(adminStepCard.sIdx, adminDescArea, "right") }
+                                        }
+                                        AppButton {
+                                            th: root.th; implicitWidth: 58; implicitHeight: 36; text: "全屏"
+                                            onClicked: root.openAdminDescEditor(adminStepCard.sIdx, false)
+                                        }
+                                    }
+                                }
+
+                                /* 自定义对齐实时并排预览条 */
+                                Rectangle {
+                                    visible: adminStepCard.descPreview.hasCustom
+                                    Layout.fillWidth: true
+                                    implicitHeight: Math.max(30, admPrevRow.implicitHeight + 10)
+                                    radius: 4; color: "#FFFFFF"; border.width: 1; border.color: root.th.brand
+                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.openAdminDescEditor(adminStepCard.sIdx, false) }
+                                    RowLayout {
+                                        id: admPrevRow
+                                        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 8; rightMargin: 8 }
+                                        spacing: 8
+                                        Text { visible: adminStepCard.descPreview.left !== ""; Layout.fillWidth: true; text: adminStepCard.descPreview.left; color: "#111111"; font.family: "SimSun"; font.pixelSize: 12; horizontalAlignment: Text.AlignLeft; wrapMode: Text.WordWrap }
+                                        Text { visible: adminStepCard.descPreview.center !== ""; Layout.fillWidth: true; text: adminStepCard.descPreview.center; color: "#111111"; font.family: "SimSun"; font.pixelSize: 12; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap }
+                                        Text { visible: adminStepCard.descPreview.right !== ""; Layout.fillWidth: true; text: adminStepCard.descPreview.right; color: "#111111"; font.family: "SimSun"; font.pixelSize: 12; horizontalAlignment: Text.AlignRight; wrapMode: Text.WordWrap }
+                                    }
+                                }
+
+                                /* 第 3 行：默认备注栏 */
+                                InputField {
+                                    Layout.fillWidth: true; implicitHeight: 30; th: root.th
+                                    text: modelData.remark || ""; placeholderText: "默认备注（选填，导出显示在最右侧「备注」列，如：合格标签可手写）"
+                                    onTextChanged: if (activeFocus && root.editingModSteps[adminStepCard.sIdx]) root.editingModSteps[adminStepCard.sIdx].remark = text
+                                }
                             }
                         }
                     }
@@ -1206,6 +1403,22 @@ Item {
                         if (res.ok) { officialModuleDialog.close(); root.toastRequested("已保存标准工序模块：" + mName) }
                     }
                 }
+            }
+        }
+    }
+
+    /* ---- 管理端共用全屏工艺说明编辑器弹窗 ---- */
+    MiDescEditorDialog {
+        id: adminDescEditorDialog
+        th: root.th
+        hostWidth: root.hostWidth
+        hostHeight: root.hostHeight
+        onSaved: {
+            if (root.adminDescEditStepIdx >= 0 && root.adminDescEditStepIdx < root.editingModSteps.length) {
+                var arr = root.deepClone(root.editingModSteps)
+                arr[root.adminDescEditStepIdx].description = description
+                arr[root.adminDescEditStepIdx].desc_segments = descSegments
+                root.editingModSteps = arr
             }
         }
     }
