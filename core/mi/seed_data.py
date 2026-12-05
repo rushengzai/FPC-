@@ -6,6 +6,7 @@ from .models import normalize_record
 
 
 LIBRARY_VERSION = "seed-1.0"
+PACK_LABEL_REMARK = "合格标签可手写"
 
 
 def _material_type(key, name, order, *, multiple=True, default_count=0, lot=False,
@@ -558,7 +559,7 @@ _MODULES = [
     ("fqc", "FQC", "检验与交付", [_step("fqc", "FQC")]),
     ("fqa", "FQA", "检验与交付", [_step("fqa", "FQA")]),
     ("pack", "包装入库", "检验与交付", [
-        _step("pack", "包装入库", "连片出货+真空", extra="合格标签可手写"),
+        _step("pack", "包装入库", "连片出货+真空", remark=PACK_LABEL_REMARK),
     ]),
 ]
 OFFICIAL_MODULES = [

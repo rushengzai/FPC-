@@ -185,6 +185,28 @@ class TestMiStorage(unittest.TestCase):
         for catalog in ("material_groups", "official_materials", "material_bindings"):
             self.assertFalse(any(row["material_type_key"] == "pi_stiffener" for row in snapshot[catalog]))
 
+    def test_pack_remark_seed_and_existing_module_migration(self):
+        module = next(row for row in self.storage.official_snapshot()["official_modules"]
+                      if row["id"] == "mod_pack")
+        step = module["steps"][0]
+        note = "合格标签可手写"
+        self.assertEqual((step["extra_param"], step["remark"]), ("", note))
+        for extra, remark, expected in (
+            (" " + note, " ", ("", note)), (note, "客户自定", (note, "客户自定")),
+            ("自定参数", "", ("自定参数", "")),
+        ):
+            with self.subTest(extra=extra, remark=remark):
+                first = {**step, "extra_param": extra, "remark": remark, "description": "自定包装"}
+                original = {**module, "steps": [first, {**step, "extra_param": note, "remark": ""}]}
+                self.storage.save_record("official_modules", original)
+                for _ in range(2):
+                    with closing(MiStorage(self.db_path)) as reopened:
+                        stored = next(row for row in reopened.official_snapshot()["official_modules"]
+                                      if row["id"] == "mod_pack")
+                        self.assertEqual(stored, {**original, "steps": [
+                            {**first, "extra_param": expected[0], "remark": expected[1]}, original["steps"][1],
+                        ]})
+
     def test_reopen_legacy_db_without_group_table_or_scope_fields(self):
         snapshot = self.storage.library_snapshot()
         material = dict(snapshot["official_materials"][0])

@@ -209,9 +209,26 @@ class MiStorage:
                 self._write_password("xytd1234")
                 self._set_setting("library_version", seed_data.LIBRARY_VERSION)
                 self._set_setting("initialized", "1")
-            elif not self._db.execute("SELECT 1 FROM official_param_dict_categories LIMIT 1").fetchone():
-                for row in seed_data.legacy_param_categories(self._records("param_dict_items")):
-                    self._put_record("param_dict_categories", row)
+            else:
+                if not self._db.execute("SELECT 1 FROM official_param_dict_categories LIMIT 1").fetchone():
+                    for row in seed_data.legacy_param_categories(self._records("param_dict_items")):
+                        self._put_record("param_dict_categories", row)
+                self._migrate_pack_remark()
+
+    def _migrate_pack_remark(self):
+        record = self._db.execute(
+            "SELECT record_json FROM official_process_modules WHERE record_key = 'mod_pack'"
+        ).fetchone()
+        if record is None:
+            return
+        module = parse_json(record["record_json"], "包装入库模块")
+        if module.get("steps"):
+            step = module["steps"][0]
+            if (step.get("extra_param", "").strip() == seed_data.PACK_LABEL_REMARK
+                    and not step.get("remark", "").strip()):
+                step.update(extra_param="", remark=seed_data.PACK_LABEL_REMARK)
+                self._db.execute("UPDATE official_process_modules SET record_json = ? WHERE record_key = 'mod_pack'",
+                                 (json_text(module),))
 
     def _setting(self, key):
         row = self._db.execute("SELECT value FROM mi_settings WHERE key = ?", (key,)).fetchone()

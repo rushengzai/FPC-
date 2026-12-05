@@ -123,7 +123,8 @@ class TestMiExporter(unittest.TestCase):
             self.assertEqual([mi.row_dimensions[row].height for row in (1, 2, 3, 5, 6, 7, 8, 9)],
                              [18.5, 18.5, 26, 22, 22, 7, 22, 20])
             self.assertGreaterEqual(mi.row_dimensions[4].height, 26)
-            self.assertEqual(mi.column_dimensions["I"].width, 13)
+            self.assertEqual([mi.column_dimensions[col].width for col in "GHIJKLMNO"],
+                             [15, 11, 12, 12, 12, 12, 12, 12, 16])
             self.assertEqual(mi["C4"].font.color.rgb, "FFC00000")
             for address, color in (("A4", "FFF2F4F7"), ("O4", "FFFFF2CC"), ("A8", "FFDCE6F1"),
                                    ("M8", "FFDCE6F1"), ("A9", "FFF2F4F7")):
@@ -178,6 +179,59 @@ class TestMiExporter(unittest.TestCase):
                 self.assertEqual(sheet.page_setup.orientation, "portrait")
                 self.assertEqual(tuple(getattr(sheet.page_margins, name) for name in
                                        ("left", "right", "top", "bottom")), margins)
+
+    def test_body_cells_centered_and_standard_params_fit_one_line(self):
+        doc = self._document({"top_coverlay": 1})
+        doc["header"].update(customer_name="测试客户", lot_no="L1", card_no="C1")
+        export_excel(doc, self.path)
+        with closing(load_workbook(self.path)) as book:
+            mi = book["MI"]
+            self.assertEqual(mi["A3"].alignment.horizontal, "left")
+            self.assertEqual(mi["M3"].alignment.horizontal, "right")
+            for sheet in book:
+                for row in sheet.iter_rows():
+                    for cell in row:
+                        if cell.value is None and cell.alignment.horizontal is None:
+                            continue
+                        if sheet == mi and cell.coordinate in ("A3", "M3"):
+                            continue
+                        if sheet.title != "辅料" and cell.row == sheet.max_row:
+                            continue  # 无框签核行
+                        self.assertEqual((cell.alignment.horizontal, cell.alignment.vertical),
+                                         ("center", "center"), f"{sheet.title} {cell.coordinate}")
+            ink = next(cell for (cell,) in mi.iter_rows(min_col=7, max_col=7)
+                       if cell.value == "油墨厚度:15+/-5UM")
+            self.assertLessEqual(mi.row_dimensions[ink.row].height, 21)
+            packaging = next(cell.row for (cell,) in mi.iter_rows(min_col=2, max_col=2)
+                             if cell.value == "包装入库")
+            self.assertEqual(mi.cell(packaging, 3).value, "连片出货+真空")
+            self.assertEqual(mi.cell(packaging, 15).value, "合格标签可手写")
+
+    def test_old_pack_note_moves_only_on_matching_main_rows_with_empty_remarks(self):
+        note = "合格标签可手写"
+        doc = self._document({})
+        doc["process_steps"] = [
+            {"anchor_key": "pack", "name": "出货", "description": "主工序",
+             "extra_param": " " + note, "remark": " ", "sub_rows": [{"extra_param": note}]},
+            {"name": " 包装入库 ", "model_placeholder": True, "file_suffix": "包装文件", "extra_param": note},
+            {"name": "包装入库", "extra_param": note, "remark": "客户自定"},
+            {"name": "包装入库", "extra_param": "自定参数"},
+            {"name": "其他工序", "extra_param": note},
+        ]
+        export_excel(doc, self.path)
+        self.assertEqual(doc["process_steps"][0]["extra_param"], " " + note)
+        with closing(load_workbook(self.path)) as book:
+            mi = book["MI"]
+            start = next(cell.row for (cell,) in mi.iter_rows(min_col=2, max_col=2) if cell.value == "出货")
+            for offset, content, remark in ((0, "主工序", note), (1, note, None), (2, None, note),
+                                            (3, note, "客户自定"), (4, "自定参数", None), (5, note, None)):
+                row = start + offset
+                self.assertEqual(mi.cell(row, 3).value, content)
+                cell = mi.cell(row, 15)
+                self.assertEqual(cell.value, remark)
+                self.assertEqual((cell.alignment.horizontal, cell.alignment.vertical), ("center", "center"))
+            self.assertIn(f"F{start + 2}:G{start + 2}", mi.merged_cells)
+            self.assertEqual(mi.cell(start + 2, 6).value, "包装文件")
 
     def test_shared_models_are_printed_in_all_sheets_with_inline_and_stacked_layouts(self):
         doc = self._document({"top_coverlay": 1, "pi_stiffener": 2, "fr4_stiffener": 1})
