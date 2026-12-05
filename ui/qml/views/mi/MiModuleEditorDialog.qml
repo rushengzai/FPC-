@@ -21,12 +21,36 @@ ModalDialog {
     property string editingModAnchorKey: ""
     property var editingModSteps: []
     property int descEditStepIdx: -1
+    property int descEditSubIdx: -1
 
     function blankStep() {
         return {
             name: "", anchor_key: "", description: "", desc_segments: [],
             model_placeholder: false, file_suffix: "", extra_param: "", remark: "", sub_rows: []
         }
+    }
+
+    function blankSubRow() {
+        return {
+            description: "", desc_segments: [],
+            model_placeholder: false, file_suffix: "", extra_param: "", remark: ""
+        }
+    }
+
+    function addSubRow(sIdx) {
+        if (!Array.isArray(editingModSteps) || sIdx < 0 || sIdx >= editingModSteps.length) return
+        var arr = MiShared.deepClone(editingModSteps)
+        if (!Array.isArray(arr[sIdx].sub_rows)) arr[sIdx].sub_rows = []
+        arr[sIdx].sub_rows.push(blankSubRow())
+        editingModSteps = arr
+    }
+
+    function removeSubRow(sIdx, subIdx) {
+        if (!Array.isArray(editingModSteps) || sIdx < 0 || sIdx >= editingModSteps.length) return
+        var arr = MiShared.deepClone(editingModSteps)
+        if (!Array.isArray(arr[sIdx].sub_rows) || subIdx < 0 || subIdx >= arr[sIdx].sub_rows.length) return
+        arr[sIdx].sub_rows.splice(subIdx, 1)
+        editingModSteps = arr
     }
 
     function openModule(mod, initialSteps) {
@@ -73,14 +97,31 @@ ModalDialog {
         editingModSteps = next
     }
 
-    function openStepDescEditor(sIdx, startFullScreen) {
+    function openStepDescEditor(sIdx, subIdx, startFullScreen) {
         if (!Array.isArray(editingModSteps) || sIdx < 0 || sIdx >= editingModSteps.length)
             return
         var st = editingModSteps[sIdx]
         descEditStepIdx = sIdx
-        var title = "编辑第 " + (sIdx + 1) + " 道工序「" + (st.name || "未命名") + "」工艺说明"
+        descEditSubIdx = (typeof subIdx === "number") ? subIdx : -1
+        var title = ""
+        var initText = ""
+        var initSegs = []
+        var isModelPh = false
+        if (descEditSubIdx >= 0) {
+            var subs = Array.isArray(st.sub_rows) ? st.sub_rows : []
+            if (descEditSubIdx >= subs.length) return
+            title = "编辑第 " + (sIdx + 1) + " 道工序「" + (st.name || "未命名") + "」连体子行说明"
+            initText = subs[descEditSubIdx].description || ""
+            initSegs = subs[descEditSubIdx].desc_segments || []
+            isModelPh = !!subs[descEditSubIdx].model_placeholder
+        } else {
+            title = "编辑第 " + (sIdx + 1) + " 道工序「" + (st.name || "未命名") + "」工艺说明"
+            initText = st.description || ""
+            initSegs = st.desc_segments || []
+            isModelPh = !!st.model_placeholder
+        }
         var cats = MiShared.matchedKeywordCategories(libraryCache, st.name, st.description)
-        modDescDialog.openEditor(title, st.description || "", st.desc_segments || [], cats, !!startFullScreen, !!st.model_placeholder)
+        modDescDialog.openEditor(title, initText, initSegs, cats, !!startFullScreen, isModelPh)
     }
 
     contentItem: ColumnLayout {
@@ -206,14 +247,25 @@ ModalDialog {
                                     }
                                 }
                                 InputField {
+                                    visible: !modelData.model_placeholder
                                     Layout.preferredWidth: 112; implicitHeight: 34; th: root.th
                                     text: modelData.file_suffix || ""; placeholderText: "文件/层别"
                                     onTextChanged: if (activeFocus && root.editingModSteps[stepCard.sIdx]) root.editingModSteps[stepCard.sIdx].file_suffix = text
                                 }
                                 InputField {
+                                    visible: !modelData.model_placeholder
                                     Layout.fillWidth: true; implicitHeight: 34; th: root.th
                                     text: modelData.extra_param || ""; placeholderText: "关键参数/规格（如 最小孔径）"
                                     onTextChanged: if (activeFocus && root.editingModSteps[stepCard.sIdx]) root.editingModSteps[stepCard.sIdx].extra_param = text
+                                }
+                                Text {
+                                    visible: !!modelData.model_placeholder
+                                    Layout.fillWidth: true
+                                    text: "表格顺序：步骤/动作 → 生产型号 → 文件/层别 → 参数/规格"
+                                    color: root.th.textTertiary
+                                    font.family: root.th.fontFamily
+                                    font.pixelSize: root.th.fsMicro
+                                    elide: Text.ElideRight
                                 }
                                 AppButton {
                                     th: root.th; implicitWidth: 30; implicitHeight: 30; text: "↑"
@@ -235,12 +287,77 @@ ModalDialog {
                                 }
                             }
 
+                            /* 开启「带型号」时按 Excel 表格顺序排布 4 格：步骤/说明 → 型号 → 文件/层别 → 参数/规格 */
+                            RowLayout {
+                                visible: !!modelData.model_placeholder
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                InputField {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 180
+                                    implicitHeight: 36
+                                    th: root.th
+                                    text: modelData.description || ""
+                                    placeholderText: "型号前步骤/说明（如 正面丝印、使用曝光菲林）"
+                                    onTextChanged: {
+                                        if (activeFocus && root.editingModSteps[stepCard.sIdx]) {
+                                            var curStep = root.editingModSteps[stepCard.sIdx]
+                                            var oldTxt = String(curStep.description || "")
+                                            if (Array.isArray(curStep.desc_segments) && curStep.desc_segments.length > 0)
+                                                curStep.desc_segments = AlignUtil.syncSegmentsOnTextEdit(oldTxt, text, curStep.desc_segments)
+                                            curStep.description = text
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    Layout.preferredWidth: 92
+                                    implicitHeight: 36
+                                    radius: root.th.radiusControl
+                                    color: root.th.infoBg
+                                    border.width: 1
+                                    border.color: root.th.infoFg
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "生产型号"
+                                        color: root.th.infoFg
+                                        font.family: root.th.fontFamily
+                                        font.pixelSize: root.th.fsBodySmall
+                                        font.bold: true
+                                    }
+                                }
+                                InputField {
+                                    Layout.preferredWidth: 108
+                                    implicitHeight: 36
+                                    th: root.th
+                                    text: modelData.file_suffix || ""
+                                    placeholderText: "文件/层别"
+                                    onTextChanged: if (activeFocus && root.editingModSteps[stepCard.sIdx]) root.editingModSteps[stepCard.sIdx].file_suffix = text
+                                }
+                                InputField {
+                                    Layout.preferredWidth: 190
+                                    implicitHeight: 36
+                                    th: root.th
+                                    text: modelData.extra_param || ""
+                                    placeholderText: "参数/规格（选填）"
+                                    onTextChanged: if (activeFocus && root.editingModSteps[stepCard.sIdx]) root.editingModSteps[stepCard.sIdx].extra_param = text
+                                }
+                                AppButton {
+                                    th: root.th
+                                    implicitWidth: 54
+                                    implicitHeight: 36
+                                    text: "全屏"
+                                    onClicked: root.openStepDescEditor(stepCard.sIdx, -1, false)
+                                }
+                            }
+
                             MiStepDescField {
+                                visible: !modelData.model_placeholder
                                 Layout.fillWidth: true
                                 th: root.th
                                 textValue: modelData.description || ""
                                 segmentsValue: modelData.desc_segments || []
-                                modelPlaceholder: !!modelData.model_placeholder
+                                modelPlaceholder: false
                                 minBoxHeight: 44
                                 maxBoxHeight: 140
                                 quickBtnBg: root.th.surface
@@ -255,13 +372,137 @@ ModalDialog {
                                     }
                                 }
                                 onAlignRequested: root.applyStepAlignRange(stepCard.sIdx, selStart, selEnd, targetAlign)
-                                onFullScreenRequested: root.openStepDescEditor(stepCard.sIdx, false)
+                                onFullScreenRequested: root.openStepDescEditor(stepCard.sIdx, -1, false)
                             }
 
-                            InputField {
-                                Layout.fillWidth: true; implicitHeight: 30; th: root.th
-                                text: modelData.remark || ""; placeholderText: "默认备注（选填，导出显示在最右侧「备注」列，如：合格标签可手写）"
-                                onTextChanged: if (activeFocus && root.editingModSteps[stepCard.sIdx]) root.editingModSteps[stepCard.sIdx].remark = text
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                InputField {
+                                    Layout.fillWidth: true; implicitHeight: 30; th: root.th
+                                    text: modelData.remark || ""; placeholderText: "默认备注（选填，导出显示在最右侧「备注」列，如：合格标签可手写）"
+                                    onTextChanged: if (activeFocus && root.editingModSteps[stepCard.sIdx]) root.editingModSteps[stepCard.sIdx].remark = text
+                                }
+                                AppButton {
+                                    th: root.th
+                                    implicitWidth: 92
+                                    implicitHeight: 30
+                                    text: "+ 连体子行"
+                                    onClicked: root.addSubRow(stepCard.sIdx)
+                                }
+                            }
+
+                            /* 同序号连体子行列表（如印油墨第二行写油墨型号、印字符第二行写反面字符） */
+                            ColumnLayout {
+                                visible: Array.isArray(modelData.sub_rows) && modelData.sub_rows.length > 0
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Repeater {
+                                    model: Array.isArray(modelData.sub_rows) ? modelData.sub_rows : []
+                                    delegate: Rectangle {
+                                        id: modSubBox
+                                        property int subIdx: index
+                                        Layout.fillWidth: true
+                                        implicitHeight: modSubRow.implicitHeight + 12
+                                        radius: 6
+                                        color: root.th.surface
+                                        border.width: 1
+                                        border.color: root.th.border
+
+                                        RowLayout {
+                                            id: modSubRow
+                                            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 8; rightMargin: 8 }
+                                            spacing: 6
+
+                                            Text {
+                                                text: "↳ 子行"
+                                                color: root.th.textTertiary
+                                                font.family: root.th.fontFamily
+                                                font.pixelSize: root.th.fsMicro
+                                            }
+                                            InputField {
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 160
+                                                implicitHeight: 30
+                                                th: root.th
+                                                text: modelData.description || ""
+                                                placeholderText: modelData.model_placeholder ? "子行型号前步骤（如 反面白色字符）" : "连体子行内容（如油墨型号、有槽孔说明）"
+                                                onTextChanged: {
+                                                    if (activeFocus && root.editingModSteps[stepCard.sIdx] && root.editingModSteps[stepCard.sIdx].sub_rows) {
+                                                        var subObj = root.editingModSteps[stepCard.sIdx].sub_rows[modSubBox.subIdx]
+                                                        if (subObj) {
+                                                            var oldSub = String(subObj.description || "")
+                                                            if (Array.isArray(subObj.desc_segments) && subObj.desc_segments.length > 0)
+                                                                subObj.desc_segments = AlignUtil.syncSegmentsOnTextEdit(oldSub, text, subObj.desc_segments)
+                                                            subObj.description = text
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            ToggleField {
+                                                th: root.th
+                                                checked: !!modelData.model_placeholder
+                                                valueText: "带型号"
+                                                onToggled: {
+                                                    var a = MiShared.deepClone(root.editingModSteps)
+                                                    if (a[stepCard.sIdx] && Array.isArray(a[stepCard.sIdx].sub_rows) && a[stepCard.sIdx].sub_rows[modSubBox.subIdx])
+                                                        a[stepCard.sIdx].sub_rows[modSubBox.subIdx].model_placeholder = checked
+                                                    root.editingModSteps = a
+                                                }
+                                            }
+                                            InputField {
+                                                visible: !!modelData.model_placeholder
+                                                Layout.preferredWidth: 84
+                                                implicitHeight: 30
+                                                th: root.th
+                                                text: modelData.file_suffix || ""
+                                                placeholderText: "层别"
+                                                onTextChanged: {
+                                                    if (activeFocus && root.editingModSteps[stepCard.sIdx] && root.editingModSteps[stepCard.sIdx].sub_rows && root.editingModSteps[stepCard.sIdx].sub_rows[modSubBox.subIdx])
+                                                        root.editingModSteps[stepCard.sIdx].sub_rows[modSubBox.subIdx].file_suffix = text
+                                                }
+                                            }
+                                            InputField {
+                                                visible: !!modelData.model_placeholder
+                                                Layout.preferredWidth: 112
+                                                implicitHeight: 30
+                                                th: root.th
+                                                text: modelData.extra_param || ""
+                                                placeholderText: "参数"
+                                                onTextChanged: {
+                                                    if (activeFocus && root.editingModSteps[stepCard.sIdx] && root.editingModSteps[stepCard.sIdx].sub_rows && root.editingModSteps[stepCard.sIdx].sub_rows[modSubBox.subIdx])
+                                                        root.editingModSteps[stepCard.sIdx].sub_rows[modSubBox.subIdx].extra_param = text
+                                                }
+                                            }
+                                            InputField {
+                                                Layout.preferredWidth: 100
+                                                implicitHeight: 30
+                                                th: root.th
+                                                text: modelData.remark || ""
+                                                placeholderText: "子行备注"
+                                                onTextChanged: {
+                                                    if (activeFocus && root.editingModSteps[stepCard.sIdx] && root.editingModSteps[stepCard.sIdx].sub_rows && root.editingModSteps[stepCard.sIdx].sub_rows[modSubBox.subIdx])
+                                                        root.editingModSteps[stepCard.sIdx].sub_rows[modSubBox.subIdx].remark = text
+                                                }
+                                            }
+                                            AppButton {
+                                                th: root.th
+                                                implicitWidth: 48
+                                                implicitHeight: 28
+                                                text: "全屏"
+                                                onClicked: root.openStepDescEditor(stepCard.sIdx, modSubBox.subIdx, false)
+                                            }
+                                            AppButton {
+                                                th: root.th
+                                                implicitWidth: 38
+                                                implicitHeight: 28
+                                                text: "删"
+                                                onClicked: root.removeSubRow(stepCard.sIdx, modSubBox.subIdx)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -322,8 +563,13 @@ ModalDialog {
         onSaved: {
             if (root.descEditStepIdx >= 0 && root.descEditStepIdx < root.editingModSteps.length) {
                 var arr = MiShared.deepClone(root.editingModSteps)
-                arr[root.descEditStepIdx].description = description
-                arr[root.descEditStepIdx].desc_segments = descSegments
+                if (root.descEditSubIdx >= 0 && Array.isArray(arr[root.descEditStepIdx].sub_rows) && root.descEditSubIdx < arr[root.descEditStepIdx].sub_rows.length) {
+                    arr[root.descEditStepIdx].sub_rows[root.descEditSubIdx].description = description
+                    arr[root.descEditStepIdx].sub_rows[root.descEditSubIdx].desc_segments = descSegments
+                } else {
+                    arr[root.descEditStepIdx].description = description
+                    arr[root.descEditStepIdx].desc_segments = descSegments
+                }
                 root.editingModSteps = arr
             }
         }

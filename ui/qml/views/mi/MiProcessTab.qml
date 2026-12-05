@@ -986,9 +986,10 @@ Item {
                                             }
                                         }
 
-                                        /* 文件/层别 */
+                                        /* 文件/层别（未开启带型号时留在控制头，开启后移入下方按表格顺序排列的 4 格条） */
                                         InputField {
                                             id: suffixField
+                                            visible: !model.modelPlaceholder
                                             property string syncedVal: model.fileSuffix
                                             Layout.preferredWidth: 108
                                             implicitHeight: 34
@@ -1000,9 +1001,10 @@ Item {
                                             onTextChanged: if (activeFocus) root.setStepFieldAtomic(stepWrapper.stepIdx, "file_suffix", "fileSuffix", text)
                                         }
 
-                                        /* 参数/规格 */
+                                        /* 参数/规格（未开启带型号时留在控制头，开启后移入下方 4 格条） */
                                         InputField {
                                             id: extraField
+                                            visible: !model.modelPlaceholder
                                             property string syncedVal: model.extraParam
                                             Layout.fillWidth: true
                                             implicitHeight: 34
@@ -1012,6 +1014,16 @@ Item {
                                             onSyncedValChanged: if (!activeFocus && text !== syncedVal) text = syncedVal
                                             onActiveFocusChanged: if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
                                             onTextChanged: if (activeFocus) root.setStepFieldAtomic(stepWrapper.stepIdx, "extra_param", "extraParam", text)
+                                        }
+
+                                        Text {
+                                            visible: model.modelPlaceholder
+                                            Layout.fillWidth: true
+                                            text: "表格顺序：步骤/动作 → 生产型号 → 文件/层别 → 参数/规格"
+                                            color: root.th.textTertiary
+                                            font.family: root.th.fontFamily
+                                            font.pixelSize: root.th.fsMicro
+                                            elide: Text.ElideRight
                                         }
 
                                         /* 快捷移动与删除 */
@@ -1031,15 +1043,89 @@ Item {
                                         }
                                     }
 
-                                    /* ---- 第 2 行：复用共用多行说明 + 选区左/中/右对齐 + 全屏编辑 + 并排预览条 ---- */
+                                    /* ---- 第 2 行（带型号模式）：按 Excel 真实列序排布 4 格（步骤 → 型号 → 文件/层别 → 参数） ---- */
+                                    RowLayout {
+                                        visible: model.modelPlaceholder
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 62
+                                        spacing: 6
+
+                                        InputField {
+                                            id: modelLeadDescField
+                                            property string syncedVal: model.description
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 150
+                                            implicitHeight: 36
+                                            th: root.th
+                                            placeholderText: "型号前步骤/说明（如 正面丝印、使用曝光菲林）"
+                                            Component.onCompleted: text = syncedVal
+                                            onSyncedValChanged: if (!activeFocus && text !== syncedVal) text = syncedVal
+                                            onActiveFocusChanged: if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
+                                            onTextChanged: if (activeFocus) root.onInlineDescEdited(stepWrapper.stepIdx, text)
+                                        }
+                                        Rectangle {
+                                            Layout.preferredWidth: Math.min(136, Math.max(84, modelBadgeText.implicitWidth + 18))
+                                            implicitHeight: 36
+                                            radius: root.th.radiusControl
+                                            color: root.th.infoBg
+                                            border.width: 1
+                                            border.color: root.th.infoFg
+                                            Text {
+                                                id: modelBadgeText
+                                                anchors { fill: parent; leftMargin: 8; rightMargin: 8 }
+                                                text: root.modelNo !== "" ? root.modelNo : "生产型号"
+                                                color: root.th.infoFg
+                                                font.family: root.th.fontFamily
+                                                font.pixelSize: root.th.fsBodySmall
+                                                font.bold: true
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+                                        InputField {
+                                            id: modelSuffixField
+                                            property string syncedVal: model.fileSuffix
+                                            Layout.preferredWidth: 92
+                                            implicitHeight: 36
+                                            th: root.th
+                                            placeholderText: "文件/层别"
+                                            Component.onCompleted: text = syncedVal
+                                            onSyncedValChanged: if (!activeFocus && text !== syncedVal) text = syncedVal
+                                            onActiveFocusChanged: if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
+                                            onTextChanged: if (activeFocus) root.setStepFieldAtomic(stepWrapper.stepIdx, "file_suffix", "fileSuffix", text)
+                                        }
+                                        InputField {
+                                            id: modelExtraField
+                                            property string syncedVal: model.extraParam
+                                            Layout.preferredWidth: 156
+                                            implicitHeight: 36
+                                            th: root.th
+                                            placeholderText: "参数/规格（选填）"
+                                            Component.onCompleted: text = syncedVal
+                                            onSyncedValChanged: if (!activeFocus && text !== syncedVal) text = syncedVal
+                                            onActiveFocusChanged: if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
+                                            onTextChanged: if (activeFocus) root.setStepFieldAtomic(stepWrapper.stepIdx, "extra_param", "extraParam", text)
+                                        }
+                                        AppButton {
+                                            th: root.th
+                                            implicitWidth: 54
+                                            implicitHeight: 36
+                                            text: "全屏"
+                                            onClicked: root.openBigDescriptionEditor(stepWrapper.stepIdx, -1, false)
+                                        }
+                                    }
+
+                                    /* ---- 第 2 行（普通模式）：多行说明 + 选区左/中/右对齐 + 全屏编辑 + 并排预览条 ---- */
                                     MiStepDescField {
                                         id: stepDescField
+                                        visible: !model.modelPlaceholder
                                         Layout.fillWidth: true
                                         Layout.leftMargin: 62
                                         th: root.th
                                         textValue: model.description
                                         segmentsValue: model.descSegmentsJson
-                                        modelPlaceholder: model.modelPlaceholder
+                                        modelPlaceholder: false
                                         quickBtnBg: root.th.surfaceSubtle
                                         onFocused: root.selectedStepIndex = stepWrapper.stepIdx
                                         onTextEdited: root.onInlineDescEdited(stepWrapper.stepIdx, newText)
@@ -1165,7 +1251,7 @@ Item {
                                                             implicitHeight: 30
                                                             th: root.th
                                                             text: modelData.description || ""
-                                                            placeholderText: "连体子行内容（如油墨型号、有槽孔说明）"
+                                                            placeholderText: modelData.model_placeholder ? "子行型号前步骤（如 反面白色字符）" : "连体子行内容（如油墨型号、有槽孔说明）"
                                                             onActiveFocusChanged: {
                                                                 if (activeFocus) {
                                                                     root.selectedStepIndex = stepWrapper.stepIdx
@@ -1174,6 +1260,41 @@ Item {
                                                                 }
                                                             }
                                                             onTextChanged: if (activeFocus) root.onSubRowDescEdited(stepWrapper.stepIdx, subRowBox.subIdx, text, false)
+                                                        }
+                                                        ToggleField {
+                                                            th: root.th
+                                                            checked: !!modelData.model_placeholder
+                                                            valueText: "带型号"
+                                                            onToggled: {
+                                                                root.selectedStepIndex = stepWrapper.stepIdx
+                                                                root.setSubRowFieldAtomic(stepWrapper.stepIdx, subRowBox.subIdx, "model_placeholder", checked, true)
+                                                            }
+                                                        }
+                                                        InputField {
+                                                            visible: !!modelData.model_placeholder
+                                                            Layout.preferredWidth: 78
+                                                            implicitHeight: 30
+                                                            th: root.th
+                                                            text: modelData.file_suffix || ""
+                                                            placeholderText: "层别"
+                                                            onActiveFocusChanged: {
+                                                                if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
+                                                                else root.setSubRowFieldAtomic(stepWrapper.stepIdx, subRowBox.subIdx, "file_suffix", text, true)
+                                                            }
+                                                            onTextChanged: if (activeFocus) root.setSubRowFieldAtomic(stepWrapper.stepIdx, subRowBox.subIdx, "file_suffix", text, false)
+                                                        }
+                                                        InputField {
+                                                            visible: !!modelData.model_placeholder
+                                                            Layout.preferredWidth: 100
+                                                            implicitHeight: 30
+                                                            th: root.th
+                                                            text: modelData.extra_param || ""
+                                                            placeholderText: "参数"
+                                                            onActiveFocusChanged: {
+                                                                if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
+                                                                else root.setSubRowFieldAtomic(stepWrapper.stepIdx, subRowBox.subIdx, "extra_param", text, true)
+                                                            }
+                                                            onTextChanged: if (activeFocus) root.setSubRowFieldAtomic(stepWrapper.stepIdx, subRowBox.subIdx, "extra_param", text, false)
                                                         }
                                                         /* 子行也自动支持关键词常用下拉（如印油墨子行直接选油墨型号） */
                                                         MiSelect {
