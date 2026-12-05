@@ -90,7 +90,8 @@ def _read_pack(file_path):
         key_field = CATALOGS[catalog][1]
         records = []
         keys = set()
-        for raw_record in array(payload.get(catalog), catalog):
+        raw_records = payload.get(catalog, []) if catalog == "material_groups" else payload.get(catalog)
+        for raw_record in array(raw_records, catalog):
             record = mapping(raw_record, catalog)
             required(record.get(key_field, ""), f"{catalog} 记录标识")
             row = normalize_record(catalog, record)

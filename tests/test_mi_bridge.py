@@ -80,6 +80,51 @@ class TestMiBridge(unittest.TestCase):
         self._fail("exportPackToPath", self.pack, reason="仅管理端可执行此操作")
         self._fail("chooseAndExportPack", reason="仅管理端可执行此操作")
         self._fail("changeAdminPassword", "xytd1234", "new-pwd", reason="仅管理端可执行此操作")
+        self._fail("saveMaterialGroup", "{}", reason="仅管理端可执行此操作")
+        self._fail("deleteMaterialGroup", "test-group", reason="仅管理端可执行此操作")
+        self._fail("batchAssignMaterialGroup", "[]", "test-group", reason="仅管理端可执行此操作")
+
+    def test_group_and_scope_admin_flow_refreshes_library_once_per_change(self):
+        self._ok("loginAdmin", "admin", "xytd1234")
+        changes = []
+        self.bridge.libraryChanged.connect(lambda: changes.append(self.bridge.libraryJson))
+        group = self._ok("saveMaterialGroup", json.dumps({"material_type_key": "pi_stiffener", "name": "补强组"}))
+        library = json.loads(self.bridge.libraryJson)
+        material = next(row for row in library["official_materials"] if row["material_type_key"] == "pi_stiffener")
+        key = material["id"]
+        self.assertEqual(self._ok("batchAssignMaterialGroup", "[]", group["id"]), {"updated_count": 0})
+        self.assertEqual(self._ok("batchAssignMaterialGroup", json.dumps([key]), group["id"]), {"updated_count": 1})
+        for scope, target in (("type", ""), ("group", group["id"]), ("material", key)):
+            self._ok("saveMaterialBinding", json.dumps({
+                "material_type_key": "pi_stiffener", "scope_type": scope, "target_id": target,
+                "module_id": "mod_clean_028",
+            }))
+        self._ok("deleteMaterialGroup", group["id"])
+        self.assertEqual(len(changes), 6)
+        library = json.loads(changes[-1])
+        self.assertEqual(library["material_groups"], [])
+        self.assertIn(material, library["official_materials"])
+        self.assertEqual({row["scope_type"] for row in library["material_bindings"]
+                          if row["module_id"] == "mod_clean_028"}, {"type", "material"})
+
+    def test_user_material_sync_slot_calculates_without_writing_document(self):
+        wizard = {"header": {"model_no": "TEST-GROUP", "board_type": "双面板"},
+                  "material_counts": {"pi_stiffener": 1}}
+        draft = self._ok("generateDraft", json.dumps(wizard))
+        saved = self._ok("saveDocument", json.dumps(draft))
+        steps = []
+        self.bridge.documentsChanged.connect(lambda: steps.append(self.bridge.documentsJson))
+        old = saved["bom_items"]
+        new = [item for item in old if item["material_type_key"] != "pi_stiffener"]
+        result = self._ok("planMaterialProcessSync", json.dumps(saved), json.dumps(old), json.dumps(new))
+        self.assertFalse(self.bridge.isAdmin)
+        self.assertTrue(result["has_changes"])
+        self.assertEqual(result["added_modules"], [])
+        self.assertEqual([row["id"] for row in result["removed_modules"]], ["mod_pi_stiffener"])
+        self.assertEqual([step["seq_no"] for step in result["process_steps"]],
+                         list(range(1, len(result["process_steps"]) + 1)))
+        self.assertFalse(steps)
+        self.assertEqual(self._ok("loadDocument", saved["id"]), saved)
 
     def test_administrator_crud_and_signals(self):
         admin_states, library_changes = [], []
@@ -209,7 +254,9 @@ class TestMiBridge(unittest.TestCase):
         meta = application.mi.metaObject()
         for signature in ("refreshDocuments()", "refreshDocuments(QString)",
                           "refreshDocuments(QString,QString)", "generateDraft(QString)",
-                          "exportExcelToPath(QString,QString)"):
+                          "exportExcelToPath(QString,QString)", "saveMaterialGroup(QString)",
+                          "deleteMaterialGroup(QString)", "batchAssignMaterialGroup(QString,QString)",
+                          "planMaterialProcessSync(QString,QString,QString)"):
             self.assertGreaterEqual(meta.indexOfSlot(signature), 0, signature)
         for name in ("libraryVersion", "libraryJson", "documentsJson", "isAdmin"):
             self.assertTrue(meta.property(meta.indexOfProperty(name)).hasNotifySignal())

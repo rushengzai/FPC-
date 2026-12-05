@@ -15,8 +15,8 @@ import config
 
 from . import seed_data
 from .models import (
-    CATALOGS, OFFICIAL_CATALOGS, MiError, json_text, new_id, normalize_document,
-    normalize_record, parse_json, record_key, required, timestamp, validate_library,
+    CATALOGS, OFFICIAL_CATALOGS, MiError, array, json_text, new_id, normalize_document,
+    normalize_record, parse_json, record_key, required, string, timestamp, validate_library,
 )
 
 
@@ -202,8 +202,8 @@ class MiStorage:
             """)
             if not self._setting("initialized"):
                 validate_library(seed_data.OFFICIAL_LIBRARY)
-                for catalog, records in seed_data.OFFICIAL_LIBRARY.items():
-                    for row in records:
+                for catalog in OFFICIAL_CATALOGS:
+                    for row in seed_data.OFFICIAL_LIBRARY.get(catalog, []):
                         self._put_record(catalog, row)
                 self._write_password("xytd1234")
                 self._set_setting("library_version", seed_data.LIBRARY_VERSION)
@@ -253,7 +253,10 @@ class MiStorage:
         rows = self._db.execute(f"""
             SELECT record_json FROM {table} ORDER BY sort_order, rowid
         """)
-        return [parse_json(row["record_json"], "数据库库记录") for row in rows]
+        records = [parse_json(row["record_json"], "数据库库记录") for row in rows]
+        if catalog in ("official_materials", "material_bindings", "official_modules", "local_modules"):
+            return [normalize_record(catalog, row) for row in records]
+        return records
 
     def _official_records(self):
         return {key: self._records(key) for key in OFFICIAL_CATALOGS}
@@ -304,6 +307,26 @@ class MiStorage:
                 "sort_order": board_types[-1]["sort_order"] if board_types else 1,
             }))
 
+    def batch_assign_material_group(self, material_ids, group_id=""):
+        ids = dict.fromkeys(required(value, "材料型号标识")
+                            for value in array(material_ids, "材料型号标识列表"))
+        if not ids:
+            return 0
+        group_id = string(group_id, "材料分组标识").strip()
+        with self._transaction(write=True):
+            library = self._official_records()
+            materials = {row["id"]: row for row in library["official_materials"]}
+            if ids.keys() - materials.keys():
+                raise MiError("所选材料中有型号不存在，请刷新后重试")
+            if group_id and not any(group["id"] == group_id for group in library["material_groups"]):
+                raise MiError("目标材料分组不存在，请刷新后重试")
+            for key in ids:
+                materials[key]["group_id"] = group_id
+            validate_library(library)
+            for key in ids:
+                self._put_record("official_materials", materials[key])
+        return len(ids)
+
     def _delete_record(self, catalog, key):
         table = CATALOGS[catalog][0]
         return self._db.execute(f"DELETE FROM {table} WHERE record_key = ?", (key,)).rowcount
@@ -320,8 +343,16 @@ class MiStorage:
             if not self._delete_record(catalog, key):
                 raise MiError("找不到对应的库记录")
             if catalog == "material_types":
+                self._delete_dependents("material_groups", "material_type_key", key)
                 self._delete_dependents("official_materials", "material_type_key", key)
                 self._delete_dependents("material_bindings", "material_type_key", key)
+            elif catalog == "material_groups":
+                for row in self._records("official_materials"):
+                    if row["group_id"] == key:
+                        self._put_record("official_materials", {**row, "group_id": ""})
+                self._delete_binding_targets("group", key)
+            elif catalog == "official_materials":
+                self._delete_binding_targets("material", key)
             elif catalog == "official_modules":
                 self._delete_dependents("material_bindings", "module_id", key)
                 self._remove_module_references(key)
@@ -330,6 +361,11 @@ class MiStorage:
         for row in self._records(catalog):
             if row[field] == key:
                 self._delete_record(catalog, record_key(catalog, row))
+
+    def _delete_binding_targets(self, scope, key):
+        for row in self._records("material_bindings"):
+            if row["scope_type"] == scope and row["target_id"] == key:
+                self._delete_record("material_bindings", row["id"])
 
     def _remove_module_references(self, module_id):
         for row in self._records("board_frameworks"):
@@ -366,7 +402,8 @@ class MiStorage:
             for catalog in OFFICIAL_CATALOGS:
                 table = CATALOGS[catalog][0]
                 self._db.execute(f"DELETE FROM {table}")
-                for row in library[catalog]:
+                records = library.get(catalog, []) if catalog == "material_groups" else library[catalog]
+                for row in records:
                     self._put_record(catalog, row)
             self._set_setting("library_version", version)
             self._set_setting("imported_at", timestamp())

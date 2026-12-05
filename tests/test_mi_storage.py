@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import stat
 import unittest
@@ -34,6 +35,109 @@ class TestMiStorage(unittest.TestCase):
         self.assertIn("PI-1.DXF", library["param_dicts"]["aux_files"])
         with closing(MiStorage(self.db_path)) as reopened:
             self.assertEqual(reopened.library_snapshot(), library)
+
+    def test_group_names_are_trimmed_and_unique_within_each_material_type(self):
+        group = self.storage.save_record("material_groups", {
+            "id": "group-a", "material_type_key": "soft_board", "name": " PI 组 ",
+        })
+        self.assertEqual(group["name"], "PI 组")
+        self.storage.save_record("material_groups", {**group, "name": " 无胶 PI 组 "})
+        with self.assertRaisesRegex(MiError, "已存在同名分组"):
+            self.storage.save_record("material_groups", {
+                "material_type_key": "soft_board", "name": "无胶 pi 组",
+            })
+        with self.assertRaisesRegex(MiError, "物料类型不存在"):
+            self.storage.save_record("material_groups", {
+                "material_type_key": "unknown", "name": "新组",
+            })
+        self.storage.save_record("material_groups", {
+            "material_type_key": "pi_stiffener", "name": "无胶 pi 组",
+        })
+        self.assertEqual([row["name"] for row in self.storage.library_snapshot()["material_groups"]],
+                         ["无胶 PI 组", "无胶 pi 组"])
+
+    def test_assignment_is_atomic_and_supports_ungrouping(self):
+        group = self.storage.save_record("material_groups", {"material_type_key": "soft_board", "name": "软板组"})
+        materials = self.storage.library_snapshot()["official_materials"]
+        first, second = [row for row in materials if row["material_type_key"] == "soft_board"][:2]
+        other = next(row for row in materials if row["material_type_key"] == "emi_film")
+        assigned = self.storage.save_record("official_materials", {**first, "group_id": f" {group['id']} "})
+        self.assertEqual(assigned["group_id"], group["id"])
+        with self.assertRaisesRegex(MiError, "不属于当前材料类型"):
+            self.storage.save_record("official_materials", {**other, "group_id": group["id"]})
+        for ids, message in (((second["id"], other["id"]), "不属于当前材料类型"),
+                             ((second["id"], "missing"), "型号不存在")):
+            with self.assertRaisesRegex(MiError, message):
+                self.storage.batch_assign_material_group(list(ids), group["id"])
+        options = {row["id"]: row["group_id"] for row in self.storage.library_snapshot()["official_materials"]}
+        self.assertEqual(options[second["id"]], "")
+        self.assertEqual(options[other["id"]], "")
+        selected = [first["id"], second["id"]]
+        self.assertEqual(self.storage.batch_assign_material_group(selected + [second["id"]], group["id"]), 2)
+        self.assertEqual(self.storage.batch_assign_material_group([], group["id"]), 0)
+        self.assertEqual(self.storage.batch_assign_material_group(selected), 2)
+        options = {row["id"]: row["group_id"] for row in self.storage.library_snapshot()["official_materials"]}
+        self.assertEqual([options[key] for key in selected], ["", ""])
+
+    def test_scoped_bindings_validate_targets_and_delete_only_affected_rules(self):
+        group = self.storage.save_record("material_groups", {
+            "id": "shared-id", "material_type_key": "pi_stiffener", "name": "补强组",
+        })
+        member = self.storage.save_record("official_materials", {
+            "id": group["id"], "material_type_key": "pi_stiffener", "name": "补强型号", "group_id": group["id"],
+        })
+        base = {"material_type_key": "pi_stiffener", "module_id": "mod_pi_stiffener"}
+        default = self.storage.save_record("material_bindings", {**base, "scope_type": "", "target_id": "ignored"})
+        self.assertEqual((default["scope_type"], default["target_id"]), ("type", ""))
+        group_rule = self.storage.save_record("material_bindings", {**base, "scope_type": "group", "target_id": group["id"]})
+        model_rule = self.storage.save_record("material_bindings", {**base, "scope_type": "material", "target_id": member["id"]})
+        for scope, message in (("group", "绑定目标材料分组"), ("material", "绑定目标材料型号")):
+            with self.assertRaisesRegex(MiError, message):
+                self.storage.save_record("material_bindings", {
+                    **base, "material_type_key": "soft_board", "scope_type": scope, "target_id": member["id"],
+                })
+        self.storage.delete_record("material_groups", group["id"])
+        snapshot = self.storage.library_snapshot()
+        self.assertIn({**member, "group_id": ""}, snapshot["official_materials"])
+        self.assertNotIn(group_rule, snapshot["material_bindings"])
+        self.assertIn(model_rule, snapshot["material_bindings"])
+        self.assertIn(default, snapshot["material_bindings"])
+        self.storage.delete_record("official_materials", member["id"])
+        snapshot = self.storage.library_snapshot()
+        self.assertNotIn(model_rule, snapshot["material_bindings"])
+        self.assertIn(default, snapshot["material_bindings"])
+
+        self.storage.save_record("material_groups", group)
+        self.storage.save_record("official_materials", member)
+        self.storage.save_record("material_bindings", group_rule)
+        self.storage.save_record("material_bindings", model_rule)
+        self.storage.delete_record("material_types", "pi_stiffener")
+        snapshot = self.storage.library_snapshot()
+        for catalog in ("material_groups", "official_materials", "material_bindings"):
+            self.assertFalse(any(row["material_type_key"] == "pi_stiffener" for row in snapshot[catalog]))
+
+    def test_reopen_legacy_db_without_group_table_or_scope_fields(self):
+        snapshot = self.storage.library_snapshot()
+        material = dict(snapshot["official_materials"][0])
+        binding = dict(snapshot["material_bindings"][0])
+        module = snapshot["process_modules"][0]
+        old_module = {**module, "steps": [
+            {key: value for key, value in step.items() if key != "source_binding_origin"}
+            for step in module["steps"]
+        ]}
+        material.pop("group_id")
+        binding.pop("scope_type")
+        binding.pop("target_id")
+        with closing(sqlite3.connect(str(self.db_path))) as connection, connection:
+            connection.execute("DROP TABLE official_material_groups")
+            connection.execute("UPDATE official_materials SET record_json = ? WHERE record_key = ?",
+                               (json.dumps(material), material["id"]))
+            connection.execute("UPDATE official_material_bindings SET record_json = ? WHERE record_key = ?",
+                               (json.dumps(binding), binding["id"]))
+            connection.execute("UPDATE official_process_modules SET record_json = ? WHERE record_key = ?",
+                               (json.dumps(old_module), module["id"]))
+        with closing(MiStorage(self.db_path)) as reopened:
+            self.assertEqual(reopened.library_snapshot(), snapshot)
 
     def test_default_path_migrates_old_library_and_allows_writes(self):
         saved = self.storage.save_document({"header": {"model_no": "迁移前的历史单据"}})

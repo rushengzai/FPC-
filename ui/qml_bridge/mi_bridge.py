@@ -11,7 +11,7 @@ from PySide2.QtWidgets import QFileDialog
 from config import APP_NAME
 from core.mi import MiError, MiStorage, pack_io, synthesizer
 from core.mi.models import (
-    json_text, mapping, normalize_aux, normalize_bom_items, normalize_document,
+    array, json_text, mapping, normalize_aux, normalize_bom_items, normalize_document,
     parse_json, required, resequence_steps, rows,
 )
 
@@ -246,6 +246,16 @@ class MiBridge(QObject):
         counts = parse_json(material_counts_json, "物料份数")
         return synthesizer.synthesize_process(library, board_type, counts, customer_code)
 
+    @Slot(str, str, str, result=str)
+    @_action
+    def planMaterialProcessSync(self, doc_json, old_bom_json, new_bom_json):
+        doc = parse_json(doc_json, "MI 单据")
+        old_bom = parse_json(old_bom_json, "原物料列表")
+        new_bom = parse_json(new_bom_json, "新物料列表")
+        return synthesizer.plan_material_process_sync(
+            self._database().library_snapshot(), doc, old_bom, new_bom
+        )
+
     def _save_record(self, catalog, raw):
         if catalog != "local_modules":
             self._require_admin()
@@ -279,6 +289,27 @@ class MiBridge(QObject):
     @_action
     def deleteMaterialType(self, key):
         return self._delete_record("material_types", key)
+
+    @Slot(str, result=str)
+    @_action
+    def saveMaterialGroup(self, group_json):
+        return self._save_record("material_groups", group_json)
+
+    @Slot(str, result=str)
+    @_action
+    def deleteMaterialGroup(self, group_id):
+        return self._delete_record("material_groups", group_id)
+
+    @Slot(str, str, result=str)
+    @_action
+    def batchAssignMaterialGroup(self, material_ids_json, group_id):
+        self._require_admin()
+        ids = array(parse_json(material_ids_json, "材料型号标识列表"), "材料型号标识列表")
+        if not ids:
+            return {"updated_count": 0}
+        count = self._database().batch_assign_material_group(ids, group_id)
+        self._refresh_library()
+        return {"updated_count": count}
 
     @Slot(str, result=str)
     @_action

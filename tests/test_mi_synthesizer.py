@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from core.mi import MiError, MiStorage
 from core.mi.models import normalize_bom, resequence_steps
-from core.mi.synthesizer import generate_draft, render_model, sync_aux_cards, synthesize_process
+from core.mi.synthesizer import (
+    generate_draft, plan_material_process_sync, render_model, sync_aux_cards, synthesize_process,
+)
 
 
 class TestMiSynthesizer(unittest.TestCase):
@@ -26,6 +29,143 @@ class TestMiSynthesizer(unittest.TestCase):
             "header": {"model_no": "TEST-1", "board_type": "双面板"},
             "material_counts": counts,
         })
+
+    def _install_scoped_bindings(self):
+        for group_id, name in (("group-a", "甲组"), ("group-b", "乙组")):
+            self.storage.save_record("material_groups", {
+                "id": group_id, "material_type_key": "pi_stiffener", "name": name,
+            })
+        for index, (material_id, group_id) in enumerate((
+            ("special", "group-a"), ("ordinary", "group-a"), ("ordinary-2", "group-a"),
+            ("different", "group-b"), ("ungrouped", ""),
+        ), -10):
+            self.storage.save_record("official_materials", {
+                "id": material_id, "material_type_key": "pi_stiffener", "name": f"补强-{material_id}",
+                "group_id": group_id, "sort_order": index,
+            })
+        for order, (module_id, scope, target, name) in enumerate((
+            ("mod_group_a", "group", "group-a", "甲组工序"),
+            ("mod_group_b", "group", "group-b", "乙组工序"),
+            ("mod_item_a", "material", "special", "型号工序一"),
+            ("mod_item_b", "material", "special", "型号工序二"),
+        ), 100):
+            self.storage.save_record("official_modules", {
+                "id": module_id, "name": name, "steps": [{"anchor_key": module_id, "name": name}],
+            })
+            self.storage.save_record("material_bindings", {
+                "material_type_key": "pi_stiffener", "module_id": module_id, "scope_type": scope,
+                "target_id": target, "anchor_key": "etest", "sort_order": order,
+            })
+        self.library = self.storage.library_snapshot()
+
+    def _part(self, selected_id, index=1, **changes):
+        return normalize_bom({
+            "material_type_key": "pi_stiffener", "material_name": f"补强-{selected_id}",
+            "material_id": selected_id, "display_name": f"PI补强{index}", **changes,
+        })
+
+    def _steps_for(self, bom, code=""):
+        return synthesize_process(self.library, "双面板", {}, code, bom_items=bom)["process_steps"]
+
+    def _injected(self, steps):
+        return [step for step in steps if step["source_binding_origin"] == "material"]
+
+    def test_binding_scope_uses_only_most_specific_matching_level(self):
+        self._install_scoped_bindings()
+        for part, expected in (
+            (self._part("special", material_name="旧单据上的型号文本"), ["mod_item_a", "mod_item_b"]),
+            (self._part("ordinary"), ["mod_group_a"]),
+            (self._part("ordinary", material_id="missing"), ["mod_group_a"]),
+            (self._part("ungrouped"), ["mod_pi_stiffener"]),
+            (self._part("special", is_custom_material=True), ["mod_pi_stiffener"]),
+        ):
+            with self.subTest(part=part):
+                stages = self._injected(self._steps_for([part]))
+                self.assertEqual(list(dict.fromkeys(step["source_module_id"] for step in stages)), expected)
+
+        draft = self._draft({"pi_stiffener": 1})
+        self.assertEqual(draft["bom_items"][-1]["material_id"], "special")
+        self.assertEqual([step["source_module_id"] for step in self._injected(draft["process_steps"])],
+                         ["mod_item_a", "mod_item_b"])
+
+    def test_multiple_parts_resolve_separately_and_same_module_is_inserted_once(self):
+        self._install_scoped_bindings()
+        different = self._injected(self._steps_for([self._part("ordinary"), self._part("different", 2)]))
+        self.assertEqual([step["source_module_id"] for step in different], ["mod_group_a", "mod_group_b"])
+        same = self._injected(self._steps_for([self._part("ordinary"), self._part("ordinary-2", 2)]))
+        self.assertEqual([step["source_module_id"] for step in same], ["mod_group_a"])
+        self.assertIn("涉及：PI补强1、PI补强2", same[0]["remark"])
+
+    def test_material_swap_plan_keeps_framework_customer_and_manual_steps(self):
+        self._install_scoped_bindings()
+        old = [self._part("ungrouped")]
+        new = [self._part("ordinary")]
+        manual = {"uid": "step_1720000000000_2", "source_module_id": "mod_pi_stiffener", "name": "手工插入工序"}
+        marked_manual = {"uid": "custom-uid", "source_module_id": "mod_pi_stiffener", "name": "手工模板",
+                         "source_binding_origin": ""}
+        doc = {"header": {"board_type": "双面板"}, "process_steps": self._steps_for(old, "028")
+               + [manual, marked_manual]}
+        original = deepcopy(doc)
+        plan = plan_material_process_sync(self.library, doc, old, new)
+        self.assertTrue(plan["has_changes"])
+        self.assertEqual(plan["removed_modules"], [{"id": "mod_pi_stiffener", "name": "贴PI补强套装"}])
+        self.assertEqual(plan["added_modules"], [{"id": "mod_group_a", "name": "甲组工序"}])
+        self.assertEqual(plan["summary"], "将新增「甲组工序」；移除「贴PI补强套装」")
+        result = {step["uid"]: step for step in plan["process_steps"]}
+        self.assertIn(manual["uid"], result)
+        self.assertIn(marked_manual["uid"], result)
+        framework = next(step for step in doc["process_steps"] if step["anchor_key"] == "cut")
+        client = next(step for step in doc["process_steps"] if step["anchor_key"] == "clean_028")
+        for step in (framework, client):
+            self.assertEqual(result[step["uid"]], {**step, "seq_no": result[step["uid"]]["seq_no"]})
+        self.assertEqual([step["seq_no"] for step in plan["process_steps"]],
+                         list(range(1, len(plan["process_steps"]) + 1)))
+        self.assertEqual(doc, original)
+
+    def test_material_swap_refreshes_notes_and_retains_module_needed_by_other_part(self):
+        self._install_scoped_bindings()
+        old = [self._part("ordinary"), self._part("ordinary-2", 2)]
+        doc = {"header": {"board_type": "双面板"}, "process_steps": self._steps_for(old)}
+        lead = self._injected(doc["process_steps"])[0]
+        lead["remark"] += "\n手写备注保留"
+        same_group = plan_material_process_sync(self.library, doc, old, [old[0], self._part("ordinary", 2)])
+        self.assertFalse(same_group["has_changes"])
+        self.assertEqual(self._injected(same_group["process_steps"])[0]["remark"],
+                         "手写备注保留\n涉及：PI补强1、PI补强2")
+        plan = plan_material_process_sync(self.library, doc, old, [old[0], self._part("different", 2)])
+        self.assertEqual(plan["removed_modules"], [])
+        self.assertEqual([row["id"] for row in plan["added_modules"]], ["mod_group_b"])
+        retained = next(step for step in plan["process_steps"] if step["source_module_id"] == "mod_group_a")
+        self.assertEqual(retained["uid"], lead["uid"])
+        self.assertEqual(retained["remark"], "手写备注保留")
+        self.assertEqual([step["uid"] for step in plan["process_steps"] if step["source_module_id"] != "mod_group_b"],
+                         [step["uid"] for step in doc["process_steps"]])
+
+    def test_legacy_origin_fallback_keeps_framework_customer_and_editor_module(self):
+        self._install_scoped_bindings()
+        self.storage.save_record("material_bindings", {
+            "material_type_key": "pi_stiffener", "module_id": "mod_cut",
+        })
+        self.library = self.storage.library_snapshot()
+        old = [self._part("ungrouped", material_id="")]
+        doc = {"header": {"board_type": "未知板类"}, "process_steps": self._steps_for(old)}
+        for step in doc["process_steps"]:
+            step.pop("source_binding_origin")
+        doc["process_steps"] += [
+            {"uid": "legacy-customer", "name": "客户特批", "is_customer_highlight": True,
+             "source_module_id": "mod_pi_stiffener"},
+            {"uid": "step_1720000000000_9", "name": "原有手工追加", "source_module_id": "mod_pi_stiffener"},
+        ]
+        doc["header"]["model_no"] = "LEGACY"
+        doc = self.storage.save_document(doc)
+        doc = self.storage.load_document(doc["id"])
+        self.assertTrue(all("source_binding_origin" not in step for step in doc["process_steps"]))
+        plan = plan_material_process_sync(self.library, doc, old, [self._part("ordinary")])
+        self.assertEqual([module["id"] for module in plan["removed_modules"]], ["mod_pi_stiffener"])
+        self.assertEqual([module["id"] for module in plan["added_modules"]], ["mod_group_a"])
+        names = {step["name"] for step in plan["process_steps"]}
+        self.assertTrue({"开料", "客户特批", "原有手工追加", "甲组工序"}.issubset(names))
+        self.assertNotIn("贴PI补强", names)
 
     def test_known_single_and_double_sided_framework_and_fallback(self):
         double = self._preview("双面板")

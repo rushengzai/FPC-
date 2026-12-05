@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 
 from .models import (
-    MiError, integer, mapping, new_id, normalize_aux, normalize_bom, normalize_document,
-    normalize_header, required, resequence_steps, timestamp,
+    MiError, array, integer, mapping, new_id, normalize_aux, normalize_bom, normalize_bom_items,
+    normalize_document, normalize_header, normalize_step, required, resequence_steps, timestamp,
 )
 
 
@@ -46,6 +46,7 @@ def _make_bom(library, material_types, counts):
                 "material_type_key": key,
                 "display_name": _display_name(material, index, count),
                 "material_name": default.get("name", ""),
+                "material_id": default.get("id", ""),
                 "spec_type": default.get("default_spec", ""),
                 "thickness": default.get("default_thickness", ""),
                 "panel_size": material["default_panel_size"],
@@ -91,13 +92,14 @@ def sync_aux_cards(bom_items, existing_aux_cards, material_types_map):
     return cards
 
 
-def _module_steps(module, highlight=False):
+def _module_steps(module, highlight=False, *, binding_origin=""):
     return [
         {
             **step,
             "uid": new_id(),
             "sub_rows": [{**sub, "uid": new_id()} for sub in step["sub_rows"]],
             "source_module_id": module["id"],
+            "source_binding_origin": binding_origin,
             "is_customer_highlight": highlight or step["is_customer_highlight"],
         }
         for step in module["steps"]
@@ -125,38 +127,106 @@ def _append_note(step, field, text):
         step[field] = "\n".join(value for value in (current, text) if value)
 
 
-def _inject_materials(library, material_types, counts, modules, steps, log):
-    first_by_module = {}
-    for step in steps:
-        first_by_module.setdefault(step["source_module_id"], step)
-    tails = {}
-    for binding in library["material_bindings"]:
-        key = binding["material_type_key"]
-        count = counts.get(key, 0)
-        if not count:
+def _resolve_official_material(bom_item, mats_by_id, mats_by_type_name):
+    if bom_item["is_custom_material"]:
+        return None
+    type_key = bom_item["material_type_key"]
+    material = mats_by_id.get(bom_item.get("material_id", ""))
+    if material is not None and material["material_type_key"] == type_key:
+        return material
+    return mats_by_type_name.get((type_key, bom_item["material_name"].strip()))
+
+
+def _resolve_bom_bindings(library, material_types, bom_items):
+    by_scope = defaultdict(list)
+    binding_order = {}
+    for index, binding in enumerate(library["material_bindings"]):
+        scope = binding.get("scope_type") or "type"
+        target = binding.get("target_id", "") if scope != "type" else ""
+        by_scope[binding["material_type_key"], scope, target].append(binding)
+        binding_order[binding["id"]] = index
+
+    mats_by_id = {}
+    mats_by_type_name = {}
+    for material in library["official_materials"]:
+        mats_by_id[material["id"]] = material
+        mats_by_type_name.setdefault((material["material_type_key"], material["name"].strip()), material)
+    groups = {group["id"]: group["name"] for group in library.get("material_groups", [])}
+    resolved = {}
+    for item in bom_items:
+        type_key = item["material_type_key"]
+        if type_key not in material_types:
             continue
-        module = modules[binding["module_id"]]
-        material = material_types[key]
-        module_id = module["id"]
+        type_name = material_types[type_key]["name"]
+        material = _resolve_official_material(item, mats_by_id, mats_by_type_name)
+        group_id = material.get("group_id", "") if material is not None else ""
+        choices = []
+        if material is not None:
+            choices.append(("material", material["id"], f"{type_name}·{material['name']}"))
+        if group_id:
+            choices.append(("group", group_id, f"{type_name}·{groups[group_id]}组"))
+        choices.append(("type", "", type_name))
+        for scope, target, label in choices:
+            bindings = by_scope.get((type_key, scope, target))
+            if bindings:
+                for binding in bindings:
+                    entry = resolved.setdefault(binding["module_id"], {
+                        "binding": binding, "scope_type": scope, "source_label": label, "bom_display_names": [],
+                    })
+                    name = item["display_name"] or type_name
+                    if name not in entry["bom_display_names"]:
+                        entry["bom_display_names"].append(name)
+                break
+    # 模块位置取首个命中的 BOM 项，实际插入沿用官方绑定的排序。
+    return dict(sorted(resolved.items(), key=lambda item: binding_order[item[1]["binding"]["id"]]))
+
+
+def _insert_material_module(steps, module, binding, tails):
+    new_steps = _module_steps(module, binding_origin="material")
+    index = _anchor_index(steps, binding["anchor_key"])
+    if index is None:
+        fallback = _anchor_index(steps, "fqc")
+        index = fallback if fallback is not None else len(steps)
+        steps[index:index] = new_steps
+        return new_steps[0], True
+    _insert(steps, new_steps, index, binding["insert_position"], tails)
+    return new_steps[0], False
+
+
+def _set_material_note(step, names):
+    current = step["remark"]
+    lines = current.split("\n") if current else []
+    lines = [line for line in lines if not line.startswith("涉及：")]
+    if len(names) > 1:
+        lines.append(f"涉及：{'、'.join(names)}")
+    step["remark"] = "\n".join(lines)
+
+
+def _module_leads(steps):
+    first = {}
+    for step in steps:
+        first.setdefault(step["source_module_id"], step)
+    return first
+
+
+def _inject_materials(resolved, modules, steps, log):
+    first_by_module = _module_leads(steps)
+    tails = {}
+    for module_id, entry in resolved.items():
+        module = modules[module_id]
+        scope, label = entry["scope_type"], entry["source_label"]
+        source = {"type": f"勾选「{label}」", "group": f"按分组「{label}」规则",
+                  "material": f"按型号「{label}」专属规则"}[scope]
         lead = first_by_module.get(module_id)
         if lead is None:
-            new_steps = _module_steps(module)
-            index = _anchor_index(steps, binding["anchor_key"])
-            if index is None:
-                index = _anchor_index(steps, "fqc")
-                if index is None:
-                    index = len(steps)
-                steps[index:index] = new_steps
-                log.append(f"勾选「{material['name']}」自动加入「{module['name']}」，已使用备用插入位置")
-            else:
-                _insert(steps, new_steps, index, binding["insert_position"], tails)
-                log.append(f"勾选「{material['name']}」自动加入「{module['name']}」")
-            lead = first_by_module[module_id] = new_steps[0]
+            lead, fallback = _insert_material_module(steps, module, entry["binding"], tails)
+            suffix = "，已使用备用插入位置" if fallback else ""
+            log.append(f"{source}自动加入「{module['name']}」{suffix}")
         else:
-            log.append(f"已勾选「{material['name']}」，继续使用流程中已有的「{module['name']}」")
-        if count > 1:
-            names = "、".join(_display_name(material, index, count) for index in range(1, count + 1))
-            _append_note(lead, "remark", f"涉及：{names}")
+            log.append(f"{'已' if scope == 'type' else ''}{source}，继续使用流程中已有的「{module['name']}」")
+        names = entry["bom_display_names"]
+        if len(names) > 1:
+            _append_note(lead, "remark", f"涉及：{'、'.join(names)}")
 
 
 def _apply_customer(library, customer_code, modules, steps, log):
@@ -198,26 +268,39 @@ def _apply_customer(library, customer_code, modules, steps, log):
             step["is_customer_highlight"] = True
 
 
-def _synthesize(library, board_type, material_types, counts, customer_code):
+def _board_framework(library, board_type):
     frameworks = {row["board_type"]: row for row in library["board_frameworks"]}
     framework = frameworks.get(board_type.strip())
     fallback = framework is None
     if fallback:
         framework = next(row for row in frameworks.values() if row["is_default"])
+    return framework, fallback
+
+
+def _official_modules(library):
+    return {row["id"]: row for row in library["process_modules"] if row["scope"] == "official"}
+
+
+def _synthesize(library, board_type, material_types, customer_code, bom_items):
+    framework, fallback = _board_framework(library, board_type)
     board_name = framework["board_type"]
     log = [f"未找到匹配的板类流程，已使用默认流程：{board_name}" if fallback
            else f"使用板类默认流程：{board_name}"]
-    modules = {row["id"]: row for row in library["process_modules"] if row["scope"] == "official"}
+    modules = _official_modules(library)
     steps = [step for key in framework["module_ids"] for step in _module_steps(modules[key])]
-    _inject_materials(library, material_types, counts, modules, steps, log)
+    _inject_materials(_resolve_bom_bindings(library, material_types, bom_items), modules, steps, log)
     _apply_customer(library, customer_code, modules, steps, log)
     return {"process_steps": resequence_steps(steps), "applied_rules": log, "used_fallback": fallback}
 
 
-def synthesize_process(library, board_type, material_counts, customer_code):
+def synthesize_process(library, board_type, material_counts, customer_code, bom_items=None):
     material_types = {row["key"]: row for row in library["material_types"]}
-    counts = _material_counts(material_counts, material_types)
-    return _synthesize(library, board_type, material_types, counts, customer_code)
+    if bom_items is None:
+        counts = _material_counts(material_counts, material_types)
+        bom = _make_bom(library, material_types, counts)
+    else:
+        bom = normalize_bom_items(bom_items)
+    return _synthesize(library, board_type, material_types, customer_code, bom)
 
 
 def generate_draft(library, wizard):
@@ -227,7 +310,7 @@ def generate_draft(library, wizard):
     material_types = {row["key"]: row for row in library["material_types"]}
     counts = _material_counts(wizard.get("material_counts", {}), material_types)
     bom = _make_bom(library, material_types, counts)
-    result = _synthesize(library, header["board_type"], material_types, counts, header["customer_code"])
+    result = _synthesize(library, header["board_type"], material_types, header["customer_code"], bom)
     now = timestamp()
     return normalize_document({
         "header": header, "bom_items": bom, "process_steps": result["process_steps"],
@@ -235,6 +318,61 @@ def generate_draft(library, wizard):
         "revisions": [{"version": "A0", "content": "首次样品"}],
         "created_at": now, "updated_at": now,
     })
+
+
+def _is_removable_step(step, removable_module_ids, framework_module_ids, legacy):
+    module_id = step["source_module_id"]
+    # 现有编辑器手工拖入模块时同样会保留模块 ID，但使用 step_ 前缀生成行标识。
+    if module_id not in removable_module_ids or step["uid"].startswith("step_"):
+        return False
+    return (step["source_binding_origin"] == "material"
+            or (legacy and module_id not in framework_module_ids and not step["is_customer_highlight"]))
+
+
+def plan_material_process_sync(library, doc, old_bom_items, new_bom_items):
+    doc = mapping(doc, "MI 单据")
+    raw_steps = array(doc.get("process_steps", []), "主工序列表")
+    old_bom = normalize_bom_items(old_bom_items)
+    new_bom = normalize_bom_items(new_bom_items)
+    material_types = {row["key"]: row for row in library["material_types"]}
+    modules = _official_modules(library)
+    board_type = normalize_header(doc.get("header", {}))["board_type"]
+    framework, _ = _board_framework(library, board_type)
+    framework_ids = set(framework["module_ids"])
+    old_resolved = _resolve_bom_bindings(library, material_types, old_bom)
+    new_resolved = _resolve_bom_bindings(library, material_types, new_bom)
+    removable = old_resolved.keys() - new_resolved.keys()
+    updated_steps, removed_ids = [], {}
+    for raw in raw_steps:
+        step = normalize_step(raw)
+        legacy = "source_binding_origin" not in raw
+        if _is_removable_step(step, removable, framework_ids, legacy):
+            removed_ids[step["source_module_id"]] = None
+        else:
+            if legacy:
+                del step["source_binding_origin"]
+            updated_steps.append(step)
+
+    first_by_module = _module_leads(updated_steps)
+    added_ids, tails = [], {}
+    for module_id, entry in new_resolved.items():
+        lead = first_by_module.get(module_id)
+        if lead is None:
+            lead, _ = _insert_material_module(updated_steps, modules[module_id], entry["binding"], tails)
+            added_ids.append(module_id)
+        _set_material_note(lead, entry["bom_display_names"])
+
+    added = [{"id": key, "name": modules[key]["name"]} for key in added_ids]
+    removed = [{"id": key, "name": modules[key]["name"]} for key in removed_ids]
+    changes = [label + "、".join(f"「{module['name']}」" for module in changed)
+               for label, changed in (("将新增", added), ("移除", removed)) if changed]
+    return {
+        "has_changes": bool(changes),
+        "added_modules": added,
+        "removed_modules": removed,
+        "summary": "；".join(changes) if changes else "主件流程无需增减",
+        "process_steps": resequence_steps(updated_steps),
+    }
 
 
 def render_model(value, model_no):

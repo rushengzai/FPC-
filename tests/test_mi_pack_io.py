@@ -29,10 +29,17 @@ class TestMiPackIO(unittest.TestCase):
         local = self.target.save_record("local_modules", {"name": "用户本地工序", "steps": [{}]})
         saved = self.target.save_document({"header": {"model_no": "D1"}})
         original = self.target.library_snapshot()
-        self.source.save_record("official_materials", {
-            "material_type_key": "emi_film", "name": "新电磁膜", "sort_order": -1,
+        group = self.source.save_record("material_groups", {
+            "material_type_key": "emi_film", "name": "电磁膜分组",
+        })
+        model = self.source.save_record("official_materials", {
+            "material_type_key": "emi_film", "name": "新电磁膜", "sort_order": -1, "group_id": group["id"],
         })
         module = self.source.save_record("official_modules", {"name": "新官方工序", "steps": [{}]})
+        for scope, target in (("type", ""), ("group", group["id"]), ("material", model["id"])):
+            self.source.save_record("material_bindings", {
+                "material_type_key": "emi_film", "scope_type": scope, "target_id": target, "module_id": module["id"],
+            })
         self.source.save_record("board_frameworks", {
             "board_type": "新板类", "display_name": "新板类框架", "module_ids": [module["id"]],
         })
@@ -41,8 +48,12 @@ class TestMiPackIO(unittest.TestCase):
 
         summary = export_pack(self.source, self.path)
         raw = self.path.read_text(encoding="utf-8")
-        keys = set(json.loads(raw)["payload"])
-        self.assertEqual(keys, set(self.source.official_snapshot()))
+        payload = json.loads(raw)["payload"]
+        self.assertEqual(set(payload), set(self.source.official_snapshot()))
+        self.assertEqual(payload["material_groups"], [group])
+        self.assertIn(model, payload["official_materials"])
+        self.assertEqual({row["scope_type"] for row in payload["material_bindings"]}, {"type", "group", "material"})
+        self.assertEqual(summary["counts"]["material_groups"], 1)
         for forbidden in ("来源机器本地工序", "admin_salt", "admin_hash", "source-private-pwd", "xytd1234"):
             self.assertNotIn(forbidden, raw)
         self.assertEqual(inspect_pack(self.path), summary)
@@ -58,6 +69,27 @@ class TestMiPackIO(unittest.TestCase):
         with closing(MiStorage(self.root / "mi_data.db.bak")) as backup:
             self.assertEqual(backup.library_snapshot(), original)
             self.assertEqual(backup.load_document(saved["id"]), saved)
+
+    def test_import_legacy_v1_pack_checks_original_payload_and_fills_defaults(self):
+        self.target.save_record("material_groups", {"material_type_key": "emi_film", "name": "将被官方包替换"})
+        export_pack(self.source, self.path)
+        pack = json.loads(self.path.read_text(encoding="utf-8"))
+        payload = pack["payload"]
+        payload.pop("material_groups")
+        for model in payload["official_materials"]:
+            model.pop("group_id")
+        for binding in payload["material_bindings"]:
+            binding.pop("scope_type")
+            binding.pop("target_id")
+        for module in payload["official_modules"]:
+            for step in module["steps"]:
+                step.pop("source_binding_origin")
+        pack["sha256"] = _checksum(payload)
+        self.assertEqual(pack["schema_version"], 1)
+        self.path.write_text(json.dumps(pack, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(inspect_pack(self.path)["counts"]["material_groups"], 0)
+        import_pack(self.target, self.path)
+        self.assertEqual(self.target.official_snapshot(), self.source.official_snapshot())
 
     def test_invalid_json_hash_version_and_missing_fallback_leave_database_untouched(self):
         export_pack(self.source, self.path)

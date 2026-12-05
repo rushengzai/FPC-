@@ -116,8 +116,9 @@ def normalize_bom(value):
     row = mapping(value, "BOM 物料")
     result = text_fields(row, (
         "material_type_key", "display_name", "material_name", "spec_type",
-        "thickness", "panel_size", "unit_usage", "remark",
+        "thickness", "panel_size", "unit_usage", "remark", "material_id",
     ))
+    result["material_id"] = result["material_id"].strip()
     result["uid"] = identifier(row, "uid")
     for key in ("is_custom_material", "has_lot_card"):
         result[key] = boolean(row.get(key, False), key)
@@ -154,7 +155,7 @@ def normalize_step(value, template=False):
 
     result = {
         **_step_fields(row),
-        **text_fields(row, ("name", "anchor_key", "source_module_id")),
+        **text_fields(row, ("name", "anchor_key", "source_module_id", "source_binding_origin")),
         "is_customer_highlight": boolean(row.get("is_customer_highlight", False), "客户高亮"),
         "sub_rows": sub_rows,
     }
@@ -192,6 +193,9 @@ def resequence_steps(value):
     result = []
     for seq_no, raw in enumerate(array(value, "主工序列表"), 1):
         step = normalize_step(raw)
+        # 历史行缺少来源字段，保留该信息供换料预检区分历史自动工序与手工工序。
+        if "source_binding_origin" not in raw:
+            del step["source_binding_origin"]
         step["seq_no"] = seq_no
         result.append(step)
     return result
@@ -255,11 +259,21 @@ def _material_type(row):
     return record
 
 
+def _material_group(row):
+    return {
+        "id": identifier(row),
+        "material_type_key": required(row.get("material_type_key", ""), "物料类型键"),
+        "name": required(row.get("name", ""), "材料分组名称"),
+        **_sorted_record(row),
+    }
+
+
 def _material(row):
     return {
         "id": identifier(row),
         "material_type_key": required(row.get("material_type_key", ""), "物料类型键"),
         "name": required(row.get("name", ""), "材料名称"),
+        "group_id": string(row.get("group_id", ""), "材料分组标识").strip(),
         **text_fields(row, ("default_spec", "default_thickness")),
         **_sorted_record(row),
     }
@@ -293,10 +307,17 @@ def _module(row, scope):
 
 
 def _binding(row):
+    scope = string(row.get("scope_type", ""), "工序绑定范围").strip() or "type"
+    scope = one_of(scope, ("type", "group", "material"), "工序绑定范围")
+    target = string(row.get("target_id", ""), "绑定目标标识").strip()
+    if scope != "type":
+        required(target, "绑定目标标识")
     return {
         "id": identifier(row),
         "material_type_key": required(row.get("material_type_key", ""), "物料类型键"),
         "module_id": required(row.get("module_id", ""), "工艺模块标识"),
+        "scope_type": scope,
+        "target_id": "" if scope == "type" else target,
         "insert_position": one_of(row.get("insert_position", "after"),
                                   ("before", "after"), "物料插入位置"),
         "anchor_key": string(row.get("anchor_key", ""), "物料插入锚点"),
@@ -344,6 +365,7 @@ def _customer(row):
 
 CATALOGS = {
     "material_types": ("official_material_types", "key", _material_type),
+    "material_groups": ("official_material_groups", "id", _material_group),
     "official_materials": ("official_materials", "id", _material),
     "param_dict_items": ("official_param_dicts", "id", _param),
     "official_modules": ("official_process_modules", "id", lambda row: _module(row, "official")),
@@ -369,10 +391,31 @@ def validate_library(library):
     modules = {row["id"] for row in library["official_modules"]}
     if sum(row["is_default"] for row in library["board_frameworks"]) != 1:
         raise MiError("官方库必须保留一个默认板类框架")
-    for key in ("official_materials", "material_bindings"):
-        for row in library[key]:
+    groups = {row["id"]: row for row in library.get("material_groups", [])}
+    materials = {row["id"]: row for row in library["official_materials"]}
+    for records in (groups.values(), materials.values(), library["material_bindings"]):
+        for row in records:
             if row["material_type_key"] not in types:
                 raise MiError(f"物料类型不存在：{row['material_type_key']}")
+
+    group_names = set()
+    for group in groups.values():
+        name = group["name"].strip()
+        key = group["material_type_key"], name.casefold()
+        if key in group_names:
+            raise MiError(f"该材料类型下已存在同名分组：{name}")
+        group_names.add(key)
+    for row in materials.values():
+        group_id = row.get("group_id", "")
+        if group_id and groups.get(group_id, {}).get("material_type_key") != row["material_type_key"]:
+            raise MiError("材料所属分组不存在或不属于当前材料类型")
+    targets = {"group": (groups, "分组"), "material": (materials, "型号")}
+    for row in library["material_bindings"]:
+        target = targets.get(row.get("scope_type", "type"))
+        if target is not None:
+            records, label = target
+            if records.get(row.get("target_id"), {}).get("material_type_key") != row["material_type_key"]:
+                raise MiError(f"绑定目标材料{label}不存在或与材料类型不匹配")
 
     referenced = {row["module_id"] for row in library["material_bindings"]}
     for row in library["board_frameworks"]:
