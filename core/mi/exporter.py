@@ -25,9 +25,9 @@ from .synthesizer import render_model
 
 _MI_WIDTHS = (5, 14.88, 14.63, 6.13, 10.38, 8.88, 15.0, 11.0) + (12.0,) * 6 + (16.0,)
 _AUX_WIDTHS = (6.75, 5.75, 3.5, 10, 7.75, 4.88, 13.0, 7.5) + (13.0,) * 6 + (6.62, 7.38)
-_AUX_MARGINS = PageMargins(left=0.34, right=0.20, top=0.45, bottom=0.45,
-                           header=0.25, footer=0.25)
-_AUX_SCALE = 66
+_AUX_MARGINS = PageMargins(left=0.25, right=0.25, top=0.30, bottom=0.30,
+                           header=0.15, footer=0.15)
+_AUX_SCALE = 58
 _AUX_GAP = 10
 _AUX_ROW_HEIGHT = 21
 _PROCESS_ROW_HEIGHT = 20.25
@@ -81,17 +81,20 @@ def _text_height(value, width, font_size, min_height, *, wrap_words=False):
 
 
 class _Sheet:
-    def __init__(self, sheet, widths, scale, margins=None):
+    def __init__(self, sheet, widths, scale, margins=None, *, fit_width=1, fit_height=0):
         self.sheet = sheet
         self.widths = widths
         self.height = {}
         for column, width in enumerate(widths, 1):
             sheet.column_dimensions[get_column_letter(column)].width = width
         sheet.sheet_view.showGridLines = False
-        sheet.sheet_properties.pageSetUpPr.fitToPage = False
+        sheet.sheet_properties.pageSetUpPr.fitToPage = True
         sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
         sheet.page_setup.orientation = sheet.ORIENTATION_PORTRAIT
+        sheet.page_setup.fitToWidth = fit_width
+        sheet.page_setup.fitToHeight = fit_height
         sheet.page_setup.scale = scale
+        sheet.print_options.horizontalCentered = True
         if margins is not None:
             sheet.page_margins = margins
 
@@ -197,16 +200,17 @@ def _joined(*values):
 
 
 def _revision_sheet(sheet, doc):
-    layout = _Sheet(sheet, (22.5,) * 6, 59,
-                    PageMargins(left=0.6, right=0.6, top=0.8, bottom=0.8))
+    layout = _Sheet(sheet, (12, 18, 18, 18, 14, 18), 75,
+                    PageMargins(left=0.35, right=0.35, top=0.45, bottom=0.45, header=0.2, footer=0.2),
+                    fit_height=1)
     header = doc["header"]
     model_count = len(header_models(header))
     layout.set_heights(1, 62, 24, 24, 38, 36)
     layout.field(1, 1, 6, header["company_name"], size=32, bold=True)
     layout.field(2, 1, 6, "变更履历表", end_row=3, size=28, bold=True)
-    layout.field(4, 1, 1, "厂内料号:", size=20, bold=True, fill=_LABEL_FILL)
+    layout.field(4, 1, 1, "厂内料号:", size=20, bold=True, fill=_LABEL_FILL, fit_lines=True)
     layout.field(4, 2, 6, format_models_inline(header), size=16 if model_count >= 3 else 20,
-                 bold=True, min_height=38 if model_count > 1 else None, wrap_words=True)
+                 bold=True, min_height=38, wrap_words=True)
     for first, last, label in ((1, 1, "版本"), (2, 4, "变更内容"),
                                (5, 5, "设计"), (6, 6, "备注")):
         layout.field(5, first, last, label, size=18, bold=True, fill=_SECTION_FILL)
@@ -342,8 +346,8 @@ def _process_row(layout, row, step, inline_models, highlight, *,
 
 
 def _mi_sheet(sheet, doc):
-    layout = _Sheet(sheet, _MI_WIDTHS, 59,
-                    PageMargins(left=0.15, right=0.15, top=0.15, bottom=0.15, header=0, footer=0))
+    layout = _Sheet(sheet, _MI_WIDTHS, 50,
+                    PageMargins(left=0.25, right=0.25, top=0.25, bottom=0.25, header=0.15, footer=0.15))
     header = doc["header"]
     model_count = len(header_models(header))
     inline_models = format_models_inline(header)
@@ -397,6 +401,7 @@ def _aux_card(layout, row, card, bom, header, stacked_models, model_count):
             is_shared_model = multiple and offset == 0 and first == 1
             size = shared_size if is_shared_model else (14 if is_title else 13)
             layout.field(row + offset, first, last, value, size=size,
+                         align="left" if (offset, first) == (2, 10) else "center",
                          bold=is_title or is_label, fill=_SECTION_FILL if offset == 0 else None,
                          min_height=_AUX_ROW_HEIGHT, fit_lines=is_shared_model)
     top, bottom = row + 4, row + 5
@@ -444,7 +449,7 @@ def _aux_card(layout, row, card, bom, header, stacked_models, model_count):
     layout.field(row, 4, 8, size=13, min_height=_AUX_ROW_HEIGHT)
     row += 1
     layout.field(row, 1, 16, _label("其它特别注意事项", card["special_note"]), size=13,
-                 min_height=_AUX_ROW_HEIGHT)
+                 align="left", min_height=_AUX_ROW_HEIGHT)
     layout._outline(start, 1, row, 16)
     return row
 
@@ -464,28 +469,32 @@ def _aux_sheet(sheet, doc):
         layout.print_area(3)
         return
     row, previous_end = 3, 2
+    page_start, print_areas = 1, []
     page_height, page_count = heading_height, 0
     stacked_models = format_models_stacked(header)
     model_count = len(header_models(header))
     for card in cards:
         end = _aux_card(layout, row, card, bom_by_uid[card["bom_uid"]], header, stacked_models, model_count)
         height = sum(layout.height[index] for index in range(row, end + 1))
-        gap = _AUX_GAP if page_count else 0
-        if heading_height + gap + height > _AUX_PAGE_HEIGHT:
+        if heading_height + height > _AUX_PAGE_HEIGHT:
             raise MiError(f"辅料卡「{card['title']}」内容超出一页，请精简加工工序或注意事项")
         if page_count == 3 or page_height + height > _AUX_PAGE_HEIGHT:
             sheet.row_breaks.append(Break(id=previous_end, max=15))
-            page_height, page_count = heading_height + _AUX_GAP, 0
+            # 按完整卡片分打印区域，使按页宽缩放时也保留页边界。
+            print_areas.append(f"A{page_start}:P{previous_end}")
+            page_start = row
+            page_height, page_count = heading_height, 0
         layout.set_height(end + 1, _AUX_GAP)
         page_count += 1
         page_height += height + _AUX_GAP
         row, previous_end = end + 2, end
-    layout.print_area(previous_end)
+    sheet.print_area = print_areas + [f"A{page_start}:P{previous_end}"]
 
 
 def _feedback_sheet(sheet, doc):
-    layout = _Sheet(sheet, (10.5, 16.88, 54.63, 19.13), 79,
-                    PageMargins(left=0.6, right=0.6, top=0.6, bottom=0.6))
+    layout = _Sheet(sheet, (13.5, 18, 52, 21), 75,
+                    PageMargins(left=0.35, right=0.35, top=0.40, bottom=0.40, header=0.2, footer=0.2),
+                    fit_height=1)
     header, feedback = doc["header"], doc["feedback"]
     multiple = len(header_models(header)) > 1
     layout.set_heights(1, 38, 34, 32, 30)
@@ -495,7 +504,7 @@ def _feedback_sheet(sheet, doc):
     layout.field(3, 2, 3, format_models_inline(header), size=14 if multiple else 16,
                  bold=True, border=_NO_BORDER, min_height=32 if multiple else None, wrap_words=True)
     layout.field(3, 4, 4, _label("日期", feedback["date"]), size=16, bold=True,
-                 border=_NO_BORDER)
+                 align="left", border=_NO_BORDER, min_height=32)
     for column, label in enumerate(("序号", "工序", "异常描述", "签名"), 1):
         layout.field(4, column, column, label, size=15, bold=True, fill=_SECTION_FILL)
     layout.field(5, 1, 1, "1.生产部异常反馈", end_row=13, size=18, bold=True, fill=_LABEL_FILL)
@@ -512,12 +521,12 @@ def _feedback_sheet(sheet, doc):
         layout.field(row, 1, 1, row - 12, size=14, bold=True, fill=_LABEL_FILL, min_height=40)
         if date:
             layout.field(row, 2, 2, label, size=14, bold=True, fill=_LABEL_FILL, min_height=40)
-            layout.field(row, 3, 3, feedback[field], size=14, bold=True, min_height=40)
+            layout.field(row, 3, 3, feedback[field], size=14, bold=True, align="left", min_height=40)
             layout.field(row, 4, 4, _label("改善日期", feedback[date]), size=14, bold=True,
-                         min_height=40)
+                         align="left", min_height=40)
         else:
             layout.field(row, 2, 3, _label(label, feedback[field]), size=14, bold=True, fill=_LABEL_FILL,
-                         min_height=40)
+                         align="left", min_height=44)
             layout.field(row, 4, 4)
     layout._outline(4, 1, 17, 4)
     layout.set_height(18, 34)

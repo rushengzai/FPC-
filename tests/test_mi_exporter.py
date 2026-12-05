@@ -68,7 +68,6 @@ class TestMiExporter(unittest.TestCase):
             enig_note = next(cell for (cell,) in sheet.iter_rows(min_col=15, max_col=15)
                              if cell.value == "206客户发鼎盛")
             self.assertTrue(enig_note.font.bold)
-            self.assertEqual(sheet.page_setup.scale, 59)
 
             aux = book["辅料"]
             expected_names = {card["title"] for card in doc["aux_cards"]}
@@ -84,7 +83,6 @@ class TestMiExporter(unittest.TestCase):
                 self.assertFalse(any(start <= page_break < end for page_break in breaks))
             aux_text = {cell.value for row in aux.iter_rows() for cell in row}
             self.assertTrue({"易撕面向上", "其它特别注意事项：复核模具", "FR4.DRL", "锣板"} <= aux_text)
-            self.assertEqual(aux.page_setup.scale, 66)
             self.assertEqual(book["变更履历表"]["B4"].value, "TEST-A0")
             self.assertEqual(book["变更履历表"]["B7"].value, "调整参数")
             self.assertEqual(book["异常反馈单"]["B3"].value, "TEST-A0")
@@ -170,17 +168,26 @@ class TestMiExporter(unittest.TestCase):
             self.assertEqual(feedback["A5"].fill.fgColor.rgb, "FFF2F4F7")
             self.assertIn("B3:C3", feedback.merged_cells)
             self.assertEqual(feedback.row_dimensions[5].height, 38)
-            for sheet, scale, margins in (
-                (revisions, 59, (0.6, 0.6, 0.8, 0.8)), (mi, 59, (0.15,) * 4),
-                (aux, 66, (0.34, 0.20, 0.45, 0.45)), (feedback, 79, (0.6,) * 4),
+            self.assertEqual([revisions.column_dimensions[col].width for col in "ABCDEF"], [12, 18, 18, 18, 14, 18])
+            self.assertEqual([feedback.column_dimensions[col].width for col in "ABCD"], [13.5, 18, 52, 21])
+            for row in (14, 15):
+                self.assertGreaterEqual(feedback.row_dimensions[row].height, 44)
+            for sheet, scale, fit_height, margins in (
+                (revisions, 75, 1, (0.35, 0.35, 0.45, 0.45, 0.2, 0.2)),
+                (mi, 50, 0, (0.25, 0.25, 0.25, 0.25, 0.15, 0.15)),
+                (aux, 58, 0, (0.25, 0.25, 0.30, 0.30, 0.15, 0.15)),
+                (feedback, 75, 1, (0.35, 0.35, 0.40, 0.40, 0.2, 0.2)),
             ):
                 self.assertEqual(sheet.page_setup.scale, scale)
                 self.assertEqual(sheet.page_setup.paperSize, 9)
                 self.assertEqual(sheet.page_setup.orientation, "portrait")
+                self.assertIs(sheet.sheet_properties.pageSetUpPr.fitToPage, True)
+                self.assertIs(sheet.print_options.horizontalCentered, True)
+                self.assertEqual((sheet.page_setup.fitToWidth, sheet.page_setup.fitToHeight), (1, fit_height))
                 self.assertEqual(tuple(getattr(sheet.page_margins, name) for name in
-                                       ("left", "right", "top", "bottom")), margins)
+                                       ("left", "right", "top", "bottom", "header", "footer")), margins)
 
-    def test_body_cells_centered_and_standard_params_fit_one_line(self):
+    def test_handwriting_fields_left_aligned_body_centered_and_standard_params_fit_one_line(self):
         doc = self._document({"top_coverlay": 1})
         doc["header"].update(customer_name="测试客户", lot_no="L1", card_no="C1")
         export_excel(doc, self.path)
@@ -188,6 +195,14 @@ class TestMiExporter(unittest.TestCase):
             mi = book["MI"]
             self.assertEqual(mi["A3"].alignment.horizontal, "left")
             self.assertEqual(mi["M3"].alignment.horizontal, "right")
+            handwriting = {"异常反馈单": {"D3", "B14", "B15", "C16", "C17", "D16", "D17"},
+                           "辅料": {"J5", "A13"}}
+            self.assertEqual(book["异常反馈单"]["A18"].value, "结案签名")
+            self.assertEqual(book["异常反馈单"]["A18"].alignment.horizontal, "center")
+            for name, addresses in handwriting.items():
+                for address in addresses:
+                    alignment = book[name][address].alignment
+                    self.assertEqual((alignment.horizontal, alignment.vertical), ("left", "center"), address)
             for sheet in book:
                 for row in sheet.iter_rows():
                     for cell in row:
@@ -197,6 +212,8 @@ class TestMiExporter(unittest.TestCase):
                             continue
                         if sheet.title != "辅料" and cell.row == sheet.max_row:
                             continue  # 无框签核行
+                        if cell.coordinate in handwriting.get(sheet.title, ()):
+                            continue
                         self.assertEqual((cell.alignment.horizontal, cell.alignment.vertical),
                                          ("center", "center"), f"{sheet.title} {cell.coordinate}")
             ink = next(cell for (cell,) in mi.iter_rows(min_col=7, max_col=7)
@@ -420,19 +437,26 @@ class TestMiExporter(unittest.TestCase):
                     if str(cell.value).startswith("其它特别注意事项")]
             self.assertEqual(len(ends), 5)
             self.assertEqual([br.id for br in aux.row_breaks.brk], [ends[2]])
+            self.assertEqual(aux.print_area,
+                             f"'辅料'!$A$1:$P${ends[2]},'辅料'!$A${ends[2] + 2}:$P${ends[-1]}")
 
     def test_tall_lot_cards_break_before_three_cards(self):
         doc = self._document({"emi_film": 3})
         for card in doc["aux_cards"][:2]:
             card["special_note"] = "复核" * 625
-        export_excel(doc, self.path)
-
-        with closing(load_workbook(self.path)) as book:
-            aux = book["辅料"]
-            ends = [cell.row for (cell,) in aux.iter_rows(max_col=1)
-                    if str(cell.value).startswith("其它特别注意事项")]
-            self.assertEqual(aux.row_breaks.brk[0].id, ends[0])
-            self.assertGreater(aux.row_dimensions[ends[0]].height, 300)
+        for copies, cards_on_first_page in ((1, 2), (9, 1)):
+            with self.subTest(copies=copies):
+                for card in doc["aux_cards"][:2]:
+                    card["third_steps"] = [card["third_steps"][0]] * copies
+                export_excel(doc, self.path)
+                with closing(load_workbook(self.path)) as book:
+                    aux = book["辅料"]
+                    ends = [cell.row for (cell,) in aux.iter_rows(max_col=1)
+                            if str(cell.value).startswith("其它特别注意事项")]
+                    breaks = [br.id for br in aux.row_breaks.brk]
+                    self.assertEqual(breaks[0], ends[cards_on_first_page - 1])
+                    self.assertTrue(set(breaks).issubset(ends))
+                    self.assertGreater(aux.row_dimensions[ends[0]].height, 300)
 
     def test_zero_cards_and_atomic_locked_file(self):
         doc = self._document({})
