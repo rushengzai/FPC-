@@ -8,13 +8,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from PySide2.QtQml import QQmlApplicationEngine
-from PySide2.QtWidgets import QApplication
-
-from app_qml import create_engine
 from core.mi import MiStorage
-from ui.qml_bridge import AppBridge, MiBridge
-from ui.qml_bridge.mi_bridge import logger as bridge_logger
+
+try:
+    from PySide2.QtWidgets import QApplication, QFileDialog
+    from ui.qml_bridge import MiBridge
+    from ui.qml_bridge.mi_bridge import logger as bridge_logger
+except Exception as exc:
+    MiBridge = None
+    IMPORT_ERROR = exc
+else:
+    IMPORT_ERROR = None
 
 
 _ADMIN_RECORDS = (
@@ -41,6 +45,7 @@ _ADMIN_RECORDS = (
 )
 
 
+@unittest.skipUnless(MiBridge is not None, "MI 桥接层不可用：%s" % (IMPORT_ERROR,))
 class TestMiBridge(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -213,13 +218,13 @@ class TestMiBridge(unittest.TestCase):
         self._fail("generateDraft", "[", reason="JSON")
         self.assertTrue(errors)
         self._ok("loginAdmin", "admin", "xytd1234")
-        with patch("ui.qml_bridge.mi_bridge.QFileDialog.getSaveFileName", return_value=("", "")) as dialog:
+        with patch.object(QFileDialog, "getSaveFileName", return_value=("", "")) as dialog:
             expected = {"ok": False, "error": "", "data": {"cancelled": True}}
             self.assertEqual(self._call("chooseAndExportPack"), expected)
             doc = json.dumps({"header": {"model_no": "M-1"}})
             self.assertEqual(self._call("chooseAndExportExcel", doc), expected)
             self.assertEqual(dialog.call_args.args[2], "M-1_MI流程卡.xlsx")
-        with patch("ui.qml_bridge.mi_bridge.QFileDialog.getOpenFileName", return_value=("", "")):
+        with patch.object(QFileDialog, "getOpenFileName", return_value=("", "")):
             self.assertEqual(self._call("chooseAndInspectPack"), expected)
 
     def test_shared_models_pass_through_draft_and_save_dialog_uses_compact_filename(self):
@@ -235,7 +240,7 @@ class TestMiBridge(unittest.TestCase):
             ("M1", ["M2", "M3", "M3", " "], "M1等3个型号_MI流程卡.xlsx"),
             ("M:1", ["M/2"], "M_1_M_2_MI流程卡.xlsx"),
         )
-        with patch("ui.qml_bridge.mi_bridge.QFileDialog.getSaveFileName", return_value=("", "")) as dialog:
+        with patch.object(QFileDialog, "getSaveFileName", return_value=("", "")) as dialog:
             for primary, shared, name in cases:
                 with self.subTest(name=name):
                     doc = {"header": {"model_no": primary, "shared_models": [{"model_no": item} for item in shared]}}
@@ -256,9 +261,9 @@ class TestMiBridge(unittest.TestCase):
         self.assertFalse(changes)
         saved = self._ok("importDocumentFromPath", path)["document"]
         self.assertEqual(changes[0][0]["id"], saved["id"])
-        with patch("ui.qml_bridge.mi_bridge.QFileDialog.getOpenFileName", return_value=(path, "")):
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(path, "")):
             self.assertEqual(self._ok("chooseAndInspectDocument")["conflicts"][0]["id"], saved["id"])
-        with patch("ui.qml_bridge.mi_bridge.QFileDialog.getSaveFileName",
+        with patch.object(QFileDialog, "getSaveFileName",
                    return_value=(str(self.root / "副本"), "")) as dialog:
             self.assertEqual(self._ok("chooseAndExportDocumentById", saved["id"])["file_path"],
                              str(self.root / "副本.midoc.json"))
@@ -275,12 +280,28 @@ class TestMiBridge(unittest.TestCase):
         self.assertIn("数据库正被占用", result["error"])
         self.assertEqual(len(changes), 2)
         cancelled = {"ok": False, "error": "", "data": {"cancelled": True}}
-        with patch("ui.qml_bridge.mi_bridge.QFileDialog.getSaveFileName", return_value=("", "")) as dialog:
+        with patch.object(QFileDialog, "getSaveFileName", return_value=("", "")) as dialog:
             doc["header"]["shared_models"].append({"model_no": "第三型"})
             self.assertEqual(self._call("chooseAndExportDocument", json.dumps(doc)), cancelled)
             self.assertEqual(dialog.call_args.args[2], "M_1等3个型号_MI交接.midoc.json")
-        with patch("ui.qml_bridge.mi_bridge.QFileDialog.getOpenFileName", return_value=("", "")):
+        with patch.object(QFileDialog, "getOpenFileName", return_value=("", "")):
             self.assertEqual(self._call("chooseAndInspectDocument"), cancelled)
+
+    def test_database_properties_report_the_active_path_and_temp_warning(self):
+        self.assertEqual(self.bridge.databasePath, str(self.root / "mi_data.db"))
+        self.assertFalse(self.bridge.usingTempFallback)
+        bridge = MiBridge()
+        self.addCleanup(bridge.shutdown)
+        path = self.root / "fallback" / "mi_data.db"
+        with patch("core.mi.storage._resolve_default_db_path", return_value=path), \
+                patch("core.mi.storage.gettempdir", return_value=str(self.root)), \
+                self.assertLogs(bridge_logger.name, level="WARNING") as logs:
+            self.assertTrue(bridge.usingTempFallback)
+            self.assertEqual(bridge.databasePath, str(path))
+        self.assertIn(str(path), logs.output[-1])
+        bridge.shutdown()
+        self.assertEqual(bridge.databasePath, "")
+        self.assertFalse(bridge.usingTempFallback)
 
     def test_explicit_readonly_database_returns_chinese_error_without_fallback(self):
         path = self.root / "mi_data.db"
@@ -323,6 +344,13 @@ class TestMiBridge(unittest.TestCase):
         self.assertNotIn("Access denied", result["error"])
 
     def test_application_context_and_slot_metadata(self):
+        try:
+            from PySide2.QtQml import QQmlApplicationEngine
+        except (ImportError, OSError) as exc:
+            self.skipTest("QtQml 不可用：%s" % exc)
+        from app_qml import create_engine
+        from ui.qml_bridge import AppBridge
+
         db_path = self.root / "app_mi_data.db"
         with patch.object(AppBridge, "_load_last_root"), patch("config.config_dir", return_value=self.root):
             application = AppBridge(mi_db_path=db_path)
@@ -344,7 +372,7 @@ class TestMiBridge(unittest.TestCase):
                           "importDocumentFromPath(QString,QString)", "importDocumentFromPath(QString,QString,QString)",
                           "planMaterialProcessSync(QString,QString,QString)"):
             self.assertGreaterEqual(meta.indexOfSlot(signature), 0, signature)
-        for name in ("libraryVersion", "libraryJson", "documentsJson", "isAdmin"):
+        for name in ("libraryVersion", "libraryJson", "documentsJson", "isAdmin", "usingTempFallback", "databasePath"):
             self.assertTrue(meta.property(meta.indexOfProperty(name)).hasNotifySignal())
         application.shutdown()
         self.assertFalse(json.loads(application.mi.loadDocument("missing"))["ok"])

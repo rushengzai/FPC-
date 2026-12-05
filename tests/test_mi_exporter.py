@@ -339,6 +339,22 @@ class TestMiExporter(unittest.TestCase):
                     self.assertEqual([sheet.cell(row, col).value for col in range(3, 8)], expected)
                     self.assertEqual(sheet.cell(row, 3).alignment.horizontal, "left" if append else "center")
 
+    def test_export_writes_updated_and_appended_descriptions_with_stale_segments(self):
+        doc = self._document({})
+        old = "HBT-8100 哑黑"
+        segments = [{"text": old, "align": "left"}]
+        doc["process_steps"] = [
+            {"name": "油墨替换", "description": "PSM-800 深绿", "desc_segments": segments},
+            {"name": "油墨追加", "description": old + "\n二次固化", "desc_segments": segments},
+        ]
+        export_excel(doc, self.path)
+        with closing(load_workbook(self.path)) as book:
+            sheet = book["MI"]
+            for step in doc["process_steps"]:
+                row = next(c.row for (c,) in sheet.iter_rows(min_col=2, max_col=2) if c.value == step["name"])
+                self.assertEqual([sheet.cell(row, col).value for col in range(3, 8)],
+                                 [step["description"], None, None, None, None])
+
     def test_segment_groups_use_seamless_columns_on_main_and_linked_rows(self):
         doc = self._document({})
         left, center, right = "参照图纸，对准\n外形正面贴", "FPC+钢片总厚：", "检查 {{MODEL}}"

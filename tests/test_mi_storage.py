@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from core.mi import MiError, MiStorage
 from core.mi import storage as mi_storage
+from core.mi.models import normalize_document, normalize_step
 from core.mi.synthesizer import generate_draft
 
 
@@ -105,12 +106,12 @@ class TestMiStorage(unittest.TestCase):
     def test_module_segments_normalize_and_draft_has_independent_main_and_sub_rows(self):
         segments = [{"text": " 看图 ", "align": "left"}, {"text": "  "}, {"text": "定位"}]
         model = {"name": "裁切", "steps": [{"description": " ", "desc_segments": segments,
-                                           "sub_rows": [{"description": "摘要", "desc_segments": segments}]}]}
+                                           "sub_rows": [{"description": " 看图  定位", "desc_segments": segments}]}]}
         expected = [{"text": " 看图 ", "align": "left"}, {"text": "定位", "align": "center"}]
         for catalog in ("local_modules", "official_modules"):
             module = self.storage.save_record(catalog, model)
             self.assertEqual(module["steps"][0]["description"], " 看图 \n定位")
-            self.assertEqual(module["steps"][0]["sub_rows"][0]["description"], "摘要")
+            self.assertEqual(module["steps"][0]["sub_rows"][0]["description"], " 看图  定位")
             self.assertEqual(module["steps"][0]["desc_segments"], expected)
         self.storage.save_record("board_frameworks", {
             "board_type": "片段测试", "display_name": "片段测试", "module_ids": [module["id"]],
@@ -127,6 +128,20 @@ class TestMiStorage(unittest.TestCase):
                              ([{"text": 2}], "必须为文本"), ([{"text": "注", "align": []}], "对齐方式仅支持")):
             with self.subTest(value=value), self.assertRaisesRegex(MiError, error):
                 self.storage.save_record("local_modules", {"name": "测试", "steps": [{"desc_segments": value}]})
+
+    def test_segments_must_cover_current_description_on_main_and_sub_rows(self):
+        segments = [{"text": "HBT-8100", "align": "left"}, {"text": "哑黑", "align": "right"}]
+        for description, expected in (("PSM-800 深绿", []), ("HBT-8100 哑黑 新增", []),
+                                      ("新增 HBT-8100 哑黑", []), ("HBT-8100 新增 哑黑", []),
+                                      ("哑黑 HBT-8100", []), (" HBT-8100 \n 哑黑 ", segments)):
+            with self.subTest(description=description):
+                fields = {"description": description, "desc_segments": segments}
+                raw = dict(fields, sub_rows=[fields])
+                doc = normalize_document({"header": {"model_no": "T"}, "process_steps": [raw]})
+                for step in (normalize_step(raw), doc["process_steps"][0]):
+                    for row in (step, step["sub_rows"][0]):
+                        self.assertEqual(row["description"], description)
+                        self.assertEqual(row["desc_segments"], expected)
 
     def test_material_type_generated_key_unique_name_and_deletion(self):
         new = self.storage.save_record("material_types", {"key": " ", "name": " PI辅材 "})
@@ -310,20 +325,52 @@ class TestMiStorage(unittest.TestCase):
                 self.assertEqual(reopened.db_path, fallback)
                 self.assertEqual(reopened.load_document(newer["id"]), newer)
 
+    def test_new_persistent_fallback_migrates_history_from_previous_fallback(self):
+        root = self.db_path.parent
+        new = root / "local" / "mi_data.db"
+        old = root / "workspace" / "mi_data.db"
+        with closing(MiStorage(old)) as previous:
+            saved = previous.save_document({"header": {"model_no": "旧备用库最新单据"}})
+        with patch("config.config_dir", return_value=root), \
+                patch.object(mi_storage, "_fallback_db_paths", return_value=(new, old)), \
+                patch.object(mi_storage, "_can_write_sqlite", side_effect=[False, True]), \
+                self.assertLogs(mi_storage.logger.name, level="WARNING"):
+            with closing(MiStorage()) as migrated:
+                self.assertEqual(migrated.db_path, new)
+                self.assertEqual(migrated.load_document(saved["id"]), saved)
+
     def test_default_path_tries_temp_when_primary_mkdir_and_workspace_probe_fail(self):
         root = self.db_path.parent
         workspace = root / "app" / "mi_data" / "mi_data.db"
         temp = root / "temp" / "FPCInspect" / "mi_data.db"
+        local = root / "local" / "FPCInspect" / "mi_data.db"
+        documents = root / "Documents" / "FPCInspect" / "mi_data.db"
         with patch("config.config_dir", side_effect=PermissionError("read-only")), \
-                patch.dict("os.environ", {"APPDATA": str(root / "appdata")}), \
+                patch.dict("os.environ", {"APPDATA": str(root / "appdata"), "LOCALAPPDATA": str(root / "local")}), \
+                patch.object(Path, "home", return_value=root), \
                 patch.object(mi_storage, "__file__", str(root / "app" / "core" / "mi" / "storage.py")), \
                 patch.object(mi_storage, "gettempdir", return_value=str(root / "temp")), \
-                patch.object(mi_storage, "_can_write_sqlite", side_effect=[False, True]) as probe, \
+                patch.object(mi_storage, "_can_write_sqlite", side_effect=lambda path: path == temp) as probe, \
                 self.assertLogs(mi_storage.logger.name, level="WARNING"):
             with closing(MiStorage()) as storage:
                 self.assertEqual(storage.db_path, temp)
+                self.assertTrue(storage.using_temp_fallback)
                 self.assertTrue(temp.is_file())
-        self.assertEqual([call.args[0] for call in probe.call_args_list], [workspace, temp])
+        self.assertEqual([call.args[0] for call in probe.call_args_list], [local, documents, workspace, temp])
+        with closing(MiStorage(temp)) as explicit:
+            self.assertFalse(explicit.using_temp_fallback)
+
+    def test_persistent_fallback_precedes_temp_and_reports_persistent_storage(self):
+        root = self.db_path.parent
+        local = root / "local"
+        with patch("config.config_dir", return_value=root / "preferred"), \
+                patch.dict("os.environ", {"LOCALAPPDATA": str(local)}), \
+                patch.object(mi_storage, "gettempdir", return_value=str(root / "temp")), \
+                patch.object(mi_storage, "_can_write_sqlite", side_effect=[False, True]), \
+                self.assertLogs(mi_storage.logger.name, level="WARNING"):
+            with closing(MiStorage()) as storage:
+                self.assertEqual(storage.db_path, local / "FPCInspect" / "mi_data.db")
+                self.assertFalse(storage.using_temp_fallback)
 
     def test_no_writable_db_path_reports_chinese_error(self):
         fallback = self.db_path.parent / "workspace" / "mi_data.db"
@@ -497,3 +544,23 @@ class TestMiStorage(unittest.TestCase):
         self.assertEqual(result, {**doc, "header": {**doc["header"], "shared_models": []}})
         summary, = self.storage.list_documents("早期型号")
         self.assertEqual(summary["customer_name"], "早期客户")
+
+    def test_read_legacy_document_and_catalog_normalizes_missing_fields(self):
+        doc = {"id": "legacy", "header": {"model_no": "T"}, "bom_items": [{"uid": "bom"}],
+               "process_steps": [{"uid": "step", "sub_rows": [{"uid": "sub"}]}]}
+        with closing(sqlite3.connect(str(self.db_path))) as db, db:
+            db.execute("INSERT INTO mi_documents (id, model_no, board_type, customer_code, customer_name, "
+                       "version, bom_count, step_count, aux_count, updated_at, doc_json) "
+                       "VALUES ('legacy', 'T', '', '', '', 'A0', 1, 1, 0, '', ?)", (json.dumps(doc),))
+            db.execute("UPDATE official_param_dict_categories SET record_json = ? WHERE record_key = 'inks'",
+                       (json.dumps({"key": "inks", "label": "油墨", "keywords": "油墨，油墨"}),))
+        loaded = self.storage.load_document("legacy")
+        self.assertEqual(loaded["header"]["shared_models"], [])
+        self.assertEqual(loaded["bom_items"][0]["material_id"], "")
+        step, = loaded["process_steps"]
+        self.assertNotIn("source_binding_origin", step)
+        self.assertEqual(step["desc_segments"], [])
+        self.assertEqual(step["sub_rows"][0]["desc_segments"], [])
+        category = next(c for c in self.storage.library_snapshot()["param_dict_categories"] if c["key"] == "inks")
+        self.assertEqual(category["keywords"], ["油墨"])
+        self.assertFalse(category["is_builtin"])

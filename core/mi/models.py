@@ -192,6 +192,17 @@ def normalize_desc_segments(value):
     return result
 
 
+def _segments_cover_description(description, segments):
+    cursor = 0
+    for segment in segments:
+        text = segment["text"]
+        pos = description.find(text, cursor)
+        if pos == -1 or description[cursor:pos].strip():
+            return False
+        cursor = pos + len(text)
+    return not description[cursor:].strip()
+
+
 def _step_fields(value):
     row = mapping(value, "工序")
     result = {
@@ -199,12 +210,16 @@ def _step_fields(value):
         "desc_segments": normalize_desc_segments(row.get("desc_segments")),
         "model_placeholder": boolean(row.get("model_placeholder", False), "型号占位"),
     }
-    if result["desc_segments"] and not result["description"].strip():
-        result["description"] = "\n".join(segment["text"] for segment in result["desc_segments"])
+    segments = result["desc_segments"]
+    if segments:
+        if not result["description"].strip():
+            result["description"] = "\n".join(segment["text"] for segment in segments)
+        elif not _segments_cover_description(result["description"], segments):
+            result["desc_segments"] = []
     return result
 
 
-def normalize_step(value, template=False):
+def normalize_step(value, template=False, preserve_legacy_origin=False):
     row = mapping(value, "主工序")
     sub_rows = []
     for sub in array(row.get("sub_rows", []), "工序子行"):
@@ -221,6 +236,9 @@ def normalize_step(value, template=False):
     }
     if not template:
         result["uid"] = identifier(row, "uid")
+        # 旧单据缺少来源字段，换料预检依靠该标记识别历史工序。
+        if preserve_legacy_origin and "source_binding_origin" not in row:
+            del result["source_binding_origin"]
     return result
 
 
@@ -249,19 +267,16 @@ def normalize_feedback(value):
     }
 
 
-def resequence_steps(value):
+def resequence_steps(value, preserve_legacy_origin=True):
     result = []
     for seq_no, raw in enumerate(array(value, "主工序列表"), 1):
-        step = normalize_step(raw)
-        # 历史行缺少来源字段，保留该信息供换料预检区分历史自动工序与手工工序。
-        if "source_binding_origin" not in raw:
-            del step["source_binding_origin"]
+        step = normalize_step(raw, preserve_legacy_origin=preserve_legacy_origin)
         step["seq_no"] = seq_no
         result.append(step)
     return result
 
 
-def normalize_document(value):
+def normalize_document(value, preserve_legacy_origin=False):
     row = mapping(value, "MI 单据")
     header = normalize_header(row.get("header", {}))
     required(header["model_no"], "生产型号")
@@ -269,7 +284,7 @@ def normalize_document(value):
         **text_fields(row, ("id", "created_at", "updated_at")),
         "header": header,
         "bom_items": normalize_bom_items(row.get("bom_items", [])),
-        "process_steps": resequence_steps(row.get("process_steps", [])),
+        "process_steps": resequence_steps(row.get("process_steps", []), preserve_legacy_origin),
         "aux_cards": rows(row, "aux_cards", normalize_aux),
         "revisions": rows(row, "revisions", lambda item: text_fields(
             mapping(item, "变更履历"), ("version", "content", "designer", "remark"))),

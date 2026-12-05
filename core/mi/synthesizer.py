@@ -327,7 +327,7 @@ def _is_removable_step(step, removable_module_ids, framework_module_ids, legacy)
     # 现有编辑器手工拖入模块时同样会保留模块 ID，但使用 step_ 前缀生成行标识。
     if module_id not in removable_module_ids or step["uid"].startswith("step_"):
         return False
-    return (step["source_binding_origin"] == "material"
+    return (step.get("source_binding_origin") == "material"
             or (legacy and module_id not in framework_module_ids and not step["is_customer_highlight"]))
 
 
@@ -346,13 +346,11 @@ def plan_material_process_sync(library, doc, old_bom_items, new_bom_items):
     removable = old_resolved.keys() - new_resolved.keys()
     updated_steps, removed_ids = [], {}
     for raw in raw_steps:
-        step = normalize_step(raw)
+        step = normalize_step(raw, preserve_legacy_origin=True)
         legacy = "source_binding_origin" not in raw
         if _is_removable_step(step, removable, framework_ids, legacy):
             removed_ids[step["source_module_id"]] = None
         else:
-            if legacy:
-                del step["source_binding_origin"]
             updated_steps.append(step)
 
     first_by_module = _module_leads(updated_steps)

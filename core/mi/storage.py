@@ -74,9 +74,16 @@ def _can_write_sqlite(db_file):
 
 
 def _fallback_db_paths():
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        yield Path(local) / config.APP_NAME / _DB_NAME
+    try:
+        yield Path.home() / "Documents" / config.APP_NAME / _DB_NAME
+    except RuntimeError as exc:
+        logger.warning("无法定位 MI 数据库的用户文档目录：%s", exc)
     yield Path(__file__).resolve().parents[2] / "mi_data" / _DB_NAME
     try:
-        yield Path(gettempdir()) / "FPCInspect" / _DB_NAME
+        yield Path(gettempdir()) / config.APP_NAME / _DB_NAME
     except OSError as exc:
         logger.warning("无法定位 MI 数据库的临时备用目录：%s", exc)
 
@@ -119,15 +126,21 @@ def _resolve_default_db_path():
             return preferred
 
     migration_failed = False
-    for candidate in _fallback_db_paths():
+    candidates = tuple(_fallback_db_paths())
+    for candidate in candidates:
         if candidate == preferred or not _can_write_sqlite(candidate):
             continue
+        source = preferred
         try:
-            if preferred.exists() and not candidate.exists():
-                _migrate_db(preferred, candidate)
+            if not candidate.exists():
+                # 旧版备用库可能已有新增单据，提升到新目录时保留这份历史。
+                source = next((path for path in candidates if path not in (preferred, candidate) and path.exists()),
+                              preferred)
+                if source.exists():
+                    _migrate_db(source, candidate)
         except (OSError, sqlite3.Error) as exc:
             migration_failed = True
-            logger.warning("MI 数据库迁移失败：%s → %s，%s", preferred, candidate, exc)
+            logger.warning("MI 数据库迁移失败：%s → %s，%s", source, candidate, exc)
             continue
         logger.warning("MI 数据库默认路径无法写入，已切换：%s → %s", preferred, candidate)
         return candidate
@@ -139,6 +152,12 @@ def _resolve_default_db_path():
 class MiStorage:
     def __init__(self, db_path=None):
         self.db_path = Path(db_path) if db_path is not None else _resolve_default_db_path()
+        self.using_temp_fallback = False
+        if db_path is None:
+            try:
+                self.using_temp_fallback = Path(gettempdir()).resolve() in self.db_path.resolve().parents
+            except OSError as exc:
+                logger.warning("无法定位 MI 数据库的临时目录：%s", exc)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(self.db_path), isolation_level=None)
         self._db.row_factory = sqlite3.Row
@@ -278,9 +297,7 @@ class MiStorage:
             SELECT record_json FROM {table} ORDER BY sort_order, rowid
         """)
         records = [parse_json(row["record_json"], "数据库库记录") for row in rows]
-        if catalog in ("official_materials", "material_bindings", "official_modules", "local_modules"):
-            return [normalize_record(catalog, row) for row in records]
-        return records
+        return [normalize_record(catalog, row) for row in records]
 
     def _official_records(self):
         return {key: self._records(key) for key in OFFICIAL_CATALOGS}
@@ -477,12 +494,7 @@ class MiStorage:
         if row is None:
             raise MiError("找不到该 MI 单据")
         doc = parse_json(row["doc_json"], "数据库 MI 单据")
-        doc.setdefault("header", {}).setdefault("shared_models", [])
-        for step in doc.get("process_steps", []):
-            step.setdefault("desc_segments", [])
-            for sub in step.get("sub_rows", []):
-                sub.setdefault("desc_segments", [])
-        return doc
+        return normalize_document(doc, preserve_legacy_origin=True)
 
     def _write_document(self, doc):
         header = doc["header"]
@@ -503,11 +515,11 @@ class MiStorage:
               doc["updated_at"].replace("T", " "), json_text(doc)))
 
     def save_document(self, value):
-        doc = normalize_document(value)
+        doc = normalize_document(value, preserve_legacy_origin=True)
         return self._save_document(doc)
 
     def import_document(self, value, overwrite_doc_id=""):
-        doc = normalize_document(value)
+        doc = normalize_document(value, preserve_legacy_origin=True)
         doc["id"] = overwrite_doc_id.strip()
         return self._save_document(doc, require_model_match=True)
 

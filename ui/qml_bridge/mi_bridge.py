@@ -112,6 +112,8 @@ class MiBridge(QObject):
             self._library = library
             self._library_json = library_json
             self._documents_json = documents_json
+            if storage.using_temp_fallback:
+                logger.warning("MI 数据库位于系统临时目录，清理临时文件可能导致数据丢失：%s", storage.db_path)
         return self._storage
 
     def initialize(self):
@@ -133,6 +135,18 @@ class MiBridge(QObject):
     @Property(bool, notify=adminStateChanged)
     def isAdmin(self):
         return self._is_admin
+
+    @Property(bool, notify=libraryChanged)
+    def usingTempFallback(self):
+        if self._storage is None and not self._closed:
+            self.initialize()
+        return bool(self._storage is not None and self._storage.using_temp_fallback)
+
+    @Property(str, notify=libraryChanged)
+    def databasePath(self):
+        if self._storage is None and not self._closed:
+            self.initialize()
+        return str(self._storage.db_path.absolute()) if self._storage is not None else ""
 
     @Property(str, notify=libraryChanged)
     def libraryVersion(self):
