@@ -209,6 +209,9 @@ class MiStorage:
                 self._write_password("xytd1234")
                 self._set_setting("library_version", seed_data.LIBRARY_VERSION)
                 self._set_setting("initialized", "1")
+            elif not self._db.execute("SELECT 1 FROM official_param_dict_categories LIMIT 1").fetchone():
+                for row in seed_data.legacy_param_categories(self._records("param_dict_items")):
+                    self._put_record("param_dict_categories", row)
 
     def _setting(self, key):
         row = self._db.execute("SELECT value FROM mi_settings WHERE key = ?", (key,)).fetchone()
@@ -291,6 +294,8 @@ class MiStorage:
     def save_record(self, catalog, value):
         row = normalize_record(catalog, value)
         with self._transaction(write=True):
+            if catalog == "param_dict_categories" and self._is_builtin_category(row["key"]):
+                row["is_builtin"] = True
             self._put_record(catalog, row)
             if catalog in OFFICIAL_CATALOGS:
                 library = self._official_records()
@@ -298,6 +303,9 @@ class MiStorage:
                 if catalog == "board_frameworks":
                     self._ensure_board_type(row["board_type"], library["param_dict_items"])
         return row
+
+    def _is_builtin_category(self, key):
+        return any(row["key"] == key and row["is_builtin"] for row in self._records("param_dict_categories"))
 
     def _ensure_board_type(self, board_type, parameters):
         board_types = [item for item in parameters if item["dict_key"] == "board_types"]
@@ -337,6 +345,10 @@ class MiStorage:
         if catalog == "customer_rules":
             key = key.casefold()
         with self._transaction(write=True):
+            if catalog == "material_types" and key == "soft_board":
+                raise MiError("「软板」是基础主材料种类，不能删除")
+            if catalog == "param_dict_categories" and self._is_builtin_category(key):
+                raise MiError("系统内置下拉种类不可删除，可修改名称或触发关键词")
             if catalog == "board_frameworks":
                 if any(row["is_default"] and row["board_type"] == key
                        for row in self._records(catalog)):
@@ -347,6 +359,8 @@ class MiStorage:
                 self._delete_dependents("material_groups", "material_type_key", key)
                 self._delete_dependents("official_materials", "material_type_key", key)
                 self._delete_dependents("material_bindings", "material_type_key", key)
+            elif catalog == "param_dict_categories":
+                self._delete_dependents("param_dict_items", "dict_key", key)
             elif catalog == "material_groups":
                 for row in self._records("official_materials"):
                     if row["group_id"] == key:

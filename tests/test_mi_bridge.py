@@ -84,6 +84,25 @@ class TestMiBridge(unittest.TestCase):
         self._fail("deleteMaterialGroup", "test-group", reason="仅管理端可执行此操作")
         self._fail("batchAssignMaterialGroup", "[]", "test-group", reason="仅管理端可执行此操作")
 
+    def test_custom_categories_admin_permissions_edits_and_change_signals(self):
+        self._fail("saveParamDictCategory", "{}", reason="仅管理端可执行此操作")
+        self._fail("deleteParamDictCategory", "inks", reason="仅管理端可执行此操作")
+        self._ok("loginAdmin", "admin", "xytd1234")
+        changes = []
+        self.bridge.libraryChanged.connect(lambda: changes.append(json.loads(self.bridge.libraryJson)))
+        category = self._ok("saveParamDictCategory", json.dumps({"label": "颜色"}))
+        material = self._ok("saveMaterialType", json.dumps({"name": "自定义种类"}))
+        updated = self._ok("saveParamDictCategory", json.dumps({**category, "label": "配色", "keywords": "颜色 配色"}))
+        self.assertEqual(updated["keywords"], ["颜色", "配色"])
+        self.assertIn(updated, changes[-1]["param_dict_categories"])
+        self.assertIn(material, changes[-1]["material_types"])
+        self._fail("deleteParamDictCategory", "inks", reason="系统内置下拉种类不可删除")
+        self.assertEqual(self._ok("deleteParamDictCategory", category["key"]), {})
+        self.assertEqual(self._ok("deleteMaterialType", material["key"]), {})
+        self.assertEqual(len(changes), 5)
+        self.assertNotIn(updated, changes[-1]["param_dict_categories"])
+        self.assertNotIn(material, changes[-1]["material_types"])
+
     def test_group_and_scope_admin_flow_refreshes_library_once_per_change(self):
         self._ok("loginAdmin", "admin", "xytd1234")
         changes = []
@@ -277,6 +296,7 @@ class TestMiBridge(unittest.TestCase):
                           "refreshDocuments(QString,QString)", "generateDraft(QString)",
                           "exportExcelToPath(QString,QString)", "saveMaterialGroup(QString)",
                           "deleteMaterialGroup(QString)", "batchAssignMaterialGroup(QString,QString)",
+                          "saveParamDictCategory(QString)", "deleteParamDictCategory(QString)",
                           "planMaterialProcessSync(QString,QString,QString)"):
             self.assertGreaterEqual(meta.indexOfSlot(signature), 0, signature)
         for name in ("libraryVersion", "libraryJson", "documentsJson", "isAdmin"):

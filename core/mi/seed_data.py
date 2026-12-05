@@ -394,6 +394,44 @@ OFFICIAL_MATERIALS = [
     for key, names in _MATERIAL_NAMES.items()
     for index, name in enumerate(names, 1)
 ]
+PARAM_DICT_CATEGORIES = [
+    {"key": key, "label": label, "keywords": keywords, "is_builtin": True, "sort_order": order}
+    for key, label, keywords, order in (
+        ("inks", "油墨型号", ["油墨", "丝印", "绿油", "黑油", "阻焊"], 10),
+        ("immersion_gold", "沉镍金规格", ["沉镍金", "沉金", "化金"], 20),
+        ("aux_third_ops", "辅料加工方式", [], 30),
+        ("aux_files", "辅料文件 / 模具", [], 40),
+        ("aux_orientations", "辅料加工朝向", [], 50),
+        ("board_types", "产品板类选项", [], 60),
+        ("customer_levels", "客户级别选项", [], 70),
+        ("steel_spec_types", "钢片来料规格", ["钢片"], 80),
+        ("steel_thicknesses", "钢片厚度规格", ["钢片"], 90),
+        ("fr4_thicknesses", "FR4厚度规格", ["FR4"], 100),
+    )
+]
+
+
+def legacy_param_categories(items):
+    categories = list(PARAM_DICT_CATEGORIES)
+    known = {row["key"] for row in categories} | {"stages", "batch_types"}
+    labels = {row["label"].casefold() for row in categories}
+    for item in items:
+        key = item["dict_key"]
+        if key in known:
+            continue
+        label = key
+        suffix = 2
+        while label.casefold() in labels:
+            label = f"{key}（{suffix}）"
+            suffix += 1
+        categories.append(normalize_record("param_dict_categories", {
+            "key": key, "label": label, "sort_order": (len(categories) + 1) * 10,
+        }))
+        known.add(key)
+        labels.add(label.casefold())
+    return categories
+
+
 PARAM_DICT_ITEMS = [
     normalize_record("param_dict_items", {
         "id": f"param-{key}-{index}", "dict_key": key, "value": value, "sort_order": index,
@@ -574,6 +612,7 @@ CUSTOMER_RULES = [
 ]
 
 OFFICIAL_LIBRARY = {
+    "param_dict_categories": PARAM_DICT_CATEGORIES,
     "material_types": MATERIAL_TYPES,
     "official_materials": OFFICIAL_MATERIALS,
     "param_dict_items": PARAM_DICT_ITEMS,

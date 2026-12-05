@@ -51,8 +51,8 @@ class TestMiExporter(unittest.TestCase):
             self.assertEqual(book.sheetnames, ["变更履历表", "MI", "辅料", "异常反馈单"])
             sheet = book["MI"]
             self.assertEqual(sheet["C4"].value, "TEST-A0")
-            self.assertEqual(sheet["C9"].value, "=车间临时材料")
-            self.assertEqual(sheet["C9"].data_type, "s")
+            self.assertEqual(sheet["C10"].value, "=车间临时材料")
+            self.assertEqual(sheet["C10"].data_type, "s")
             self.assertEqual(sheet["B2"].value, None)
             self.assertIn("A1:O2", sheet.merged_cells)
             self.assertIn("C4:H4", sheet.merged_cells)
@@ -107,22 +107,27 @@ class TestMiExporter(unittest.TestCase):
         with closing(load_workbook(self.path)) as book:
             mi = book["MI"]
             first_step = next(row[0].row for row in mi.iter_rows() if type(row[0].value) is int)
-            for address, size in (("A1", 22), ("A3", 20), ("M3", 22), ("C4", 22),
-                                  ("O5", 28), ("A9", 12), (f"B{first_step}", 12)):
+            for address, size in (("A1", 22), ("A3", 16), ("D3", 20), ("M3", 13), ("C4", 18),
+                                  ("O4", 22), ("A10", 11), (f"B{first_step}", 12)):
                 with self.subTest(address=address):
                     self.assertEqual(mi[address].font.sz, size)
                     self.assertTrue(mi[address].font.bold)
             self.assertEqual(mi["A3"].font.name, "黑体")
-            self.assertEqual(mi["C9"].font.sz, 9)
-            self.assertFalse(mi["C9"].font.bold)
-            self.assertEqual(mi["G9"].value, "卷料 0.1MM")
-            self.assertEqual(mi["L6"].value, "交货日期：2026.12.20")
-            self.assertIn("O5:O6", mi.merged_cells)
-            self.assertIn("L6:N6", mi.merged_cells)
-            self.assertEqual([mi.row_dimensions[row].height for row in (1, 2, 4, 5, 6, 7, 8)],
-                             [18.5, 18.5, 28.5, 21, 21, 20, 20])
+            self.assertEqual(mi["C10"].font.sz, 10)
+            self.assertFalse(mi["C10"].font.bold)
+            self.assertEqual(mi["G10"].value, "卷料 0.1MM")
+            self.assertEqual(mi["L6"].value, "交货日期")
+            self.assertEqual(mi["M6"].value, "2026.12.20")
+            self.assertIn("O4:O6", mi.merged_cells)
+            self.assertIn("M6:N6", mi.merged_cells)
+            self.assertEqual([mi.row_dimensions[row].height for row in (1, 2, 3, 5, 6, 7, 8, 9)],
+                             [18.5, 18.5, 26, 22, 22, 7, 22, 20])
+            self.assertGreaterEqual(mi.row_dimensions[4].height, 26)
             self.assertEqual(mi.column_dimensions["I"].width, 13)
-            self.assertEqual(mi["A7"].fill.fgColor.rgb[-6:], "F2F2F2")
+            self.assertEqual(mi["C4"].font.color.rgb, "FFC00000")
+            for address, color in (("A4", "FFF2F4F7"), ("O4", "FFFFF2CC"), ("A8", "FFDCE6F1"),
+                                   ("M8", "FFDCE6F1"), ("A9", "FFF2F4F7")):
+                self.assertEqual(mi[address].fill.fgColor.rgb, color)
             note = next(cell for (cell,) in mi.iter_rows(min_col=15, max_col=15)
                         if cell.value == "206客户发鼎盛")
             self.assertEqual(note.font.sz, 11)
@@ -135,6 +140,8 @@ class TestMiExporter(unittest.TestCase):
             self.assertTrue(revisions["A1"].font.bold)
             self.assertEqual(revisions["A5"].font.sz, 18)
             self.assertTrue(revisions["A5"].font.bold)
+            self.assertEqual(revisions["A5"].fill.fgColor.rgb, "FFDCE6F1")
+            self.assertEqual(revisions["A4"].fill.fgColor.rgb, "FFF2F4F7")
             self.assertEqual(revisions.row_dimensions[1].height, 62)
             self.assertEqual(revisions.row_dimensions[6].height, 34)
             self.assertEqual(revisions.max_row, 18)
@@ -144,6 +151,8 @@ class TestMiExporter(unittest.TestCase):
             self.assertTrue(aux["A1"].font.bold)
             self.assertEqual(aux["D3"].font.sz, 14)
             self.assertTrue(aux["D3"].font.bold)
+            self.assertEqual(aux["D3"].fill.fgColor.rgb, "FFDCE6F1")
+            self.assertEqual(aux["A7"].fill.fgColor.rgb, "FFF2F4F7")
             self.assertEqual(aux["E11"].font.sz, 13)
             self.assertTrue(aux["E11"].font.bold)
             self.assertEqual(aux["E11"].font.color.rgb[-6:], "C00000")
@@ -156,6 +165,8 @@ class TestMiExporter(unittest.TestCase):
             self.assertTrue(feedback["A2"].font.bold)
             self.assertEqual(feedback["A4"].font.sz, 15)
             self.assertTrue(feedback["A4"].font.bold)
+            self.assertEqual(feedback["A4"].fill.fgColor.rgb, "FFDCE6F1")
+            self.assertEqual(feedback["A5"].fill.fgColor.rgb, "FFF2F4F7")
             self.assertIn("B3:C3", feedback.merged_cells)
             self.assertEqual(feedback.row_dimensions[5].height, 38)
             for sheet, scale, margins in (
@@ -171,7 +182,7 @@ class TestMiExporter(unittest.TestCase):
     def test_shared_models_are_printed_in_all_sheets_with_inline_and_stacked_layouts(self):
         doc = self._document({"top_coverlay": 1, "pi_stiffener": 2, "fr4_stiffener": 1})
         primary, second, third = ("2S43462A0", "2S43463A0", "2S43464A0")
-        customer = "不同客户名称" * 7
+        customer = "不同客户名称" * 15
         doc["header"].update(model_no=primary, customer_name="客户甲", shared_models=[
             {"model_no": second, "customer_name": customer},
             {"model_no": third, "customer_name": "客户甲"},
@@ -189,10 +200,12 @@ class TestMiExporter(unittest.TestCase):
             self.assertEqual(book["变更履历表"]["B4"].value, inline)
             self.assertEqual(book["异常反馈单"]["B3"].value, inline)
             self.assertEqual(mi["C4"].value, inline)
-            self.assertEqual(mi["F5"].value, f"客户名称：客户甲 / {customer}")
-            self.assertEqual(mi["C4"].font.sz, 16)
-            self.assertGreaterEqual(mi.row_dimensions[4].height, 28.5)
-            self.assertGreater(mi.row_dimensions[5].height, 21)
+            self.assertEqual(mi["C5"].value, f"客户甲 / {customer}")
+            self.assertIn("C5:I5", mi.merged_cells)
+            self.assertTrue(mi["C5"].alignment.wrap_text)
+            self.assertEqual(mi["C4"].font.sz, 13)
+            self.assertGreaterEqual(mi.row_dimensions[4].height, 26)
+            self.assertGreater(mi.row_dimensions[5].height, 22)
             ink_row = next(cell.row for (cell,) in mi.iter_rows(min_col=3, max_col=3)
                            if cell.value == "正面使用 " + inline)
             self.assertEqual(mi.cell(ink_row, 15).value, "适用 " + inline)
@@ -235,8 +248,13 @@ class TestMiExporter(unittest.TestCase):
                 self.assertGreaterEqual(cell.parent.row_dimensions[cell.row].height,
                                         len(models) * (cell.font.sz * 1.25 + 2.5) + 3)
 
-    def test_merged_and_outer_borders_without_extra_vertical_lines(self):
-        export_excel(self._document({"top_coverlay": 1}), self.path)
+    def test_print_blocks_dividers_and_merged_process_fields(self):
+        doc = self._document({"top_coverlay": 1})
+        drill = next(step for step in doc["process_steps"] if step["anchor_key"] == "drill")
+        drill.update(model_placeholder=True, file_suffix="主文件", extra_param="指定参数")
+        drill["sub_rows"] = [{"description": "子行", "model_placeholder": True,
+                              "file_suffix": "子文件", "extra_param": " "}]
+        export_excel(doc, self.path)
 
         def style(cell, side):
             return getattr(getattr(cell.border, side), "style", None)
@@ -245,9 +263,10 @@ class TestMiExporter(unittest.TestCase):
             mi = book["MI"]
             process_start = next(cell.row for (cell,) in mi.iter_rows(max_col=1)
                                  if str(cell.value).startswith("主件流程"))
-            process_end = mi.max_row - 1
+            process_end = mi.max_row - 2
+            bom_end = process_start - 2
             for sheet, addresses in (
-                (mi, ("A1", "C4", "A5", f"N{mi.max_row}")),
+                (mi, ("A1", "D3", f"N{mi.max_row}")),
                 (book["变更履历表"], ("A18", "D18")),
                 (book["辅料"], ("A1", "P2")),
                 (book["异常反馈单"], ("A2", "C3", "A18")),
@@ -255,11 +274,23 @@ class TestMiExporter(unittest.TestCase):
                 for address in addresses:
                     self.assertTrue(all(style(sheet[address], side) is None
                                         for side in ("top", "bottom", "left", "right")), address)
-            for row, side in ((process_start, "top"), (process_end, "bottom")):
+            for row, height in ((7, 7), (bom_end + 1, 7), (process_end + 1, 6)):
+                self.assertEqual(mi.row_dimensions[row].height, height)
+                for cell in mi[row]:
+                    self.assertIsNone(cell.value)
+                    self.assertFalse(cell.has_style)
+            for row, side in ((4, "top"), (6, "bottom"), (8, "top"), (bom_end, "bottom"),
+                              (process_start, "top"), (process_end, "bottom")):
                 self.assertEqual(style(mi.cell(row, 1), "left"), "medium")
                 self.assertEqual(style(mi.cell(row, 15), "right"), "medium")
                 self.assertEqual(style(mi.cell(row, 1), side), "medium")
                 self.assertEqual(style(mi.cell(row, 15), side), "medium")
+            for row in range(8, bom_end + 1):
+                self.assertEqual(style(mi.cell(row, 12), "right"), "medium")
+                self.assertEqual(style(mi.cell(row, 13), "left"), "medium")
+            for address, side in (("A5", "right"), ("C5", "right"), ("I5", "right"),
+                                  ("J5", "left"), ("O4", "left"), ("C4", "bottom")):
+                self.assertEqual(style(mi[address], side), "thin")
             for cell in (mi["F9"], mi.cell(process_start + 3, 7)):
                 self.assertEqual(style(cell, "right"), "thin")
                 self.assertEqual(style(cell, "bottom"), "thin")
@@ -269,18 +300,27 @@ class TestMiExporter(unittest.TestCase):
                              if cell.value == "钻孔")
             for col, side in ((4, "right"), (5, "left"), (5, "right"), (6, "left"),
                               (6, "right"), (7, "left")):
-                self.assertIsNone(style(mi.cell(drill_row, col), side))
+                self.assertEqual(style(mi.cell(drill_row, col), side), "thin")
             self.assertEqual(style(mi.cell(drill_row, 7), "right"), "thin")
-            self.assertIsNone(style(mi.cell(drill_row + 1, 7), "top"))
-            self.assertEqual(style(mi.cell(drill_row + 1, 7), "bottom"), "thin")
+            sub = drill_row + 1
+            self.assertIn(f"F{sub}:G{sub}", mi.merged_cells)
+            self.assertEqual(mi.cell(sub, 6).value, "子文件")
+            self.assertEqual(mi.cell(drill_row, 7).value, "指定参数")
+            for col in range(3, 16):
+                self.assertEqual(style(mi.cell(drill_row, col), "bottom"), "dotted")
+                self.assertEqual(style(mi.cell(sub, col), "top"), "dotted")
+                self.assertEqual(mi.cell(sub, col).border.top.color.rgb, "FF666666")
+                self.assertEqual(style(mi.cell(sub, col), "bottom"), "thin")
+                self.assertEqual(style(mi.cell(sub + 1, col), "top"), "thin")
 
             aux = book["辅料"]
             self.assertEqual(style(aux["P3"], "top"), "medium")
             self.assertEqual(style(aux["A13"], "left"), "medium")
             self.assertEqual(style(aux["P13"], "bottom"), "medium")
-            self.assertIsNone(style(aux["F11"], "right"))
-            self.assertIsNone(style(aux["H11"], "left"))
-            self.assertEqual(style(aux["H11"], "right"), "thin")
+            for address in ("D11", "E11", "G11", "H11"):
+                for side in ("left", "right"):
+                    self.assertEqual(style(aux[address], side), "thin")
+            self.assertEqual(style(aux["F11"], "right"), "thin")
 
     def test_blank_sub_rows_are_removed_and_text_sub_rows_remain(self):
         doc = self._document({})
@@ -311,11 +351,21 @@ class TestMiExporter(unittest.TestCase):
         self.assertEqual((top["panel_size"], top["unit_usage"]), ("", " "))
         with closing(load_workbook(self.path)) as book:
             mi, aux = book["MI"], book["辅料"]
-            self.assertEqual((mi["H10"].value, mi["J10"].value), ("250*300mm", "216PCS/PNL"))
-            self.assertEqual((mi["H11"].value, mi["J11"].value), ("220*280mm", "216PCS/PNL"))
+            self.assertEqual((mi["H11"].value, mi["J11"].value), ("250*300mm", "216PCS/PNL"))
+            self.assertEqual((mi["H12"].value, mi["J12"].value), ("220*280mm", "216PCS/PNL"))
             self.assertEqual(aux["D4"].value, "216PCS/PNL")
             self.assertEqual((aux["D10"].value, aux["G10"].value), ("开料尺寸：250*300mm", "216PCS/PNL"))
             self.assertEqual((aux["D22"].value, aux["G22"].value), ("开料尺寸：220*280mm", "216PCS/PNL"))
+
+    def test_three_standard_lot_cards_per_page(self):
+        doc = self._document({"emi_film": 5})
+        export_excel(doc, self.path)
+        with closing(load_workbook(self.path)) as book:
+            aux = book["辅料"]
+            ends = [cell.row for (cell,) in aux.iter_rows(max_col=1)
+                    if str(cell.value).startswith("其它特别注意事项")]
+            self.assertEqual(len(ends), 5)
+            self.assertEqual([br.id for br in aux.row_breaks.brk], [ends[2]])
 
     def test_tall_lot_cards_break_before_three_cards(self):
         doc = self._document({"emi_film": 3})

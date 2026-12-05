@@ -323,6 +323,16 @@ class MiBridge(QObject):
 
     @Slot(str, result=str)
     @_action
+    def saveParamDictCategory(self, category_json):
+        return self._save_record("param_dict_categories", category_json)
+
+    @Slot(str, result=str)
+    @_action
+    def deleteParamDictCategory(self, key):
+        return self._delete_record("param_dict_categories", key)
+
+    @Slot(str, result=str)
+    @_action
     def saveParamDictItem(self, item_json):
         return self._save_record("param_dict_items", item_json)
 

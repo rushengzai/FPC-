@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from . import seed_data
 from .models import (
     CATALOGS, OFFICIAL_CATALOGS, MiError, array, mapping, normalize_record, parse_json,
     record_key, required, validate_library,
@@ -87,6 +88,8 @@ def _read_pack(file_path):
 
     library = {}
     for catalog in OFFICIAL_CATALOGS:
+        if catalog == "param_dict_categories" and catalog not in payload:
+            continue
         key_field = CATALOGS[catalog][1]
         records = []
         keys = set()
@@ -101,6 +104,8 @@ def _read_pack(file_path):
             records.append(row)
             keys.add(key)
         library[catalog] = records
+    if "param_dict_categories" not in library:
+        library["param_dict_categories"] = seed_data.legacy_param_categories(library["param_dict_items"])
     validate_library(library)
     return {
         "schema_version": schema_version,

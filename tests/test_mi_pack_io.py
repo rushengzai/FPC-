@@ -45,6 +45,9 @@ class TestMiPackIO(unittest.TestCase):
         })
         self.source.save_record("customer_rules", {"customer_code": "111", "customer_label": "新客户"})
         self.source.save_record("param_dict_items", {"dict_key": "inks", "value": "新油墨"})
+        category = self.source.save_record("param_dict_categories", {"label": "配色", "keywords": ["颜色"]})
+        self.source.save_record("param_dict_items", {"dict_key": category["key"], "value": "蓝色"})
+        custom_type = self.source.save_record("material_types", {"name": "导热片"})
 
         summary = export_pack(self.source, self.path)
         raw = self.path.read_text(encoding="utf-8")
@@ -52,6 +55,8 @@ class TestMiPackIO(unittest.TestCase):
         self.assertEqual(set(payload), set(self.source.official_snapshot()))
         self.assertEqual(payload["material_groups"], [group])
         self.assertIn(model, payload["official_materials"])
+        self.assertIn(category, payload["param_dict_categories"])
+        self.assertIn(custom_type, payload["material_types"])
         self.assertEqual({row["scope_type"] for row in payload["material_bindings"]}, {"type", "group", "material"})
         self.assertEqual(summary["counts"]["material_groups"], 1)
         for forbidden in ("来源机器本地工序", "admin_salt", "admin_hash", "source-private-pwd", "xytd1234"):
@@ -76,6 +81,10 @@ class TestMiPackIO(unittest.TestCase):
         pack = json.loads(self.path.read_text(encoding="utf-8"))
         payload = pack["payload"]
         payload.pop("material_groups")
+        payload.pop("param_dict_categories")
+        self.path.write_text(json.dumps(pack, ensure_ascii=False), encoding="utf-8")
+        with self.assertRaisesRegex(MiError, "SHA256 校验失败"):
+            import_pack(self.target, self.path)
         for model in payload["official_materials"]:
             model.pop("group_id")
         for binding in payload["material_bindings"]:

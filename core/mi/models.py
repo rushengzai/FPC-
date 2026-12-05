@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from string import Formatter
 from uuid import uuid4
@@ -274,7 +275,7 @@ def _material_type(row):
     if count < 0 or (count > 1 and not allow_multiple):
         raise MiError("默认份数超出物料类型允许范围")
     record = {
-        "key": required(row.get("key", ""), "物料类型键"),
+        "key": string(row.get("key", ""), "物料类型键").strip() or f"mat_{new_id()[:8]}",
         "name": required(row.get("name", ""), "物料类型名称"),
         "allow_multiple": allow_multiple,
         "default_count": count,
@@ -314,6 +315,20 @@ def _material(row):
         "name": required(row.get("name", ""), "材料名称"),
         "group_id": string(row.get("group_id", ""), "材料分组标识").strip(),
         **text_fields(row, ("default_spec", "default_thickness")),
+        **_sorted_record(row),
+    }
+
+
+def _param_category(row):
+    keywords = row.get("keywords", [])
+    if isinstance(keywords, str):
+        keywords = re.split(r"[\s,，、;；]+", keywords)
+    words = (string(word, "触发关键词").strip() for word in array(keywords, "触发关键词"))
+    return {
+        "key": string(row.get("key", ""), "下拉种类标识").strip() or f"dict_{new_id()[:8]}",
+        "label": required(row.get("label", ""), "下拉种类名称"),
+        "keywords": list(dict.fromkeys(word for word in words if word)),
+        "is_builtin": boolean(row.get("is_builtin", False), "系统内置标记"),
         **_sorted_record(row),
     }
 
@@ -406,6 +421,7 @@ CATALOGS = {
     "material_types": ("official_material_types", "key", _material_type),
     "material_groups": ("official_material_groups", "id", _material_group),
     "official_materials": ("official_materials", "id", _material),
+    "param_dict_categories": ("official_param_dict_categories", "key", _param_category),
     "param_dict_items": ("official_param_dicts", "id", _param),
     "official_modules": ("official_process_modules", "id", lambda row: _module(row, "official")),
     "material_bindings": ("official_material_bindings", "id", _binding),
@@ -426,6 +442,14 @@ def record_key(catalog, row):
 
 
 def validate_library(library):
+    for catalog, field, label in (("material_types", "name", "原物料种类"),
+                                  ("param_dict_categories", "label", "下拉选项种类")):
+        names = set()
+        for row in library[catalog]:
+            name = row[field].strip()
+            if name.casefold() in names:
+                raise MiError(f"{label}名称重复：{name}")
+            names.add(name.casefold())
     types = {row["key"] for row in library["material_types"]}
     modules = {row["id"] for row in library["official_modules"]}
     if sum(row["is_default"] for row in library["board_frameworks"]) != 1:

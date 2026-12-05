@@ -36,6 +36,75 @@ class TestMiStorage(unittest.TestCase):
         with closing(MiStorage(self.db_path)) as reopened:
             self.assertEqual(reopened.library_snapshot(), library)
 
+    def test_param_category_edit_protection_and_cascade(self):
+        categories = self.storage.library_snapshot()["param_dict_categories"]
+        self.assertEqual([row["sort_order"] for row in categories], list(range(10, 101, 10)))
+        self.assertTrue(all(row["is_builtin"] for row in categories))
+        self.assertIn("油墨", categories[0]["keywords"])
+        self.assertIn("沉镍金", categories[1]["keywords"])
+        catalog = "param_dict_categories"
+        edited = self.storage.save_record(catalog, {
+            "key": "inks", "label": "丝印选项", "keywords": "丝印", "is_builtin": False,
+        })
+        self.assertTrue(edited["is_builtin"])
+        with self.assertRaisesRegex(MiError, "系统内置下拉种类不可删除"):
+            self.storage.delete_record(catalog, "inks")
+        custom = self.storage.save_record(catalog, {
+            "label": " PI加工 ", "keywords": "裁剪，钻孔、冲切 ; 钻孔； 折弯,折弯",
+        })
+        self.assertRegex(custom["key"], r"^dict_[0-9a-f]{8}$")
+        self.assertEqual(custom["keywords"], ["裁剪", "钻孔", "冲切", "折弯"])
+        with self.assertRaisesRegex(MiError, "下拉选项种类名称重复"):
+            self.storage.save_record(catalog, {"label": " pi加工 "})
+        updated = self.storage.save_record(catalog, {
+            **custom, "label": "加工方式", "keywords": [" 丝印 ", "", "丝印"],
+        })
+        self.assertEqual(updated["keywords"], ["丝印"])
+        with self.assertRaisesRegex(MiError, "触发关键词必须为文本"):
+            self.storage.save_record(catalog, {**updated, "keywords": [1]})
+        for value in ("选项一", "选项二"):
+            self.storage.save_record("param_dict_items", {"dict_key": custom["key"], "value": value})
+        self.storage.delete_record(catalog, custom["key"])
+        library = self.storage.library_snapshot()
+        self.assertNotIn(custom["key"], library["param_dicts"])
+        self.assertNotIn(updated, library[catalog])
+        self.assertTrue(library["param_dicts"]["inks"])
+
+    def test_missing_or_empty_category_table_recovers_legacy_items_and_keeps_history(self):
+        saved = self.storage.save_document({"header": {"model_no": "迁移前"}})
+        for key in ("legacy", "LEGACY", "油墨型号"):
+            self.storage.save_record("param_dict_items", {"dict_key": key, "value": "原选项"})
+        old_items = self.storage.official_snapshot()["param_dict_items"]
+        for statement in ("DROP TABLE official_param_dict_categories", "DELETE FROM official_param_dict_categories"):
+            with closing(sqlite3.connect(str(self.db_path))) as db, db:
+                db.execute(statement)
+            with closing(MiStorage(self.db_path)) as reopened:
+                library = reopened.library_snapshot()
+                self.assertEqual(reopened.load_document(saved["id"]), saved)
+                self.assertEqual(library["param_dict_items"], old_items)
+                categories = library["param_dict_categories"]
+                self.assertEqual(len(categories), 13)
+                self.assertEqual(len({row["label"].casefold() for row in categories}), 13)
+                self.assertEqual({row["key"] for row in categories if not row["is_builtin"]},
+                                 {"legacy", "LEGACY", "油墨型号"})
+
+    def test_material_type_generated_key_unique_name_and_deletion(self):
+        new = self.storage.save_record("material_types", {"key": " ", "name": " PI辅材 "})
+        self.assertRegex(new["key"], r"^mat_[0-9a-f]{8}$")
+        with self.assertRaisesRegex(MiError, "原物料种类名称重复"):
+            self.storage.save_record("material_types", {"name": " pi辅材 "})
+        with self.assertRaisesRegex(MiError, "「软板」是基础主材料种类，不能删除"):
+            self.storage.delete_record("material_types", "soft_board")
+        key = new["key"]
+        for catalog, fields in (("material_groups", {"name": "组"}), ("official_materials", {"name": "材料"}),
+                                ("material_bindings", {"module_id": "mod_cut"})):
+            self.storage.save_record(catalog, {"material_type_key": key, **fields})
+        self.storage.delete_record("material_types", key)
+        snapshot = self.storage.library_snapshot()
+        self.assertNotIn(new, snapshot["material_types"])
+        for catalog in ("material_groups", "official_materials", "material_bindings"):
+            self.assertFalse(any(row["material_type_key"] == key for row in snapshot[catalog]))
+
     def test_group_names_are_trimmed_and_unique_within_each_material_type(self):
         group = self.storage.save_record("material_groups", {
             "id": "group-a", "material_type_key": "soft_board", "name": " PI 组 ",

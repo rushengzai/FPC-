@@ -34,15 +34,16 @@ _PROCESS_ROW_HEIGHT = 20.25
 _AUX_PAGE_HEIGHT = (297 / 25.4 - _AUX_MARGINS.top - _AUX_MARGINS.bottom) * 7200 / _AUX_SCALE - 36
 _BLACK = "FF000000"
 _RED = "FFC00000"
-_HEADING_FILL = PatternFill("solid", fgColor="FFF2F2F2")
+_SECTION_FILL = PatternFill("solid", fgColor="FFDCE6F1")
+_LABEL_FILL = PatternFill("solid", fgColor="FFF2F4F7")
+_BATCH_FILL = PatternFill("solid", fgColor="FFFFF2CC")
+_SUB_DIVIDER = Side(style="dotted", color="FF666666")
+_GAP_ROW_HEIGHT = 7
 _CUSTOMER_FILL = PatternFill("solid", fgColor="FFFFF2CC")
 _THIN = Side(style="thin", color=_BLACK)
 _MEDIUM = Side(style="medium", color=_BLACK)
 _BORDER = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)
 _NO_BORDER = Border()
-_NO_LEFT = Border(right=_THIN, top=_THIN, bottom=_THIN)
-_NO_RIGHT = Border(left=_THIN, top=_THIN, bottom=_THIN)
-_HORIZONTAL_BORDER = Border(top=_THIN, bottom=_THIN)
 
 
 def _text_units(text):
@@ -140,7 +141,7 @@ class _Sheet:
                     )
 
     def _outline(self, row1, col1, row2, col2, style="medium"):
-        edge = Side(style=style, color=_BLACK)
+        edge = _MEDIUM if style == "medium" else Side(style=style, color=_BLACK)
 
         def update(row, col, *sides):
             cell = self.sheet.cell(row, col)
@@ -198,12 +199,12 @@ def _revision_sheet(sheet, doc):
     layout.set_heights(1, 62, 24, 24, 38, 36)
     layout.field(1, 1, 6, header["company_name"], size=32, bold=True)
     layout.field(2, 1, 6, "变更履历表", end_row=3, size=28, bold=True)
-    layout.field(4, 1, 1, "厂内料号:", size=20, bold=True)
+    layout.field(4, 1, 1, "厂内料号:", size=20, bold=True, fill=_LABEL_FILL)
     layout.field(4, 2, 6, format_models_inline(header), size=16 if model_count >= 3 else 20,
                  bold=True, align="left", min_height=38 if model_count > 1 else None, wrap_words=True)
     for first, last, label in ((1, 1, "版本"), (2, 4, "变更内容"),
                                (5, 5, "设计"), (6, 6, "备注")):
-        layout.field(5, first, last, label, size=18, bold=True, fill=_HEADING_FILL)
+        layout.field(5, first, last, label, size=18, bold=True, fill=_SECTION_FILL)
     revisions = doc["revisions"]
     end = 6 + max(12, len(revisions))
     for row in range(6, end):
@@ -222,115 +223,111 @@ def _revision_sheet(sheet, doc):
 
 
 def _mi_header(layout, header, inline_models, model_count):
-    multiple = model_count > 1
-    customers = format_customers_inline(header) if multiple else header["customer_name"]
-    layout.set_heights(1, 18.5, 18.5, 26, 28.5, 21, 21)
+    layout.set_heights(1, 18.5, 18.5, 26, 26, 22, 22, _GAP_ROW_HEIGHT)
     layout.field(1, 1, 15, header["company_name"], end_row=2, size=22, bold=True, border=_NO_BORDER)
-    layout.field(3, 1, 2, header["customer_level"], size=20, font="黑体", bold=True,
+    layout.field(3, 1, 3, header["customer_level"], size=16, font="黑体", bold=True,
                  align="left", border=_NO_BORDER)
-    layout.field(3, 3, 7, border=_NO_BORDER)
-    for first, last, value in ((8, 8, header["stage"]), (9, 12, "流  程  卡"),
-                               (13, 14, header["board_type"])):
-        layout.field(3, first, last, value, size=22, bold=True, border=_NO_BORDER)
-    layout.field(3, 15, 15, header["rohs_hf"], size=15, font="黑体", bold=True,
-                 border=_NO_BORDER, min_height=26)
-    layout.field(4, 1, 2, "生产型号：", size=20, bold=True, align="left", border=_NO_BORDER)
-    model_size = {1: 22, 2: 18}.get(model_count, 16)
-    layout.field(4, 3, 8, inline_models, size=model_size, bold=True, align="left", border=_NO_BORDER,
-                 min_height=28.5 if multiple else None, wrap_words=True)
-    for row, fields in (
-        (4, ((9, 11, _label("批号", header["lot_no"])), (12, 15, _label("卡号", header["card_no"])))),
-        (5, ((1, 5, _label("订单数量", header["order_qty"])),
-             (6, 11, _label("客户名称", customers)),
-             (12, 14, _label("客户编码", header["customer_code"])))),
-        (6, ((1, 5, _label("下料数量", header["cut_qty"])),
-             (6, 8, _label("交货数量", header["delivery_qty"])),
-             (9, 11, _label("下单日期", header["order_date"])),
-             (12, 14, _label("交货日期", header["delivery_date"])))),
+    stage = header["stage"].strip()
+    layout.field(3, 4, 12, f"{stage}   流 程 卡" if stage else "流 程 卡",
+                 size=20, bold=True, border=_NO_BORDER)
+    layout.field(3, 13, 15, header["rohs_hf"], size=13, font="黑体", bold=True,
+                 align="right", border=_NO_BORDER, min_height=26)
+
+    for row, first, last, label in (
+        (4, 1, 2, "生产型号"), (4, 9, 9, "板类"), (4, 12, 12, "批号"),
+        (5, 1, 2, "客户名称"), (5, 10, 10, "客户编码"), (5, 12, 12, "卡号"),
+        (6, 1, 2, "订单数量"), (6, 5, 5, "下料数量"), (6, 8, 8, "交货数量"),
+        (6, 10, 10, "下单日期"), (6, 12, 12, "交货日期"),
     ):
-        for first, last, value in fields:
-            layout.field(row, first, last, value, size=14, align="left", border=_NO_BORDER,
-                         min_height=21 if multiple and (row, first) == (5, 6) else None, wrap_words=True)
-    layout.field(5, 15, 15, header["batch_type"], end_row=6, size=28, bold=True, border=_NO_BORDER)
+        layout.field(row, first, last, label, size=11, bold=True, fill=_LABEL_FILL)
+    layout.field(4, 3, 8, inline_models, size={1: 18, 2: 15}.get(model_count, 13),
+                 color=_RED, bold=True, align="left", min_height=26, wrap_words=True)
+    layout.field(4, 10, 11, header["board_type"], size=13, bold=True, min_height=26)
+    layout.field(4, 13, 14, header["lot_no"], size=11, align="left", min_height=26)
+    layout.field(4, 15, 15, header["batch_type"], end_row=6, size=22, bold=True, fill=_BATCH_FILL,
+                 min_height=22)
+    layout.field(5, 3, 9, format_customers_inline(header), size=12, align="left",
+                 min_height=22, wrap_words=True)
+    layout.field(5, 11, 11, header["customer_code"], size=12, bold=True, min_height=22)
+    layout.field(5, 13, 14, header["card_no"], size=11, align="left", min_height=22)
+    for first, last, key in ((3, 4, "order_qty"), (6, 7, "cut_qty"), (9, 9, "delivery_qty"),
+                             (11, 11, "order_date"), (13, 14, "delivery_date")):
+        layout.field(6, first, last, header[key], size=11, min_height=22)
+    layout._outline(4, 1, 6, 15)
 
 
 def _mi_bom(layout, doc):
-    layout.set_heights(7, 20, 20)
-    layout.field(7, 1, 15, "原物料清单（BOM）", size=12, bold=True, fill=_HEADING_FILL)
+    layout.set_heights(8, 22, 20)
+    layout.field(8, 1, 12, "原物料清单（BOM）", size=12, bold=True, fill=_SECTION_FILL)
+    layout.field(8, 13, 15, "变更履历", size=12, bold=True, fill=_SECTION_FILL)
     for first, last, label in (
-        (1, 2, ""), (3, 6, "材料名称"), (7, 7, "型  号"), (8, 9, "生产板尺寸"),
-        (10, 11, "单元数/PNL"), (12, 12, "备注"), (13, 15, "变更履历"),
+        (1, 2, "物料类别"), (3, 6, "材料名称"), (7, 7, "规格/厚度"), (8, 9, "生产板尺寸"),
+        (10, 11, "单元数/PNL"), (12, 12, "备注"), (13, 13, "版本"), (14, 15, "变更内容"),
     ):
-        layout.field(8, first, last, label, size=14 if first == 13 else 12, bold=True, fill=_HEADING_FILL)
+        layout.field(9, first, last, label, size=11, bold=True, fill=_LABEL_FILL)
     bom, revisions = doc["bom_items"], doc["revisions"]
-    rows = max(len(bom), len(revisions) + 1, 4)
+    rows = max(len(bom), len(revisions), 3)
     for index in range(rows):
-        row = 9 + index
         item = bom[index] if index < len(bom) else {}
+        revision = revisions[index] if index < len(revisions) else {}
         spec = " ".join(filter(None, (item.get("spec_type", ""), item.get("thickness", ""))))
         for first, last, value, size in (
-            (1, 2, item.get("display_name", ""), 12), (3, 6, item.get("material_name", ""), 9),
-            (7, 7, spec, 10), (8, 9, item.get("panel_size", ""), 11),
-            (10, 11, item.get("unit_usage", ""), 11), (12, 12, item.get("remark", ""), 10),
+            (1, 2, item.get("display_name", ""), 11), (3, 6, item.get("material_name", ""), 10),
+            (7, 7, spec, 10), (8, 9, item.get("panel_size", ""), 10.5),
+            (10, 11, item.get("unit_usage", ""), 10.5), (12, 12, item.get("remark", ""), 9.5),
+            (13, 13, revision.get("version", ""), 11), (14, 15, revision.get("content", ""), 10.5),
         ):
-            layout.field(row, first, last, value, size=size, bold=first == 1,
-                         align="left" if first in (3, 12) else "center", min_height=19)
-        if index == 0:
-            layout.field(row, 13, 13, "版本", size=12, bold=True, min_height=19)
-            layout.field(row, 14, 15, "变更内容", size=12, bold=True, min_height=19)
-        else:
-            revision = revisions[index - 1] if index <= len(revisions) else {}
-            layout.field(row, 13, 13, revision.get("version", ""), size=12, bold=True, min_height=19)
-            layout.field(row, 14, 15, revision.get("content", ""), size=11, align="left", min_height=19)
-    layout._outline(7, 1, 8 + rows, 15)
-    return 9 + rows
+            layout.field(10 + index, first, last, value, size=size, bold=first in (1, 13),
+                         align="left" if first in (3, 12, 14) else "center", min_height=20)
+    end = 9 + rows
+    layout._outline(8, 1, end, 12)
+    layout._outline(8, 13, end, 15)
+    layout.set_height(end + 1, _GAP_ROW_HEIGHT)
+    return end + 2
 
 
 def _process_header(layout, row):
-    layout.set_heights(row, 20, 17.5, 16.5)
-    title_border = Border(left=_THIN, right=_THIN, top=_MEDIUM, bottom=_MEDIUM)
+    layout.set_heights(row, 22, 17.5, 16.5)
     layout.field(row, 1, 15, "主件流程（以下软板为主件）", size=12, bold=True,
-                 fill=_HEADING_FILL, border=title_border)
+                 fill=_SECTION_FILL)
     top, bottom = row + 1, row + 2
     for first, last, label in (
         (1, 1, "序号"), (2, 2, "工艺流程"), (3, 7, "工艺说明"), (12, 12, "日期"),
         (13, 13, "操作员"), (14, 14, "首件确认"), (15, 15, "备注"),
     ):
-        layout.field(top, first, last, label, end_row=bottom, size=11, bold=True, fill=_HEADING_FILL)
-    layout.field(top, 8, 9, "交接数量", size=11, bold=True, fill=_HEADING_FILL)
-    layout.field(top, 10, 11, "交接时间", size=11, bold=True, fill=_HEADING_FILL)
+        layout.field(top, first, last, label, end_row=bottom, size=11, bold=True, fill=_LABEL_FILL)
+    layout.field(top, 8, 9, "交接数量", size=11, bold=True, fill=_LABEL_FILL)
+    layout.field(top, 10, 11, "交接时间", size=11, bold=True, fill=_LABEL_FILL)
     for col, label in enumerate(("接收", "转出", "接收", "转出"), 8):
-        layout.field(bottom, col, col, label, size=11, bold=True, fill=_HEADING_FILL)
+        layout.field(bottom, col, col, label, size=11, bold=True, fill=_LABEL_FILL)
 
 
 def _process_row(layout, row, step, inline_models, highlight, *,
                  stacked_models=None, sub_row=False, next_is_sub_row=False):
     description, suffix, extra, remark = (render_model(step[key], inline_models) for key in STEP_FIELDS)
     multiple = stacked_models is not None
-    top = None if sub_row else _THIN
-    bottom = None if next_is_sub_row else _THIN
+    border = Border(left=_THIN, right=_THIN, top=_SUB_DIVIDER if sub_row else _THIN,
+                    bottom=_SUB_DIVIDER if next_is_sub_row else _THIN)
     text_size = 10 if sub_row else 11
     if step["model_placeholder"]:
-        layout.field(row, 3, 4, description, size=text_size, align="left",
-                     border=Border(left=_THIN, top=top, bottom=bottom), min_height=_PROCESS_ROW_HEIGHT,
-                     wrap_words=multiple)
+        layout.field(row, 3, 4, description, size=text_size, align="left", border=border,
+                     min_height=_PROCESS_ROW_HEIGHT, wrap_words=multiple)
         layout.field(row, 5, 5, stacked_models if multiple else inline_models, size=10 if multiple else 11,
-                     bold=True, color=_RED, border=Border(top=top, bottom=bottom),
-                     min_height=_PROCESS_ROW_HEIGHT, fit_lines=multiple)
-        layout.field(row, 6, 6, suffix, size=11, bold=True,
-                     border=Border(top=top, bottom=bottom), min_height=_PROCESS_ROW_HEIGHT, wrap_words=multiple)
-        layout.field(row, 7, 7, extra, size=12, bold=True,
-                     border=Border(right=_THIN, top=top, bottom=bottom), min_height=_PROCESS_ROW_HEIGHT,
-                     wrap_words=multiple)
+                     bold=True, color=_RED, border=border, min_height=_PROCESS_ROW_HEIGHT, fit_lines=True)
+        has_extra = bool(extra.strip())
+        layout.field(row, 6, 6 if has_extra else 7, suffix, size=11, bold=True, border=border,
+                     min_height=_PROCESS_ROW_HEIGHT, wrap_words=multiple)
+        if has_extra:
+            layout.field(row, 7, 7, extra, size=10.5, bold=True, border=border,
+                         min_height=_PROCESS_ROW_HEIGHT, wrap_words=multiple)
     else:
         layout.field(row, 3, 7, _joined(description, suffix, extra), size=text_size, align="left",
-                     border=Border(left=_THIN, right=_THIN, top=top, bottom=bottom),
-                     min_height=_PROCESS_ROW_HEIGHT, wrap_words=multiple)
+                     border=border, min_height=_PROCESS_ROW_HEIGHT, wrap_words=multiple)
     for column in range(8, 15):
-        layout.field(row, column, column)
+        layout.field(row, column, column, border=border)
     layout.field(row, 15, 15, remark, size=11 if highlight else 10, bold=highlight, align="left",
                  color=_RED if highlight else _BLACK, fill=_CUSTOMER_FILL if highlight else None,
-                 min_height=_PROCESS_ROW_HEIGHT, wrap_words=multiple)
+                 border=border, min_height=_PROCESS_ROW_HEIGHT, wrap_words=multiple)
 
 
 def _mi_sheet(sheet, doc):
@@ -356,12 +353,14 @@ def _mi_sheet(sheet, doc):
                          stacked_models=stacked_models, sub_row=True, next_is_sub_row=index < len(sub_rows))
         row = end_row + 1
     layout._outline(process_start, 1, row - 1, 15)
+    layout.set_height(row, 6)
+    row += 1
     layout.set_height(row, 24)
     for first, last, label, key in (
         (1, 3, "编制", "author"), (4, 8, "日期", "author_date"), (9, 11, "审核", "reviewer"),
         (12, 13, "核准", "approver"), (14, 15, "文件编号", "doc_code"),
     ):
-        layout.field(row, first, last, _label(label, header[key]), size=12, bold=True,
+        layout.field(row, first, last, _label(label, header[key]), size=11, bold=True,
                      align="right" if key == "doc_code" else "left", border=_NO_BORDER)
     layout.print_area(row)
 
@@ -387,19 +386,20 @@ def _aux_card(layout, row, card, bom, header, stacked_models, model_count):
             is_shared_model = multiple and offset == 0 and first == 1
             size = shared_size if is_shared_model else (14 if is_title else 13)
             layout.field(row + offset, first, last, value, size=size,
-                         bold=is_title or is_label, min_height=_AUX_ROW_HEIGHT, fit_lines=is_shared_model)
+                         bold=is_title or is_label, fill=_SECTION_FILL if offset == 0 else None,
+                         min_height=_AUX_ROW_HEIGHT, fit_lines=is_shared_model)
     top, bottom = row + 4, row + 5
     for first, last, label in (
         (1, 1, "NO."), (2, 3, "工序"), (4, 8, "特指工艺条件"),
         (13, 13, "日期"), (14, 14, "操作员"), (15, 15, "检验员"), (16, 16, "备注"),
     ):
         layout.field(top, first, last, label, end_row=bottom, size=13, bold=True,
-                     fill=_HEADING_FILL, min_height=_AUX_ROW_HEIGHT)
-    layout.field(top, 9, 10, "交接数量", size=13, bold=True, fill=_HEADING_FILL, min_height=_AUX_ROW_HEIGHT)
-    layout.field(top, 11, 12, "交接时间", size=13, bold=True, fill=_HEADING_FILL, min_height=_AUX_ROW_HEIGHT)
+                     fill=_LABEL_FILL, min_height=_AUX_ROW_HEIGHT)
+    layout.field(top, 9, 10, "交接数量", size=13, bold=True, fill=_LABEL_FILL, min_height=_AUX_ROW_HEIGHT)
+    layout.field(top, 11, 12, "交接时间", size=13, bold=True, fill=_LABEL_FILL, min_height=_AUX_ROW_HEIGHT)
     for column, label in enumerate(("接受", "转出", "接受", "转出"), 9):
         layout.field(bottom, column, column, label, size=13, bold=True,
-                     fill=_HEADING_FILL, min_height=_AUX_ROW_HEIGHT)
+                     fill=_LABEL_FILL, min_height=_AUX_ROW_HEIGHT)
 
     def line(number, name):
         layout.field(row, 1, 1, number, size=13, bold=True, min_height=_AUX_ROW_HEIGHT)
@@ -419,13 +419,13 @@ def _aux_card(layout, row, card, bom, header, stacked_models, model_count):
     row += 1
     for third in card["third_steps"] or [{"op_type": "", "file_or_mold": "", "orientation": ""}]:
         line(3, third["op_type"])
-        layout.field(row, 4, 4, "使用：", size=13, align="right", border=_NO_RIGHT,
+        layout.field(row, 4, 4, "使用：", size=13, align="right",
                      min_height=_AUX_ROW_HEIGHT)
         layout.field(row, 5, 6, stacked_models, size=shared_size if multiple else 13, bold=True, color=_RED,
-                     border=_HORIZONTAL_BORDER, min_height=_AUX_ROW_HEIGHT, fit_lines=multiple)
+                     min_height=_AUX_ROW_HEIGHT, fit_lines=True)
         layout.field(row, 7, 7, third["file_or_mold"], size=13, bold=True,
-                     border=_HORIZONTAL_BORDER, min_height=_AUX_ROW_HEIGHT)
-        layout.field(row, 8, 8, third["orientation"], size=13, border=_NO_LEFT,
+                     min_height=_AUX_ROW_HEIGHT)
+        layout.field(row, 8, 8, third["orientation"], size=13,
                      min_height=_AUX_ROW_HEIGHT)
         row += 1
     assembly = "装配" if bom["material_type_key"] in ("pi_stiffener", "fr4_stiffener") else "贴合"
@@ -486,10 +486,10 @@ def _feedback_sheet(sheet, doc):
     layout.field(3, 4, 4, _label("日期", feedback["date"]), size=16, bold=True,
                  align="left", border=_NO_BORDER)
     for column, label in enumerate(("序号", "工序", "异常描述", "签名"), 1):
-        layout.field(4, column, column, label, size=15, bold=True, fill=_HEADING_FILL)
-    layout.field(5, 1, 1, "1.生产部异常反馈", end_row=13, size=18, bold=True)
+        layout.field(4, column, column, label, size=15, bold=True, fill=_SECTION_FILL)
+    layout.field(5, 1, 1, "1.生产部异常反馈", end_row=13, size=18, bold=True, fill=_LABEL_FILL)
     for row, item in enumerate(feedback["items"], 5):
-        layout.field(row, 2, 2, item["process"], size=14, bold=True, min_height=38)
+        layout.field(row, 2, 2, item["process"], size=14, bold=True, fill=_LABEL_FILL, min_height=38)
         layout.field(row, 3, 3, item["description"], size=13, align="left", min_height=38)
         layout.field(row, 4, 4, item["signature"], size=13, min_height=38)
     for row, label, field, date in (
@@ -498,14 +498,14 @@ def _feedback_sheet(sheet, doc):
         (16, "设计工程师回复改善对策", "design_countermeasure", "design_date"),
         (17, "结论", "conclusion", "conclusion_date"),
     ):
-        layout.field(row, 1, 1, row - 12, size=14, bold=True, min_height=40)
+        layout.field(row, 1, 1, row - 12, size=14, bold=True, fill=_LABEL_FILL, min_height=40)
         if date:
-            layout.field(row, 2, 2, label, size=14, bold=True, align="left", min_height=40)
+            layout.field(row, 2, 2, label, size=14, bold=True, fill=_LABEL_FILL, align="left", min_height=40)
             layout.field(row, 3, 3, feedback[field], size=14, bold=True, align="left", min_height=40)
             layout.field(row, 4, 4, _label("改善日期", feedback[date]), size=14, bold=True,
                          align="left", min_height=40)
         else:
-            layout.field(row, 2, 3, _label(label, feedback[field]), size=14, bold=True,
+            layout.field(row, 2, 3, _label(label, feedback[field]), size=14, bold=True, fill=_LABEL_FILL,
                          align="left", min_height=40)
             layout.field(row, 4, 4)
     layout._outline(4, 1, 17, 4)
