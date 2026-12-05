@@ -1,6 +1,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import Qt.labs.settings 1.0
 import "../../components"
 
 /* 新建 MI 向导弹窗：填表头核心字段 + 按物料类型勾选/配置多份辅料 -> 自动 4 层合成草稿 */
@@ -19,6 +20,13 @@ ModalDialog {
     property var materialCounts: ({})
     property int countsVersion: 0
     property var sharedModels: []
+
+    Settings {
+        id: wizardSettings
+        category: "mi_wizard"
+        property string lastAuthor: ""
+        property string lastReviewer: ""
+    }
 
     function dictList(key, fallback) {
         var dicts = (libraryData && libraryData.param_dicts) ? libraryData.param_dicts : null
@@ -46,8 +54,8 @@ ModalDialog {
         modelNoField.text = ""
         customerCodeField.text = ""
         customerNameField.text = ""
-        authorField.text = "刘红军"
-        reviewerField.text = "刘红军"
+        authorField.text = wizardSettings.lastAuthor || ""
+        reviewerField.text = wizardSettings.lastReviewer || ""
         var btList = dictList("board_types", ["双面板", "单面板", "通用基础"])
         var doubleIdx = btList.indexOf("双面板")
         boardTypeCombo.currentIndex = doubleIdx >= 0 ? doubleIdx : 0
@@ -124,6 +132,8 @@ ModalDialog {
         }
         var res = JSON.parse(miApi.generateDraft(JSON.stringify(payload)))
         if (res.ok && res.data) {
+            wizardSettings.lastAuthor = authorField.text.trim()
+            wizardSettings.lastReviewer = reviewerField.text.trim()
             close()
             draftGenerated(res.data)
         } else {
@@ -282,14 +292,14 @@ ModalDialog {
                             Layout.fillWidth: true
                             spacing: 4
                             Text { text: "编制人"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                            InputField { id: authorField; Layout.fillWidth: true; th: root.th; text: "刘红军" }
+                            InputField { id: authorField; Layout.fillWidth: true; th: root.th; text: ""; placeholderText: "填写编制人（自动记住上次填写）" }
                         }
 
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 4
                             Text { text: "审核人"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                            InputField { id: reviewerField; Layout.fillWidth: true; th: root.th; text: "刘红军" }
+                            InputField { id: reviewerField; Layout.fillWidth: true; th: root.th; text: ""; placeholderText: "填写审核人（自动记住上次填写）" }
                         }
                     }
                 }

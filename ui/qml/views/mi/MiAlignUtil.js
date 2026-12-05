@@ -44,17 +44,27 @@ function buildCharAligns(fullText, segments) {
         cursor = pos + seg.text.length
     }
     if (!matchedAll) {
-        // 回退：若文本已被外部自由修改过，仅在长度完全匹配时按段顺序分配
-        var idx = 0
-        for (var m = 0; m < segs.length && idx < txt.length; m++) {
-            var s = segs[m]
-            if (!s || typeof s.text !== "string") continue
-            var al = (s.align === "left" || s.align === "right") ? s.align : "center"
-            for (var n = 0; n < s.text.length && idx < txt.length; n++, idx++)
-                aligns[idx] = al
-            if (idx < txt.length && txt.charAt(idx) === "\n") {
-                aligns[idx] = al
-                idx++
+        // 回退：仅当所有有效片段按换行拼接后的总长度与当前文本完全一致时才按段顺序分配
+        var expectedLen = 0
+        var validCount = 0
+        for (var v = 0; v < segs.length; v++) {
+            if (segs[v] && typeof segs[v].text === "string" && segs[v].text.trim()) {
+                expectedLen += segs[v].text.length
+                validCount++
+            }
+        }
+        if (validCount > 0 && expectedLen + (validCount - 1) === txt.length) {
+            var idx = 0
+            for (var m = 0; m < segs.length && idx < txt.length; m++) {
+                var s = segs[m]
+                if (!s || typeof s.text !== "string" || !s.text.trim()) continue
+                var al = (s.align === "left" || s.align === "right") ? s.align : "center"
+                for (var n = 0; n < s.text.length && idx < txt.length; n++, idx++)
+                    aligns[idx] = al
+                if (idx < txt.length && txt.charAt(idx) === "\n") {
+                    aligns[idx] = al
+                    idx++
+                }
             }
         }
     }
@@ -106,15 +116,10 @@ function applySelectionAlign(fullText, existingSegments, selStart, selEnd, targe
     return segmentsFromAligns(txt, aligns)
 }
 
-function syncSegmentsOnTextEdit(oldText, newText, existingSegments) {
-    var segs = parseSegments(existingSegments)
-    if (segs.length === 0)
-        return []
+function syncCharAlignsDiff(oldText, newText, oldAligns) {
     var o = String(oldText || "")
     var n = String(newText || "")
-    if (n.length === 0)
-        return []
-    var oldAligns = buildCharAligns(o, segs)
+    var aligns = Array.isArray(oldAligns) ? oldAligns : []
     var p = 0
     var minLen = Math.min(o.length, n.length)
     while (p < minLen && o.charCodeAt(p) === n.charCodeAt(p))
@@ -127,20 +132,33 @@ function syncSegmentsOnTextEdit(oldText, newText, existingSegments) {
     }
     var insLen = newEnd - p
     var inheritAlign = "center"
-    if (p > 0 && p - 1 < oldAligns.length)
-        inheritAlign = oldAligns[p - 1] || "center"
-    else if (oldEnd < oldAligns.length)
-        inheritAlign = oldAligns[oldEnd] || "center"
+    if (p > 0 && p - 1 < aligns.length)
+        inheritAlign = aligns[p - 1] || "center"
+    else if (oldEnd < aligns.length)
+        inheritAlign = aligns[oldEnd] || "center"
 
-    var nextAligns = oldAligns.slice(0, p)
+    var nextAligns = aligns.slice(0, p)
     for (var i = 0; i < insLen; i++)
         nextAligns.push(inheritAlign)
-    for (var j = oldEnd; j < oldAligns.length; j++)
-        nextAligns.push(oldAligns[j])
+    for (var j = oldEnd; j < aligns.length; j++)
+        nextAligns.push(aligns[j])
+    return nextAligns
+}
+
+function syncSegmentsOnTextEdit(oldText, newText, existingSegments) {
+    var segs = parseSegments(existingSegments)
+    if (segs.length === 0)
+        return []
+    var o = String(oldText || "")
+    var n = String(newText || "")
+    if (n.length === 0)
+        return []
+    var oldAligns = buildCharAligns(o, segs)
+    var nextAligns = syncCharAlignsDiff(o, n, oldAligns)
     return segmentsFromAligns(n, nextAligns)
 }
 
-function previewGroups(rawText, segments) {
+function previewGroups(rawText, segments, modelPlaceholder) {
     var segs = parseSegments(segments)
     var gLeft = []
     var gCenter = []
@@ -156,10 +174,19 @@ function previewGroups(rawText, segments) {
             else gCenter.push(segs[k].text)
         }
     }
+    var leftText = gLeft.join("\n")
+    var centerText = gCenter.join("\n")
+    var rightText = gRight.join("\n")
+    // 与后端 exporter._description_cells 对齐：带型号工序说明栏仅占 C:D 两列，若同时有三组则中+右合入右列并取右对齐
+    if (modelPlaceholder && leftText !== "" && centerText !== "" && rightText !== "") {
+        rightText = centerText + "\n" + rightText
+        centerText = ""
+    }
     return {
-        left: gLeft.join("\n"),
-        center: gCenter.join("\n"),
-        right: gRight.join("\n"),
-        hasCustom: segs.length > 0
+        left: leftText,
+        center: centerText,
+        right: rightText,
+        hasCustom: segs.length > 0,
+        twoColumn: !!modelPlaceholder
     }
 }

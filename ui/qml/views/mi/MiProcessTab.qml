@@ -244,6 +244,27 @@ Item {
         stepsMutatedInPlace()
     }
 
+    function onSubRowDescEdited(stepIdx, subIdx, newText, syncModelJson) {
+        if (!Array.isArray(root.steps) || stepIdx < 0 || stepIdx >= root.steps.length)
+            return
+        var subs = root.steps[stepIdx].sub_rows
+        if (!Array.isArray(subs) || subIdx < 0 || subIdx >= subs.length)
+            return
+        var oldText = String(subs[subIdx].description || "")
+        var changed = oldText !== newText
+        if (changed) {
+            var existingSegs = subs[subIdx].desc_segments
+            subs[subIdx].desc_segments = (Array.isArray(existingSegs) && existingSegs.length > 0)
+                ? AlignUtil.syncSegmentsOnTextEdit(oldText, newText, existingSegs)
+                : []
+            subs[subIdx].description = newText
+        }
+        if (syncModelJson && stepIdx < stepModel.count)
+            stepModel.setProperty(stepIdx, "subRowsJson", JSON.stringify(subs))
+        if (changed)
+            stepsMutatedInPlace()
+    }
+
     /* 原子修改连体子行字段：仅刷新该行的 subRowsJson，不打扰列表其余行 */
     function setSubRowFieldAtomic(stepIdx, subIdx, field, value, syncModelJson) {
         if (!Array.isArray(root.steps) || stepIdx < 0 || stepIdx >= root.steps.length)
@@ -397,19 +418,22 @@ Item {
         var title = ""
         var initText = ""
         var initSegs = []
+        var isModelPh = false
         if (subIdx >= 0) {
             var subs = st.sub_rows || []
             if (subIdx >= subs.length) return
             title = "编辑 #" + (stepIdx + 1) + "「" + (st.name || "工序") + "」连体子行说明"
             initText = subs[subIdx].description || ""
             initSegs = subs[subIdx].desc_segments || []
+            isModelPh = !!subs[subIdx].model_placeholder
         } else {
             title = "编辑 #" + (stepIdx + 1) + "「" + (st.name || "工序") + "」工艺说明"
             initText = st.description || ""
             initSegs = st.desc_segments || []
+            isModelPh = !!st.model_placeholder
         }
         var cats = root.matchedKeywordCategories(st.name, st.description)
-        descEditorDialog.openEditor(title, initText, initSegs, cats, !!startFullScreen)
+        descEditorDialog.openEditor(title, initText, initSegs, cats, !!startFullScreen, isModelPh)
     }
 
     function openLocalStepDescEditor(localIdx) {
@@ -421,7 +445,7 @@ Item {
         root.bigEditLocalIdx = localIdx
         var title = "编辑本地模块第 " + (localIdx + 1) + " 道工序「" + (st.name || "未命名") + "」工艺说明"
         var cats = root.matchedKeywordCategories(st.name, st.description)
-        descEditorDialog.openEditor(title, st.description || "", st.desc_segments || [], cats, false)
+        descEditorDialog.openEditor(title, st.description || "", st.desc_segments || [], cats, false, !!st.model_placeholder)
     }
 
     /* ---- 拖拽落点计算 + 跨屏边缘自动滚动 ---- */
@@ -881,7 +905,7 @@ Item {
                             property bool isSelected: root.selectedStepIndex === index
                             property var matchedCats: root.matchedKeywordCategories(model.name, model.description)
                             property var subRowsList: root.parseSubRows(model.subRowsJson)
-                            property var descPreview: AlignUtil.previewGroups(model.description, model.descSegmentsJson)
+                            property var descPreview: AlignUtil.previewGroups(model.description, model.descSegmentsJson, model.modelPlaceholder)
                             width: stepListView.width - 10
                             height: stepCard.implicitHeight + 6
 
@@ -1341,10 +1365,10 @@ Item {
                                                                 if (activeFocus) {
                                                                     root.selectedStepIndex = stepWrapper.stepIdx
                                                                 } else {
-                                                                    root.setSubRowFieldAtomic(stepWrapper.stepIdx, subRowBox.subIdx, "description", text, true)
+                                                                    root.onSubRowDescEdited(stepWrapper.stepIdx, subRowBox.subIdx, text, true)
                                                                 }
                                                             }
-                                                            onTextChanged: if (activeFocus) root.setSubRowFieldAtomic(stepWrapper.stepIdx, subRowBox.subIdx, "description", text, false)
+                                                            onTextChanged: if (activeFocus) root.onSubRowDescEdited(stepWrapper.stepIdx, subRowBox.subIdx, text, false)
                                                         }
                                                         /* 子行也自动支持关键词常用下拉（如印油墨子行直接选油墨型号） */
                                                         MiSelect {
@@ -1357,7 +1381,7 @@ Item {
                                                             model: stepWrapper.matchedCats.length > 0 ? stepWrapper.matchedCats[0].options : []
                                                             onSelected: {
                                                                 subDescField.text = text
-                                                                root.setSubRowFieldAtomic(stepWrapper.stepIdx, subRowBox.subIdx, "description", text, true)
+                                                                root.setSubRowDescWithSegments(stepWrapper.stepIdx, subRowBox.subIdx, text, [])
                                                                 root.toastRequested("已填入" + stepWrapper.matchedCats[0].label)
                                                             }
                                                         }
@@ -1546,7 +1570,15 @@ Item {
                             InputField {
                                 Layout.fillWidth: true; implicitHeight: 32; th: root.th
                                 text: modelData.description || ""; placeholderText: "工艺说明（点右侧「全屏」可多行与设左/右对齐）"
-                                onTextChanged: if (activeFocus && root.editingLocalSteps[rIdx]) root.editingLocalSteps[rIdx].description = text
+                                onTextChanged: {
+                                    if (activeFocus && root.editingLocalSteps[rIdx]) {
+                                        var st = root.editingLocalSteps[rIdx]
+                                        var oldTxt = String(st.description || "")
+                                        if (Array.isArray(st.desc_segments) && st.desc_segments.length > 0)
+                                            st.desc_segments = AlignUtil.syncSegmentsOnTextEdit(oldTxt, text, st.desc_segments)
+                                        st.description = text
+                                    }
+                                }
                             }
                             AppButton {
                                 th: root.th; implicitWidth: 52; implicitHeight: 30; text: "全屏"

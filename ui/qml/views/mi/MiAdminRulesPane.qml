@@ -41,6 +41,8 @@ Item {
     property string selectedCustomerCode: ""
     property var editingCustomer: null
     property bool customerDirty: false
+    property string pendingSwitchKind: "" // "framework" | "customer"
+    property var pendingSwitchTarget: null
 
     function deepClone(obj) { return JSON.parse(JSON.stringify(obj)) }
 
@@ -102,10 +104,59 @@ Item {
         frameworkDirty = false
     }
 
+    function requestSelectFramework(fw) {
+        if (!fw || fw.board_type === selectedBoardType)
+            return
+        if (frameworkDirty && editingFramework) {
+            pendingSwitchKind = "framework"
+            pendingSwitchTarget = fw
+            rulesUnsavedDialog.open()
+            return
+        }
+        selectFramework(fw)
+    }
+
     function selectCustomer(cr) {
         selectedCustomerCode = cr ? cr.customer_code : ""
         editingCustomer = cr ? deepClone(cr) : null
         customerDirty = false
+    }
+
+    function requestSelectCustomer(cr) {
+        if (!cr || cr.customer_code === selectedCustomerCode)
+            return
+        if (customerDirty && editingCustomer) {
+            pendingSwitchKind = "customer"
+            pendingSwitchTarget = cr
+            rulesUnsavedDialog.open()
+            return
+        }
+        selectCustomer(cr)
+    }
+
+    function hasUnsavedChanges() {
+        return !!(frameworkDirty || customerDirty)
+    }
+
+    function saveUnsavedChanges() {
+        if (!root.miApi) return false
+        if (frameworkDirty && editingFramework) {
+            var fwRes = callApi(root.miApi.saveBoardFramework(JSON.stringify(editingFramework)))
+            if (!fwRes.ok) return false
+            frameworkDirty = false
+        }
+        if (customerDirty && editingCustomer) {
+            var crRes = callApi(root.miApi.saveCustomerRule(JSON.stringify(editingCustomer)))
+            if (!crRes.ok) return false
+            customerDirty = false
+        }
+        return true
+    }
+
+    function discardUnsavedChanges() {
+        frameworkDirty = false
+        customerDirty = false
+        syncSelections()
     }
 
     function syncSelections() {
@@ -193,7 +244,7 @@ Item {
                             color: active ? root.th.brandSoft : (fwHover.containsMouse ? root.th.surfaceHover : root.th.surfaceSubtle)
                             border.width: active ? 1.5 : 1
                             border.color: active ? root.th.brand : root.th.border
-                            MouseArea { id: fwHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.selectFramework(modelData) }
+                            MouseArea { id: fwHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.requestSelectFramework(modelData) }
                             RowLayout {
                                 anchors { fill: parent; leftMargin: 10; rightMargin: 8 }
                                 Text { Layout.fillWidth: true; text: modelData.board_type; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: active; elide: Text.ElideRight }
@@ -443,7 +494,7 @@ Item {
                             color: active ? root.th.brandSoft : (custHover.containsMouse ? root.th.surfaceHover : root.th.surfaceSubtle)
                             border.width: active ? 1.5 : 1
                             border.color: active ? root.th.brand : root.th.border
-                            MouseArea { id: custHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.selectCustomer(modelData) }
+                            MouseArea { id: custHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.requestSelectCustomer(modelData) }
                             RowLayout {
                                 anchors { fill: parent; leftMargin: 12; rightMargin: 8 }
                                 Text { Layout.fillWidth: true; text: modelData.customer_code + "  " + (modelData.customer_label || ""); color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: active; elide: Text.ElideRight }
@@ -651,6 +702,61 @@ Item {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---- 切换板类 / 客户时未保存修改拦截弹窗 ---- */
+    ModalDialog {
+        id: rulesUnsavedDialog
+        th: root.th
+        preferredWidth: 420
+        contentItem: ColumnLayout {
+            spacing: root.th.gapM
+            Text {
+                text: "当前有未保存的配置修改"
+                color: root.th.textPrimary
+                font.family: root.th.fontFamily
+                font.pixelSize: root.th.fsSection
+                font.bold: true
+            }
+            Text {
+                Layout.fillWidth: true
+                text: root.pendingSwitchKind === "framework"
+                      ? ("产品类型「" + (root.editingFramework ? root.editingFramework.board_type : "") + "」的默认流程尚未保存，切换后未保存改动将丢失。")
+                      : ("客户「" + (root.editingCustomer ? root.editingCustomer.customer_code : "") + "」的特殊要求尚未保存，切换后未保存改动将丢失。")
+                color: root.th.textSecondary
+                font.family: root.th.fontFamily
+                font.pixelSize: root.th.fsBodySmall
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: root.th.gapS
+                Item { Layout.fillWidth: true }
+                AppButton { th: root.th; text: "取消"; onClicked: rulesUnsavedDialog.close() }
+                AppButton {
+                    th: root.th; text: "放弃修改"
+                    onClicked: {
+                        var kind = root.pendingSwitchKind
+                        var target = root.pendingSwitchTarget
+                        rulesUnsavedDialog.close()
+                        if (kind === "framework") root.selectFramework(target)
+                        else if (kind === "customer") root.selectCustomer(target)
+                    }
+                }
+                AppButton {
+                    th: root.th; primary: true; text: "保存并切换"
+                    onClicked: {
+                        if (!root.saveUnsavedChanges()) return
+                        var kind = root.pendingSwitchKind
+                        var target = root.pendingSwitchTarget
+                        rulesUnsavedDialog.close()
+                        if (kind === "framework") root.selectFramework(target)
+                        else if (kind === "customer") root.selectCustomer(target)
+                        root.toastRequested("已保存修改并切换")
                     }
                 }
             }

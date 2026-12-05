@@ -2,6 +2,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../../components"
+import "MiAlignUtil.js" as AlignUtil
 
 /* 客户端与管理端共用的工艺说明大框 / 全屏编辑器：支持选中文字左对齐 / 右对齐（未选中默认居中）与实时 Excel 并排预览 */
 Popup {
@@ -12,6 +13,7 @@ Popup {
     property bool isFullScreen: false
     property string dialogTitle: "编辑工艺说明"
     property var matchedCategories: []
+    property bool modelPlaceholderMode: false
 
     signal saved(string description, var descSegments)
 
@@ -47,86 +49,15 @@ Popup {
         border.color: root.th ? root.th.borderStrong : "#D0D7DE"
     }
 
-    function normalizeTextPart(raw) {
-        return String(raw || "").replace(/^\s*\n+|\n+\s*$/g, "").trim()
-    }
-
     function rebuildComputed() {
         var txt = editorArea.text || ""
-        var aligns = root.charAligns
-        var segs = []
-        var hasNonCenter = false
-        if (txt.length > 0) {
-            var curAlign = aligns[0] || "center"
-            var start = 0
-            for (var i = 1; i <= txt.length; i++) {
-                var a = i < txt.length ? (aligns[i] || "center") : ""
-                if (i === txt.length || a !== curAlign) {
-                    var part = normalizeTextPart(txt.slice(start, i))
-                    if (part.length > 0) {
-                        if (segs.length > 0 && segs[segs.length - 1].align === curAlign) {
-                            segs[segs.length - 1].text += "\n" + part
-                        } else {
-                            segs.push({ text: part, align: curAlign })
-                        }
-                        if (curAlign !== "center")
-                            hasNonCenter = true
-                    }
-                    curAlign = a
-                    start = i
-                }
-            }
-        }
-        var finalSegs = hasNonCenter ? segs : []
+        var finalSegs = AlignUtil.segmentsFromAligns(txt, root.charAligns)
         root.computedSegments = finalSegs
-
-        var gLeft = []
-        var gCenter = []
-        var gRight = []
-        if (finalSegs.length === 0) {
-            var plain = normalizeTextPart(txt)
-            if (plain) gCenter.push(plain)
-        } else {
-            for (var k = 0; k < finalSegs.length; k++) {
-                if (finalSegs[k].align === "left") gLeft.push(finalSegs[k].text)
-                else if (finalSegs[k].align === "right") gRight.push(finalSegs[k].text)
-                else gCenter.push(finalSegs[k].text)
-            }
-        }
-        root.previewGroups = {
-            left: gLeft.join("\n"),
-            center: gCenter.join("\n"),
-            right: gRight.join("\n")
-        }
+        root.previewGroups = AlignUtil.previewGroups(txt, finalSegs, root.modelPlaceholderMode)
     }
 
     function syncTextDiff(newText) {
-        var oldText = root.prevText
-        var oldAligns = root.charAligns
-        var p = 0
-        var minLen = Math.min(oldText.length, newText.length)
-        while (p < minLen && oldText.charCodeAt(p) === newText.charCodeAt(p))
-            p++
-        var oldEnd = oldText.length
-        var newEnd = newText.length
-        while (oldEnd > p && newEnd > p && oldText.charCodeAt(oldEnd - 1) === newText.charCodeAt(newEnd - 1)) {
-            oldEnd--
-            newEnd--
-        }
-        var insLen = newEnd - p
-        var inheritAlign = "center"
-        if (p > 0 && p - 1 < oldAligns.length)
-            inheritAlign = oldAligns[p - 1] || "center"
-        else if (oldEnd < oldAligns.length)
-            inheritAlign = oldAligns[oldEnd] || "center"
-
-        var nextAligns = oldAligns.slice(0, p)
-        for (var i = 0; i < insLen; i++)
-            nextAligns.push(inheritAlign)
-        for (var j = oldEnd; j < oldAligns.length; j++)
-            nextAligns.push(oldAligns[j])
-
-        root.charAligns = nextAligns
+        root.charAligns = AlignUtil.syncCharAlignsDiff(root.prevText, newText, root.charAligns)
         root.prevText = newText
         rebuildComputed()
     }
@@ -166,39 +97,23 @@ Popup {
         editorArea.forceActiveFocus()
     }
 
-    function openEditor(title, initialText, initialSegments, matchedCats, startFullScreen) {
+    function openEditor(title, initialText, initialSegments, matchedCats, startFullScreen, isModelPlaceholder) {
         root.dialogTitle = title || "编辑工艺说明"
         root.matchedCategories = Array.isArray(matchedCats) ? matchedCats : []
         root.isFullScreen = !!startFullScreen
+        root.modelPlaceholderMode = !!isModelPlaceholder
 
-        var segs = Array.isArray(initialSegments) ? initialSegments : []
-        var validSegs = []
-        for (var i = 0; i < segs.length; i++) {
-            if (segs[i] && typeof segs[i].text === "string" && segs[i].text.trim().length > 0) {
-                var a = segs[i].align
-                if (a !== "left" && a !== "center" && a !== "right") a = "center"
-                validSegs.push({ text: segs[i].text, align: a })
-            }
-        }
-
-        var fullText = ""
-        var aligns = []
-        if (validSegs.length > 0) {
+        var validSegs = AlignUtil.parseSegments(initialSegments)
+        var fullText = String(initialText || "")
+        if (!fullText && validSegs.length > 0) {
+            var parts = []
             for (var k = 0; k < validSegs.length; k++) {
-                if (k > 0) {
-                    fullText += "\n"
-                    aligns.push(validSegs[k - 1].align)
-                }
-                var t = validSegs[k].text
-                fullText += t
-                for (var c = 0; c < t.length; c++)
-                    aligns.push(validSegs[k].align)
+                if (validSegs[k] && typeof validSegs[k].text === "string" && validSegs[k].text.trim())
+                    parts.push(validSegs[k].text)
             }
-        } else {
-            fullText = String(initialText || "")
-            for (var m = 0; m < fullText.length; m++)
-                aligns.push("center")
+            fullText = parts.join("\n")
         }
+        var aligns = AlignUtil.buildCharAligns(fullText, validSegs)
 
         root.internalUpdating = true
         editorArea.text = fullText
@@ -473,9 +388,11 @@ Popup {
                 }
                 Item { Layout.fillWidth: true }
                 Text {
-                    visible: root.computedSegments.length > 0
-                    text: "（左 / 中 / 右自动无缝分列，中间无黑竖线）"
-                    color: root.th.textTertiary
+                    visible: root.computedSegments.length > 0 || root.modelPlaceholderMode
+                    text: root.modelPlaceholderMode
+                          ? "（带型号工序说明栏仅占 2 列，最多自动分为左右两栏）"
+                          : "（左 / 中 / 右自动无缝分列，中间无黑竖线）"
+                    color: root.modelPlaceholderMode ? root.th.warnFg : root.th.textTertiary
                     font.family: root.th.fontFamily
                     font.pixelSize: root.th.fsMicro
                 }

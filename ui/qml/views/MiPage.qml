@@ -439,6 +439,10 @@ Item {
             }
             onDocMutatedInPlace: root.docDirty = true
             onRequestBack: {
+                if (root.docDirty) {
+                    unsavedLeaveDialog.open()
+                    return
+                }
                 root.viewMode = "list"
                 root.refreshDocuments()
             }
@@ -1040,6 +1044,65 @@ Item {
                             root.docDirty = false
                             root.viewMode = "editor"
                             root.toastRequested("已复制生成新 MI：" + res.data.header.model_no)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---- 编辑未保存返回列表拦截确认弹窗 ---- */
+    ModalDialog {
+        id: unsavedLeaveDialog
+        th: root.th
+        hostWidth: root.hostWidth
+        preferredWidth: 420
+        contentItem: ColumnLayout {
+            spacing: root.th.gapM
+            Text {
+                text: "当前 MI 单据有未保存修改"
+                color: root.th.textPrimary
+                font.family: root.th.fontFamily
+                font.pixelSize: root.th.fsSection
+                font.bold: true
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "返回列表前是否先保存本次编辑？若选择「放弃修改」，未保存的调整将无法恢复。"
+                color: root.th.textSecondary
+                font.family: root.th.fontFamily
+                font.pixelSize: root.th.fsBodySmall
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: root.th.gapS
+                Item { Layout.fillWidth: true }
+                AppButton { th: root.th; text: "取消"; onClicked: unsavedLeaveDialog.close() }
+                AppButton {
+                    th: root.th
+                    text: "放弃修改"
+                    onClicked: {
+                        unsavedLeaveDialog.close()
+                        root.docDirty = false
+                        root.viewMode = "list"
+                        root.refreshDocuments()
+                    }
+                }
+                AppButton {
+                    th: root.th
+                    primary: true
+                    text: "保存并返回"
+                    onClicked: {
+                        if (!root.currentDoc) {
+                            unsavedLeaveDialog.close()
+                            return
+                        }
+                        var saved = root.saveCurrentDocument(root.currentDoc, false)
+                        if (saved) {
+                            unsavedLeaveDialog.close()
+                            root.viewMode = "list"
+                            root.refreshDocuments()
                         }
                     }
                 }

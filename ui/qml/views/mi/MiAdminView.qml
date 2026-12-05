@@ -55,6 +55,7 @@ Item {
     property bool editingParamCatBuiltin: false
     property string pendingDeleteParamCatKey: ""
     property int adminDescEditStepIdx: -1
+    property string pendingLeaveAction: "" // "back" | "logout"
     property string pendingDeleteParamCatLabel: ""
 
     // 新绑定行的下拉选定值
@@ -448,7 +449,17 @@ Item {
         root.adminDescEditStepIdx = sIdx
         var title = "编辑第 " + (sIdx + 1) + " 道工序「" + (st.name || "未命名") + "」工艺说明"
         var cats = root.matchedKeywordCategories(st.name, st.description)
-        adminDescEditorDialog.openEditor(title, st.description || "", st.desc_segments || [], cats, !!startFullScreen)
+        adminDescEditorDialog.openEditor(title, st.description || "", st.desc_segments || [], cats, !!startFullScreen, !!st.model_placeholder)
+    }
+
+    function requestLeaveAdmin(actionName) {
+        if (adminRulesPane.hasUnsavedChanges()) {
+            root.pendingLeaveAction = actionName
+            adminUnsavedLeaveDialog.open()
+            return
+        }
+        if (actionName === "logout") root.requestLogout()
+        else root.requestBackToClient()
     }
 
     function moveAdminModStep(sIdx, delta) {
@@ -537,7 +548,7 @@ Item {
             Layout.fillWidth: true
             spacing: root.th.gapS
 
-            AppButton { th: root.th; implicitWidth: 108; text: "← 返回写卡"; onClicked: root.requestBackToClient() }
+            AppButton { th: root.th; implicitWidth: 108; text: "← 返回写卡"; onClicked: root.requestLeaveAdmin("back") }
 
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 2
@@ -564,7 +575,7 @@ Item {
                         root.toastRequested("工艺库文件已导出：" + res.data.file_path)
                 }
             }
-            AppButton { th: root.th; text: "退出管理端"; onClicked: root.requestLogout() }
+            AppButton { th: root.th; text: "退出管理端"; onClicked: root.requestLeaveAdmin("logout") }
         }
 
         /* ================= 3 个直觉页签（原 5 页精简为 3 页） ================= */
@@ -1153,6 +1164,7 @@ Item {
 
             /* ---------- 页签 2 & 3：流程模板与工序库 / 客户特殊要求 ---------- */
             MiAdminRulesPane {
+                id: adminRulesPane
                 Layout.fillWidth: true; Layout.fillHeight: true
                 th: root.th
                 miApi: root.miApi
@@ -1213,7 +1225,7 @@ Item {
                         delegate: Rectangle {
                             id: adminStepCard
                             property int sIdx: index
-                            property var descPreview: AlignUtil.previewGroups(modelData.description || "", modelData.desc_segments || [])
+                            property var descPreview: AlignUtil.previewGroups(modelData.description || "", modelData.desc_segments || [], !!modelData.model_placeholder)
                             Layout.fillWidth: true
                             implicitHeight: adminStepCol.implicitHeight + 20
                             radius: root.th.radiusControl
@@ -1814,6 +1826,43 @@ Item {
                             deleteParamCatDialog.close()
                             root.toastRequested("已删除下拉种类「" + root.pendingDeleteParamCatLabel + "」")
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---- 离开管理端时未保存修改确认弹窗 ---- */
+    ModalDialog {
+        id: adminUnsavedLeaveDialog
+        th: root.th; hostWidth: root.hostWidth; preferredWidth: 420
+        contentItem: ColumnLayout {
+            spacing: root.th.gapM
+            Text { text: "管理端有未保存的配置修改"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true }
+            Text { Layout.fillWidth: true; text: "流程模板或客户特殊要求还有未保存的改动，直接离开将丢失本次未保存内容。"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall; wrapMode: Text.WordWrap }
+            RowLayout {
+                Layout.fillWidth: true; spacing: root.th.gapS
+                Item { Layout.fillWidth: true }
+                AppButton { th: root.th; text: "取消"; onClicked: adminUnsavedLeaveDialog.close() }
+                AppButton {
+                    th: root.th; text: "放弃修改"
+                    onClicked: {
+                        var act = root.pendingLeaveAction
+                        adminRulesPane.discardUnsavedChanges()
+                        adminUnsavedLeaveDialog.close()
+                        if (act === "logout") root.requestLogout()
+                        else root.requestBackToClient()
+                    }
+                }
+                AppButton {
+                    th: root.th; primary: true; text: "保存并离开"
+                    onClicked: {
+                        if (!adminRulesPane.saveUnsavedChanges()) return
+                        var act = root.pendingLeaveAction
+                        adminUnsavedLeaveDialog.close()
+                        root.toastRequested("已保存管理端修改")
+                        if (act === "logout") root.requestLogout()
+                        else root.requestBackToClient()
                     }
                 }
             }
