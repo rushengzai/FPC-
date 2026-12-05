@@ -2,6 +2,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../../components"
+import "MiShared.js" as MiShared
 
 /* 页签四：变更履历（同步写入变更履历表及 MI 表右侧）与设计与开发异常反馈单 */
 Flickable {
@@ -20,7 +21,7 @@ Flickable {
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
     function deepClone(obj) {
-        return JSON.parse(JSON.stringify(obj))
+        return MiShared.deepClone(obj)
     }
 
     function updateRev(idx, field, val) {

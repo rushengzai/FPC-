@@ -2,6 +2,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../../components"
+import "MiShared.js" as MiShared
 
 /* 管理端双视图规则工作台（基于预计算 libraryCache 与自研 MiSelect）：
    mode === 0: 流程模板与工序库（三栏合一：左选产品类型 / 中排默认流程 / 右直接搜工序一键加入或原地新建编辑）
@@ -44,12 +45,10 @@ Item {
     property string pendingSwitchKind: "" // "framework" | "customer"
     property var pendingSwitchTarget: null
 
-    function deepClone(obj) { return JSON.parse(JSON.stringify(obj)) }
+    function deepClone(obj) { return MiShared.deepClone(obj) }
 
     function callApi(raw) {
-        var res = JSON.parse(raw)
-        if (!res.ok && res.error) toastRequested(res.error)
-        return res
+        return MiShared.callBridge(raw, root.toastRequested)
     }
 
     function frameworksList() {

@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../components"
 import "mi"
+import "mi/MiShared.js" as MiShared
 
 /* MI 流程卡主容器：协调历史列表、新建向导、四页签编辑工作台、管理端工作台与全局弹窗。 */
 Item {
@@ -57,20 +58,11 @@ Item {
     property string pendingDupSourceModel: ""
 
     function deepClone(obj) {
-        return JSON.parse(JSON.stringify(obj))
+        return MiShared.deepClone(obj)
     }
 
     function parseResult(raw) {
-        try {
-            var res = JSON.parse(raw)
-            if (res && !res.ok && res.error) {
-                root.toastRequested(res.error)
-            }
-            return res
-        } catch (e) {
-            root.toastRequested("返回数据解析失败：" + e)
-            return { ok: false, error: String(e), data: null }
-        }
+        return MiShared.callBridge(raw, root.toastRequested)
     }
 
     function buildLibraryCache(lib) {
@@ -382,9 +374,39 @@ Item {
         }
     }
 
-    StackLayout {
+    ColumnLayout {
         anchors.fill: parent
-        currentIndex: root.viewMode === "editor" ? 1 : (root.viewMode === "admin" ? 2 : 0)
+        spacing: 0
+
+        /* 数据库降级到系统临时目录 %TEMP% 时的持久安全警告条 */
+        Rectangle {
+            visible: !!(root.miApi && root.miApi.usingTempFallback)
+            Layout.fillWidth: true
+            implicitHeight: tempWarnRow.implicitHeight + 12
+            color: root.th.warnBg
+            border.width: 1
+            border.color: root.th.warnFg
+            RowLayout {
+                id: tempWarnRow
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: root.th.gapL; rightMargin: root.th.gapL }
+                spacing: root.th.gapS
+                Pill { th: root.th; kind: "warn"; label: "存储目录警告" }
+                Text {
+                    Layout.fillWidth: true
+                    text: "MI 数据库因默认目录无写入权限，当前临时存放在系统临时目录（" + (root.miApi ? root.miApi.databasePath : "") + "）。系统清理临时文件可能导致存档丢失，请检查目录权限并及时导出 MI 交接文件备份！"
+                    color: root.th.warnFg
+                    font.family: root.th.fontFamily
+                    font.pixelSize: root.th.fsCaption
+                    font.bold: true
+                    wrapMode: Text.WordWrap
+                }
+            }
+        }
+
+        StackLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            currentIndex: root.viewMode === "editor" ? 1 : (root.viewMode === "admin" ? 2 : 0)
 
         MiListView {
             id: listView
@@ -475,6 +497,7 @@ Item {
             onToastRequested: root.toastRequested(message)
         }
     }
+    }
 
     /* ---- 新建 MI 向导弹窗 ---- */
     MiWizardDialog {
@@ -558,7 +581,7 @@ Item {
                     onClicked: {
                         if (!root.miApi)
                             return
-                        var res = JSON.parse(root.miApi.loginAdmin(adminUserField.text, adminPassField.text))
+                        var res = root.parseResult(root.miApi.loginAdmin(adminUserField.text, adminPassField.text))
                         if (res.ok) {
                             adminLoginDialog.close()
                             root.viewMode = "admin"

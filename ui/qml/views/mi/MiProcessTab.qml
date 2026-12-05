@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../../components"
 import "MiAlignUtil.js" as AlignUtil
+import "MiShared.js" as MiShared
 
 /* 主件流程编排工作台（ListModel 原子驱动版）：
    - 底层使用 Qt 原生 ListModel（remove / insert / move / setProperty），删/插/移工序 0 重建、0 跳顶，
@@ -66,11 +67,11 @@ Item {
     }
 
     function deepClone(obj) {
-        return JSON.parse(JSON.stringify(obj))
+        return MiShared.deepClone(obj)
     }
 
     function genUid(prefix) {
-        return (prefix || "u") + "_" + Date.now() + "_" + Math.floor(Math.random() * 100000)
+        return MiShared.genUid(prefix || "u")
     }
 
     function stepToModelRow(st, seqNo) {
@@ -147,29 +148,7 @@ Item {
 
     /* 根据工序名与说明实时匹配管理端配置了触发关键词的下拉种类（如油墨、沉镍金等） */
     function matchedKeywordCategories(stepName, stepDesc) {
-        var cats = (libraryCache && Array.isArray(libraryCache.keywordParamCategories))
-                   ? libraryCache.keywordParamCategories : []
-        if (cats.length === 0)
-            return []
-        var hay = (String(stepName || "") + " " + String(stepDesc || "")).toLowerCase()
-        if (!hay.trim())
-            return []
-        var out = []
-        for (var i = 0; i < cats.length; i++) {
-            var cat = cats[i]
-            var kws = Array.isArray(cat.keywords) ? cat.keywords : []
-            var hit = false
-            for (var j = 0; j < kws.length; j++) {
-                var kw = String(kws[j] || "").trim().toLowerCase()
-                if (kw && hay.indexOf(kw) !== -1) {
-                    hit = true
-                    break
-                }
-            }
-            if (hit)
-                out.push(cat)
-        }
-        return out
+        return MiShared.matchedKeywordCategories(libraryCache, stepName, stepDesc)
     }
 
     /* 原子修改单行字段：同步更新 root.steps 与 stepModel（不重建列表，不跳顶，滚出再滚回不丢字） */
@@ -210,25 +189,16 @@ Item {
         setStepDescWithSegments(idx, newText, nextSegs)
     }
 
-    function applyInlineAlign(idx, textAreaItem, targetAlign) {
-        if (!Array.isArray(root.steps) || idx < 0 || idx >= root.steps.length || !textAreaItem)
+    function applyInlineAlignRange(idx, selStart, selEnd, targetAlign) {
+        if (!Array.isArray(root.steps) || idx < 0 || idx >= root.steps.length)
             return
-        var fullText = textAreaItem.text || ""
+        var fullText = String(root.steps[idx].description || "")
         if (!fullText.trim()) {
             toastRequested("请先输入工艺说明文字再设置对齐")
             return
         }
-        var s = textAreaItem.selectionStart
-        var e = textAreaItem.selectionEnd
-        if (e <= s && textAreaItem.lastSelEnd > textAreaItem.lastSelStart && textAreaItem.lastSelEnd <= fullText.length) {
-            s = textAreaItem.lastSelStart
-            e = textAreaItem.lastSelEnd
-        }
-        var nextSegs = AlignUtil.applySelectionAlign(fullText, root.steps[idx].desc_segments, s, e, targetAlign)
+        var nextSegs = AlignUtil.applySelectionAlign(fullText, root.steps[idx].desc_segments, selStart, selEnd, targetAlign)
         setStepDescWithSegments(idx, fullText, nextSegs)
-        textAreaItem.forceActiveFocus()
-        if (e > s)
-            textAreaItem.select(s, e)
     }
 
     function setSubRowDescWithSegments(stepIdx, subIdx, text, segments) {
@@ -763,7 +733,7 @@ Item {
                                     text: "删"
                                     onClicked: {
                                         if (!root.miApi) return
-                                        var res = JSON.parse(root.miApi.deleteLocalModule(modelData.id))
+                                        var res = MiShared.callBridge(root.miApi.deleteLocalModule(modelData.id), root.toastRequested)
                                         if (res.ok) root.toastRequested("已删除本地模块：" + modelData.name)
                                     }
                                 }
@@ -905,7 +875,6 @@ Item {
                             property bool isSelected: root.selectedStepIndex === index
                             property var matchedCats: root.matchedKeywordCategories(model.name, model.description)
                             property var subRowsList: root.parseSubRows(model.subRowsJson)
-                            property var descPreview: AlignUtil.previewGroups(model.description, model.descSegmentsJson, model.modelPlaceholder)
                             width: stepListView.width - 10
                             height: stepCard.implicitHeight + 6
 
@@ -1090,156 +1059,20 @@ Item {
                                         }
                                     }
 
-                                    /* ---- 第 2 行：工序说明整行全宽多行自适应 + 选中对齐快捷钮 + 全屏编辑 ---- */
-                                    RowLayout {
+                                    /* ---- 第 2 行：复用共用多行说明 + 选区左/中/右对齐 + 全屏编辑 + 并排预览条 ---- */
+                                    MiStepDescField {
+                                        id: stepDescField
                                         Layout.fillWidth: true
                                         Layout.leftMargin: 62
-                                        spacing: root.th.gapS
-
-                                        Rectangle {
-                                            Layout.fillWidth: true
-                                            implicitHeight: Math.max(36, Math.min(132, descTextArea.contentHeight + 14))
-                                            radius: root.th.radiusControl
-                                            color: root.th.surface
-                                            border.width: descTextArea.activeFocus ? 2 : 1
-                                            border.color: descTextArea.activeFocus ? root.th.brand : root.th.borderStrong
-
-                                            Flickable {
-                                                anchors.fill: parent
-                                                anchors.margins: 2
-                                                clip: true
-                                                contentWidth: width
-                                                contentHeight: descTextArea.contentHeight + 10
-                                                boundsBehavior: Flickable.StopAtBounds
-                                                interactive: contentHeight > height
-                                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-                                                TextArea {
-                                                    id: descTextArea
-                                                    property string syncedVal: model.description
-                                                    property int lastSelStart: 0
-                                                    property int lastSelEnd: 0
-                                                    width: parent.width
-                                                    placeholderText: "填写工艺要求（拖选文字可点右侧 左/右 对齐，未选中默认居中；长内容点「全屏」）"
-                                                    placeholderTextColor: root.th.textTertiary
-                                                    color: root.th.textPrimary
-                                                    font.family: root.th.fontFamily
-                                                    font.pixelSize: root.th.fsBodySmall
-                                                    wrapMode: TextEdit.Wrap
-                                                    selectByMouse: true
-                                                    leftPadding: 10
-                                                    rightPadding: 10
-                                                    topPadding: 6
-                                                    bottomPadding: 6
-                                                    background: null
-                                                    Component.onCompleted: text = syncedVal
-                                                    onSyncedValChanged: if (!activeFocus && text !== syncedVal) text = syncedVal
-                                                    onActiveFocusChanged: if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
-                                                    onSelectionStartChanged: if (selectionEnd > selectionStart) { lastSelStart = selectionStart; lastSelEnd = selectionEnd }
-                                                    onSelectionEndChanged: if (selectionEnd > selectionStart) { lastSelStart = selectionStart; lastSelEnd = selectionEnd }
-                                                    onTextChanged: if (activeFocus) root.onInlineDescEdited(stepWrapper.stepIdx, text)
-                                                }
-                                            }
-                                        }
-
-                                        /* 选中文字对齐快捷钮（不抢焦点） */
-                                        RowLayout {
-                                            Layout.alignment: Qt.AlignTop
-                                            spacing: 4
-
-                                            Rectangle {
-                                                implicitWidth: 32; implicitHeight: 36; radius: 6
-                                                color: maInlineL.containsMouse ? root.th.brandSoft : root.th.surfaceSubtle
-                                                border.width: 1
-                                                border.color: maInlineL.containsMouse ? root.th.brand : root.th.borderStrong
-                                                Text { anchors.centerIn: parent; text: "左"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
-                                                MouseArea {
-                                                    id: maInlineL; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                                    onPressed: root.applyInlineAlign(stepWrapper.stepIdx, descTextArea, "left")
-                                                }
-                                            }
-                                            Rectangle {
-                                                implicitWidth: 32; implicitHeight: 36; radius: 6
-                                                color: maInlineC.containsMouse ? root.th.brandSoft : root.th.surfaceSubtle
-                                                border.width: 1
-                                                border.color: maInlineC.containsMouse ? root.th.brand : root.th.borderStrong
-                                                Text { anchors.centerIn: parent; text: "中"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
-                                                MouseArea {
-                                                    id: maInlineC; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                                    onPressed: root.applyInlineAlign(stepWrapper.stepIdx, descTextArea, "center")
-                                                }
-                                            }
-                                            Rectangle {
-                                                implicitWidth: 32; implicitHeight: 36; radius: 6
-                                                color: maInlineR.containsMouse ? root.th.brandSoft : root.th.surfaceSubtle
-                                                border.width: 1
-                                                border.color: maInlineR.containsMouse ? root.th.brand : root.th.borderStrong
-                                                Text { anchors.centerIn: parent; text: "右"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
-                                                MouseArea {
-                                                    id: maInlineR; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                                    onPressed: root.applyInlineAlign(stepWrapper.stepIdx, descTextArea, "right")
-                                                }
-                                            }
-                                            AppButton {
-                                                th: root.th
-                                                implicitWidth: 58
-                                                implicitHeight: 36
-                                                text: "全屏"
-                                                onClicked: root.openBigDescriptionEditor(stepWrapper.stepIdx, -1, false)
-                                            }
-                                        }
-                                    }
-
-                                    /* ---- 已设局部对齐时的实时并排微预览条（点击直接进全屏细调） ---- */
-                                    Rectangle {
-                                        visible: stepWrapper.descPreview.hasCustom
-                                        Layout.fillWidth: true
-                                        Layout.leftMargin: 62
-                                        implicitHeight: Math.max(30, inlinePrevRow.implicitHeight + 10)
-                                        radius: 4
-                                        color: "#FFFFFF"
-                                        border.width: 1
-                                        border.color: root.th.brand
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: root.openBigDescriptionEditor(stepWrapper.stepIdx, -1, false)
-                                        }
-                                        RowLayout {
-                                            id: inlinePrevRow
-                                            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 8; rightMargin: 8 }
-                                            spacing: 8
-                                            Text {
-                                                visible: stepWrapper.descPreview.left !== ""
-                                                Layout.fillWidth: true
-                                                text: stepWrapper.descPreview.left
-                                                color: "#111111"
-                                                font.family: "SimSun"
-                                                font.pixelSize: 12
-                                                horizontalAlignment: Text.AlignLeft
-                                                wrapMode: Text.WordWrap
-                                            }
-                                            Text {
-                                                visible: stepWrapper.descPreview.center !== ""
-                                                Layout.fillWidth: true
-                                                text: stepWrapper.descPreview.center
-                                                color: "#111111"
-                                                font.family: "SimSun"
-                                                font.pixelSize: 12
-                                                horizontalAlignment: Text.AlignHCenter
-                                                wrapMode: Text.WordWrap
-                                            }
-                                            Text {
-                                                visible: stepWrapper.descPreview.right !== ""
-                                                Layout.fillWidth: true
-                                                text: stepWrapper.descPreview.right
-                                                color: "#111111"
-                                                font.family: "SimSun"
-                                                font.pixelSize: 12
-                                                horizontalAlignment: Text.AlignRight
-                                                wrapMode: Text.WordWrap
-                                            }
-                                        }
+                                        th: root.th
+                                        textValue: model.description
+                                        segmentsValue: model.descSegmentsJson
+                                        modelPlaceholder: model.modelPlaceholder
+                                        quickBtnBg: root.th.surfaceSubtle
+                                        onFocused: root.selectedStepIndex = stepWrapper.stepIdx
+                                        onTextEdited: root.onInlineDescEdited(stepWrapper.stepIdx, newText)
+                                        onAlignRequested: root.applyInlineAlignRange(stepWrapper.stepIdx, selStart, selEnd, targetAlign)
+                                        onFullScreenRequested: root.openBigDescriptionEditor(stepWrapper.stepIdx, -1, false)
                                     }
 
                                     /* ---- 关键词智能常用下拉行（工序名/说明命中油墨、沉镍金等关键词时自动出现） ---- */
@@ -1266,7 +1099,7 @@ Item {
                                                     placeholderText: "点击快速选" + modelData.label + "填入说明..."
                                                     model: modelData.options
                                                     onSelected: {
-                                                        descTextArea.text = text
+                                                        stepDescField.setDisplayText(text)
                                                         root.setStepDescWithSegments(stepWrapper.stepIdx, text, [])
                                                         root.toastRequested("已填入" + modelData.label)
                                                     }
@@ -1621,12 +1454,10 @@ Item {
                             steps: root.editingLocalSteps,
                             sort_order: 999
                         }
-                        var res = JSON.parse(root.miApi.saveLocalModule(JSON.stringify(mod)))
+                        var res = MiShared.callBridge(root.miApi.saveLocalModule(JSON.stringify(mod)), root.toastRequested)
                         if (res.ok) {
                             localModuleDialog.close()
                             root.toastRequested("已保存本地模块：" + mod.name)
-                        } else {
-                            root.toastRequested(res.error || "保存失败")
                         }
                     }
                 }

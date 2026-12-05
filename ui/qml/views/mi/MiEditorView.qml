@@ -2,6 +2,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../../components"
+import "MiShared.js" as MiShared
 
 /* MI 四页签编辑工作台：表头与BOM（含官方搜索选型 + 临时手填材料专门入口） / 主件流程拖拽 / 辅料LOT卡 / 变更履历与反馈 */
 Item {
@@ -40,16 +41,17 @@ Item {
     property string pendingSyncTriggerLabel: ""
 
     function deepClone(obj) {
-        return JSON.parse(JSON.stringify(obj))
+        return MiShared.deepClone(obj)
     }
 
     function genUid(prefix) {
-        return (prefix || "b") + "_" + Date.now() + "_" + Math.floor(Math.random() * 100000)
+        return MiShared.genUid(prefix || "b")
     }
 
     function dictList(key, fallback) {
-        var dicts = (libraryData && libraryData.param_dicts) ? libraryData.param_dicts : null
-        return (dicts && Array.isArray(dicts[key]) && dicts[key].length > 0) ? dicts[key] : fallback
+        if (key === "board_types")
+            return MiShared.boardTypeOptions(libraryData, fallback)
+        return MiShared.dictOptions(libraryData, key, fallback)
     }
 
     function materialTypes() {
@@ -145,7 +147,7 @@ Item {
 
     function emitDocWithAuxSync(nextDoc) {
         if (miApi) {
-            var res = JSON.parse(miApi.syncAuxCards(JSON.stringify(nextDoc)))
+            var res = MiShared.callBridge(miApi.syncAuxCards(JSON.stringify(nextDoc)), root.toastRequested)
             if (res.ok && res.data) {
                 nextDoc.aux_cards = res.data
             }
@@ -158,14 +160,14 @@ Item {
         var oldBom = (prevDoc && Array.isArray(prevDoc.bom_items)) ? prevDoc.bom_items : []
         var newBom = Array.isArray(nextDoc.bom_items) ? nextDoc.bom_items : []
         if (miApi) {
-            var auxRes = JSON.parse(miApi.syncAuxCards(JSON.stringify(nextDoc)))
+            var auxRes = MiShared.callBridge(miApi.syncAuxCards(JSON.stringify(nextDoc)), root.toastRequested)
             if (auxRes.ok && auxRes.data)
                 nextDoc.aux_cards = auxRes.data
-            var planRes = JSON.parse(miApi.planMaterialProcessSync(
+            var planRes = MiShared.callBridge(miApi.planMaterialProcessSync(
                 JSON.stringify(prevDoc || nextDoc),
                 JSON.stringify(oldBom),
                 JSON.stringify(newBom)
-            ))
+            ), root.toastRequested)
             if (planRes.ok && planRes.data) {
                 if (planRes.data.has_changes) {
                     docModified(nextDoc)
@@ -176,8 +178,6 @@ Item {
                 }
                 if (Array.isArray(planRes.data.process_steps))
                     nextDoc.process_steps = planRes.data.process_steps
-            } else if (!planRes.ok && planRes.error) {
-                toastRequested(planRes.error)
             }
         }
         docModified(nextDoc)
@@ -214,33 +214,15 @@ Item {
     }
 
     function allModelNumbers() {
-        if (!doc || !doc.header) return []
-        var out = []
-        var mainNo = String(doc.header.model_no || "").trim()
-        if (mainNo) out.push(mainNo)
-        var list = sharedModelsList()
-        for (var i = 0; i < list.length; i++) {
-            var m = String(list[i].model_no || "").trim()
-            if (m && out.indexOf(m) === -1) out.push(m)
-        }
-        return out
+        return MiShared.allModelNumbers(doc ? doc.header : null)
     }
 
     function inlineModels() {
-        return allModelNumbers().join(" / ")
+        return MiShared.formatInlineModels(doc ? doc.header : null)
     }
 
     function inlineCustomers() {
-        if (!doc || !doc.header) return ""
-        var out = []
-        var mainC = String(doc.header.customer_name || "").trim()
-        if (mainC) out.push(mainC)
-        var list = sharedModelsList()
-        for (var i = 0; i < list.length; i++) {
-            var c = String(list[i].customer_name || "").trim()
-            if (c && out.indexOf(c) === -1) out.push(c)
-        }
-        return out.join(" / ")
+        return MiShared.formatInlineCustomers(doc ? doc.header : null)
     }
 
     function addSharedModel() {
@@ -587,11 +569,13 @@ Item {
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 3
                                     Text { text: "产品板类"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                                    InputField {
-                                        Layout.fillWidth: true; implicitHeight: 34; th: root.th
-                                        text: root.doc ? (root.doc.header.board_type || "") : ""
-                                        onTextChanged: if (activeFocus) root.mutateHeaderInPlace("board_type", text.trim())
-                                        onEditingFinished: if (root.doc) root.updateHeaderField("board_type", text.trim())
+                                    MiSelect {
+                                        th: root.th
+                                        Layout.fillWidth: true
+                                        editable: true
+                                        model: root.dictList("board_types", ["双面板", "单面板", "通用基础"])
+                                        editText: root.doc ? (root.doc.header.board_type || "") : ""
+                                        onCommitted: if (root.doc && value !== (root.doc.header.board_type || "")) root.updateHeaderField("board_type", value)
                                     }
                                 }
                                 ColumnLayout {
@@ -1042,6 +1026,7 @@ Item {
                 Layout.fillHeight: true
                 th: root.th
                 libraryData: root.libraryData
+                modelNo: root.inlineModels()
                 header: root.doc ? root.doc.header : ({})
                 bomItems: (root.doc && Array.isArray(root.doc.bom_items)) ? root.doc.bom_items : []
                 auxCards: (root.doc && Array.isArray(root.doc.aux_cards)) ? root.doc.aux_cards : []

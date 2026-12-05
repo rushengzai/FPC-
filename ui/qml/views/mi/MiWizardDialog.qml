@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import Qt.labs.settings 1.0
 import "../../components"
+import "MiShared.js" as MiShared
 
 /* 新建 MI 向导弹窗：填表头核心字段 + 按物料类型勾选/配置多份辅料 -> 自动 4 层合成草稿 */
 ModalDialog {
@@ -29,16 +30,9 @@ ModalDialog {
     }
 
     function dictList(key, fallback) {
-        var dicts = (libraryData && libraryData.param_dicts) ? libraryData.param_dicts : null
-        var arr = (dicts && Array.isArray(dicts[key]) && dicts[key].length > 0) ? dicts[key].slice() : fallback.slice()
-        if (key === "board_types") {
-            var fws = (libraryData && Array.isArray(libraryData.board_frameworks)) ? libraryData.board_frameworks : []
-            for (var i = 0; i < fws.length; i++) {
-                if (arr.indexOf(fws[i].board_type) === -1)
-                    arr.push(fws[i].board_type)
-            }
-        }
-        return arr
+        if (key === "board_types")
+            return MiShared.boardTypeOptions(libraryData, fallback)
+        return MiShared.dictOptions(libraryData, key, fallback)
     }
 
     function materialTypes() {
@@ -77,13 +71,13 @@ ModalDialog {
     }
 
     function addSharedModelRow() {
-        var arr = JSON.parse(JSON.stringify(sharedModels || []))
+        var arr = MiShared.deepClone(sharedModels || [])
         arr.push({ model_no: "", customer_name: "" })
         sharedModels = arr
     }
 
     function removeSharedModelRow(idx) {
-        var arr = JSON.parse(JSON.stringify(sharedModels || []))
+        var arr = MiShared.deepClone(sharedModels || [])
         if (idx >= 0 && idx < arr.length) {
             arr.splice(idx, 1)
             sharedModels = arr
@@ -130,14 +124,12 @@ ModalDialog {
             },
             material_counts: materialCounts
         }
-        var res = JSON.parse(miApi.generateDraft(JSON.stringify(payload)))
+        var res = MiShared.callBridge(miApi.generateDraft(JSON.stringify(payload)), root.toastRequested)
         if (res.ok && res.data) {
             wizardSettings.lastAuthor = authorField.text.trim()
             wizardSettings.lastReviewer = reviewerField.text.trim()
             close()
             draftGenerated(res.data)
-        } else {
-            toastRequested(res.error || "生成 MI 草稿失败")
         }
     }
 

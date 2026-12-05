@@ -2,6 +2,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../../components"
+import "MiShared.js" as MiShared
 
 /* MI 流程卡历史存档列表与主入口页 */
 Item {
@@ -26,19 +27,7 @@ Item {
     signal requestDeleteDoc(string docId, string modelNo)
 
     function boardTypeOptions() {
-        var list = ["全部产品类型"]
-        var fws = (libraryData && Array.isArray(libraryData.board_frameworks)) ? libraryData.board_frameworks : []
-        for (var k = 0; k < fws.length; k++) {
-            if (list.indexOf(fws[k].board_type) === -1)
-                list.push(fws[k].board_type)
-        }
-        var dicts = (libraryData && libraryData.param_dicts) ? libraryData.param_dicts : null
-        var bt = dicts && dicts.board_types ? dicts.board_types : []
-        for (var i = 0; i < bt.length; i++) {
-            if (list.indexOf(bt[i]) === -1)
-                list.push(bt[i])
-        }
-        return list
+        return MiShared.boardTypeOptions(libraryData, [], "全部产品类型")
     }
 
     function friendlyLibLabel() {

@@ -2,12 +2,14 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../../components"
+import "MiShared.js" as MiShared
 
 /* 页签三：辅料 LOT 卡逐张微调（联动显示 BOM 只读参数，支持多道第3步工序及加工文件/模具/朝向微调） */
 Item {
     id: root
     property QtObject th
     property var libraryData: ({})
+    property string modelNo: ""
     property var header: ({})
     property var bomItems: []
     property var auxCards: []
@@ -17,12 +19,11 @@ Item {
     property int selectedCardIndex: 0
 
     function deepClone(obj) {
-        return JSON.parse(JSON.stringify(obj))
+        return MiShared.deepClone(obj)
     }
 
     function dictList(key, fallback) {
-        var dicts = (libraryData && libraryData.param_dicts) ? libraryData.param_dicts : null
-        return (dicts && Array.isArray(dicts[key]) && dicts[key].length > 0) ? dicts[key] : fallback
+        return MiShared.dictOptions(libraryData, key, fallback)
     }
 
     function findBomForCard(card) {
@@ -260,17 +261,7 @@ Item {
 
                             Text {
                                 Layout.fillWidth: true
-                                text: {
-                                    var out = []
-                                    var mainNo = (root.header && root.header.model_no) ? String(root.header.model_no).trim() : ""
-                                    if (mainNo) out.push(mainNo)
-                                    var shared = (root.header && Array.isArray(root.header.shared_models)) ? root.header.shared_models : []
-                                    for (var i = 0; i < shared.length; i++) {
-                                        var m = String(shared[i].model_no || "").trim()
-                                        if (m && out.indexOf(m) === -1) out.push(m)
-                                    }
-                                    return "生产型号：" + (out.length > 0 ? out.join(" / ") : "-")
-                                }
+                                text: "生产型号：" + (root.modelNo || MiShared.formatInlineModels(root.header) || "-")
                                 color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall; font.bold: true
                                 wrapMode: Text.WordWrap
                             }

@@ -444,6 +444,5 @@ ApplicationWindow {
     Connections {
         target: miApi
         function onErrorOccurred(message) { toast.show(message) }
-        function onNoticeOccurred(message) { toast.show(message) }
     }
 }

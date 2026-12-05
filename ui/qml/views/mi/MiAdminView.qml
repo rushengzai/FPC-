@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../../components"
 import "MiAlignUtil.js" as AlignUtil
+import "MiShared.js" as MiShared
 
 /* 管理端工作台（3 页签极简重构版）：
    1. 材料与自动加工序（原物料型号 + 选它自动加哪套工序，原地一页闭环）
@@ -73,12 +74,10 @@ Item {
         { key: "before", label: "放在该工序前面" }
     ]
 
-    function deepClone(obj) { return JSON.parse(JSON.stringify(obj)) }
+    function deepClone(obj) { return MiShared.deepClone(obj) }
 
     function callApi(raw) {
-        var res = JSON.parse(raw)
-        if (!res.ok && res.error) toastRequested(res.error)
-        return res
+        return MiShared.callBridge(raw, root.toastRequested)
     }
 
     function friendlyLibraryVersion() {
@@ -405,40 +404,19 @@ Item {
     }
 
     function matchedKeywordCategories(stepName, stepDesc) {
-        var cats = (libraryCache && Array.isArray(libraryCache.keywordParamCategories))
-                   ? libraryCache.keywordParamCategories : []
-        if (cats.length === 0) return []
-        var hay = (String(stepName || "") + " " + String(stepDesc || "")).toLowerCase()
-        if (!hay.trim()) return []
-        var out = []
-        for (var i = 0; i < cats.length; i++) {
-            var cat = cats[i]
-            var kws = Array.isArray(cat.keywords) ? cat.keywords : []
-            for (var j = 0; j < kws.length; j++) {
-                var kw = String(kws[j] || "").trim().toLowerCase()
-                if (kw && hay.indexOf(kw) !== -1) { out.push(cat); break }
-            }
-        }
-        return out
+        return MiShared.matchedKeywordCategories(libraryCache, stepName, stepDesc)
     }
 
-    function applyAdminStepInlineAlign(sIdx, textAreaItem, targetAlign) {
-        if (!Array.isArray(root.editingModSteps) || sIdx < 0 || sIdx >= root.editingModSteps.length || !textAreaItem)
+    function applyAdminStepInlineAlignRange(sIdx, selStart, selEnd, targetAlign) {
+        if (!Array.isArray(root.editingModSteps) || sIdx < 0 || sIdx >= root.editingModSteps.length)
             return
-        var fullText = textAreaItem.text || ""
+        var fullText = String(root.editingModSteps[sIdx].description || "")
         if (!fullText.trim()) {
             root.toastRequested("请先输入工艺说明文字再设置对齐")
             return
         }
-        var s = textAreaItem.selectionStart
-        var e = textAreaItem.selectionEnd
-        if (e <= s && textAreaItem.lastSelEnd > textAreaItem.lastSelStart && textAreaItem.lastSelEnd <= fullText.length) {
-            s = textAreaItem.lastSelStart
-            e = textAreaItem.lastSelEnd
-        }
         var next = root.deepClone(root.editingModSteps)
-        next[sIdx].description = fullText
-        next[sIdx].desc_segments = AlignUtil.applySelectionAlign(fullText, next[sIdx].desc_segments, s, e, targetAlign)
+        next[sIdx].desc_segments = AlignUtil.applySelectionAlign(fullText, next[sIdx].desc_segments, selStart, selEnd, targetAlign)
         root.editingModSteps = next
     }
 
@@ -1225,7 +1203,6 @@ Item {
                         delegate: Rectangle {
                             id: adminStepCard
                             property int sIdx: index
-                            property var descPreview: AlignUtil.previewGroups(modelData.description || "", modelData.desc_segments || [], !!modelData.model_placeholder)
                             Layout.fillWidth: true
                             implicitHeight: adminStepCol.implicitHeight + 20
                             radius: root.th.radiusControl
@@ -1286,97 +1263,28 @@ Item {
                                     }
                                 }
 
-                                /* 第 2 行：全宽多行自适应工艺说明 + 选中对齐快捷钮 + 全屏编辑 */
-                                RowLayout {
-                                    Layout.fillWidth: true; spacing: 6
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        implicitHeight: Math.max(44, Math.min(140, adminDescArea.contentHeight + 14))
-                                        radius: root.th.radiusControl
-                                        color: root.th.surface
-                                        border.width: adminDescArea.activeFocus ? 2 : 1
-                                        border.color: adminDescArea.activeFocus ? root.th.brand : root.th.borderStrong
-                                        Flickable {
-                                            anchors.fill: parent; anchors.margins: 2; clip: true
-                                            contentWidth: width; contentHeight: adminDescArea.contentHeight + 10
-                                            boundsBehavior: Flickable.StopAtBounds
-                                            interactive: contentHeight > height
-                                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                                            TextArea {
-                                                id: adminDescArea
-                                                property int lastSelStart: 0
-                                                property int lastSelEnd: 0
-                                                width: parent.width
-                                                text: modelData.description || ""
-                                                placeholderText: "填写默认工艺说明（支持回车多行，拖选文字点右侧 左/右 对齐，未选中默认居中；点「全屏」大框编辑）"
-                                                placeholderTextColor: root.th.textTertiary
-                                                color: root.th.textPrimary
-                                                font.family: root.th.fontFamily
-                                                font.pixelSize: root.th.fsBodySmall
-                                                wrapMode: TextEdit.Wrap
-                                                selectByMouse: true
-                                                leftPadding: 10; rightPadding: 10; topPadding: 6; bottomPadding: 6
-                                                background: null
-                                                onSelectionStartChanged: if (selectionEnd > selectionStart) { lastSelStart = selectionStart; lastSelEnd = selectionEnd }
-                                                onSelectionEndChanged: if (selectionEnd > selectionStart) { lastSelStart = selectionStart; lastSelEnd = selectionEnd }
-                                                onTextChanged: {
-                                                    if (activeFocus && root.editingModSteps[adminStepCard.sIdx]) {
-                                                        var curStep = root.editingModSteps[adminStepCard.sIdx]
-                                                        var oldTxt = String(curStep.description || "")
-                                                        if (Array.isArray(curStep.desc_segments) && curStep.desc_segments.length > 0)
-                                                            curStep.desc_segments = AlignUtil.syncSegmentsOnTextEdit(oldTxt, text, curStep.desc_segments)
-                                                        curStep.description = text
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    RowLayout {
-                                        Layout.alignment: Qt.AlignTop
-                                        spacing: 4
-                                        Rectangle {
-                                            implicitWidth: 32; implicitHeight: 36; radius: 6
-                                            color: maAdmL.containsMouse ? root.th.brandSoft : root.th.surface
-                                            border.width: 1; border.color: maAdmL.containsMouse ? root.th.brand : root.th.borderStrong
-                                            Text { anchors.centerIn: parent; text: "左"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
-                                            MouseArea { id: maAdmL; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: root.applyAdminStepInlineAlign(adminStepCard.sIdx, adminDescArea, "left") }
-                                        }
-                                        Rectangle {
-                                            implicitWidth: 32; implicitHeight: 36; radius: 6
-                                            color: maAdmC.containsMouse ? root.th.brandSoft : root.th.surface
-                                            border.width: 1; border.color: maAdmC.containsMouse ? root.th.brand : root.th.borderStrong
-                                            Text { anchors.centerIn: parent; text: "中"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
-                                            MouseArea { id: maAdmC; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: root.applyAdminStepInlineAlign(adminStepCard.sIdx, adminDescArea, "center") }
-                                        }
-                                        Rectangle {
-                                            implicitWidth: 32; implicitHeight: 36; radius: 6
-                                            color: maAdmR.containsMouse ? root.th.brandSoft : root.th.surface
-                                            border.width: 1; border.color: maAdmR.containsMouse ? root.th.brand : root.th.borderStrong
-                                            Text { anchors.centerIn: parent; text: "右"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
-                                            MouseArea { id: maAdmR; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: root.applyAdminStepInlineAlign(adminStepCard.sIdx, adminDescArea, "right") }
-                                        }
-                                        AppButton {
-                                            th: root.th; implicitWidth: 58; implicitHeight: 36; text: "全屏"
-                                            onClicked: root.openAdminDescEditor(adminStepCard.sIdx, false)
-                                        }
-                                    }
-                                }
-
-                                /* 自定义对齐实时并排预览条 */
-                                Rectangle {
-                                    visible: adminStepCard.descPreview.hasCustom
+                                /* 第 2 行：复用共用多行说明 + 选区左/中/右对齐 + 全屏编辑 + 并排预览条 */
+                                MiStepDescField {
                                     Layout.fillWidth: true
-                                    implicitHeight: Math.max(30, admPrevRow.implicitHeight + 10)
-                                    radius: 4; color: "#FFFFFF"; border.width: 1; border.color: root.th.brand
-                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.openAdminDescEditor(adminStepCard.sIdx, false) }
-                                    RowLayout {
-                                        id: admPrevRow
-                                        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 8; rightMargin: 8 }
-                                        spacing: 8
-                                        Text { visible: adminStepCard.descPreview.left !== ""; Layout.fillWidth: true; text: adminStepCard.descPreview.left; color: "#111111"; font.family: "SimSun"; font.pixelSize: 12; horizontalAlignment: Text.AlignLeft; wrapMode: Text.WordWrap }
-                                        Text { visible: adminStepCard.descPreview.center !== ""; Layout.fillWidth: true; text: adminStepCard.descPreview.center; color: "#111111"; font.family: "SimSun"; font.pixelSize: 12; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap }
-                                        Text { visible: adminStepCard.descPreview.right !== ""; Layout.fillWidth: true; text: adminStepCard.descPreview.right; color: "#111111"; font.family: "SimSun"; font.pixelSize: 12; horizontalAlignment: Text.AlignRight; wrapMode: Text.WordWrap }
+                                    th: root.th
+                                    textValue: modelData.description || ""
+                                    segmentsValue: modelData.desc_segments || []
+                                    modelPlaceholder: !!modelData.model_placeholder
+                                    minBoxHeight: 44
+                                    maxBoxHeight: 140
+                                    quickBtnBg: root.th.surface
+                                    placeholderText: "填写默认工艺说明（支持回车多行，拖选文字点右侧 左/右 对齐，未选中默认居中；点「全屏」大框编辑）"
+                                    onTextEdited: {
+                                        if (root.editingModSteps[adminStepCard.sIdx]) {
+                                            var curStep = root.editingModSteps[adminStepCard.sIdx]
+                                            var oldTxt = String(curStep.description || "")
+                                            if (Array.isArray(curStep.desc_segments) && curStep.desc_segments.length > 0)
+                                                curStep.desc_segments = AlignUtil.syncSegmentsOnTextEdit(oldTxt, newText, curStep.desc_segments)
+                                            curStep.description = newText
+                                        }
                                     }
+                                    onAlignRequested: root.applyAdminStepInlineAlignRange(adminStepCard.sIdx, selStart, selEnd, targetAlign)
+                                    onFullScreenRequested: root.openAdminDescEditor(adminStepCard.sIdx, false)
                                 }
 
                                 /* 第 3 行：默认备注栏 */
@@ -1889,7 +1797,7 @@ Item {
                     onClicked: {
                         if (newPwd1Field.text !== newPwd2Field.text) { pwdErrorText.text = "两次输入的新密码不一致"; return }
                         if (!root.miApi) return
-                        var res = JSON.parse(root.miApi.changeAdminPassword(oldPwdField.text, newPwd1Field.text))
+                        var res = root.callApi(root.miApi.changeAdminPassword(oldPwdField.text, newPwd1Field.text))
                         if (res.ok) { changePwdDialog.close(); root.toastRequested("管理员密码已修改") }
                         else pwdErrorText.text = res.error || "修改失败"
                     }
