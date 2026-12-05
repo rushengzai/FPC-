@@ -12,23 +12,27 @@ ModalDialog {
     property var features: [
         {
             icon: "01",
-            title: "工程资料全项自检",
-            text: "批量扫描 DXF、Gerber 与钻孔文件，自动核查实心、整板、重线、镜像、打散、阵列缺图、连接位及 250 / 260 mm 板宽。"
+            badge: "新增",
+            title: "全新 MI 流程卡模块",
+            text: "替代手工 Excel 模板，支持向导新建、多型号共用与 BOM 选型自动合成工序及辅料 LOT 卡，一键导出 A4 印刷级四表 Excel。"
         },
         {
             icon: "02",
-            title: "按需矢量预览",
-            text: "扫描阶段不再阻塞出图，点开即后台加载矢量画布，支持无级缩放、拖拽平移、深浅底色与全屏查看。"
+            badge: "新增",
+            title: "工艺排版与离线交接",
+            text: "主件流程支持拖拽排序、全屏说明与选中文字左/中/右对齐；支持官方工艺库与单份 MI 文件离线交接，跨库缺料自动保留提醒。"
         },
         {
             icon: "03",
-            title: "自动拼版与导出",
-            text: "支持单件 DXF 按默认拼满、指定高度或指定数量排布，可设间距、余量与镜像，预览确认后覆盖导出。"
+            badge: "",
+            title: "工程资料全项自检与矢量预览",
+            text: "批量扫描 DXF、Gerber 与钻孔资料，自动核查实心、整板、重线、镜像、打散、缺图、连接位及 250 / 260 mm 板宽，支持按需加载矢量画布与全屏查看。"
         },
         {
             icon: "04",
-            title: "复核交互与主题升级",
-            text: "重构文件复核工作区，支持状态筛选、堆叠复核视图与键盘切行，并提供浅色与深色双主题切换。"
+            badge: "",
+            title: "自动拼版与复核体验",
+            text: "支持单件 DXF 按默认拼满、指定高度或指定数量排布并覆盖导出；复核区提供状态筛选、堆叠视图、键盘切行及深浅双主题切换。"
         }
     ]
     contentItem: ColumnLayout {
@@ -89,14 +93,25 @@ ModalDialog {
                             Layout.fillWidth: true
                             Layout.alignment: Qt.AlignTop
                             spacing: root.th.gapXs
-                            Text {
+                            RowLayout {
                                 Layout.fillWidth: true
-                                text: modelData.title
-                                color: root.th.textPrimary
-                                font.family: root.th.fontFamily
-                                font.pixelSize: root.th.fsBody
-                                font.bold: true
-                                wrapMode: Text.WordWrap
+                                spacing: root.th.gapS
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.title
+                                    color: root.th.textPrimary
+                                    font.family: root.th.fontFamily
+                                    font.pixelSize: root.th.fsBody
+                                    font.bold: true
+                                    wrapMode: Text.WordWrap
+                                }
+                                Pill {
+                                    visible: !!modelData.badge
+                                    Layout.alignment: Qt.AlignTop
+                                    th: root.th
+                                    kind: "ok"
+                                    label: modelData.badge || ""
+                                }
                             }
                             Text {
                                 Layout.fillWidth: true
