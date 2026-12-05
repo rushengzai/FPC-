@@ -168,6 +168,73 @@ class TestMiExporter(unittest.TestCase):
                 self.assertEqual(tuple(getattr(sheet.page_margins, name) for name in
                                        ("left", "right", "top", "bottom")), margins)
 
+    def test_shared_models_are_printed_in_all_sheets_with_inline_and_stacked_layouts(self):
+        doc = self._document({"top_coverlay": 1, "pi_stiffener": 2, "fr4_stiffener": 1})
+        primary, second, third = ("2S43462A0", "2S43463A0", "2S43464A0")
+        customer = "不同客户名称" * 7
+        doc["header"].update(model_no=primary, customer_name="客户甲", shared_models=[
+            {"model_no": second, "customer_name": customer},
+            {"model_no": third, "customer_name": "客户甲"},
+        ])
+        inline = " / ".join((primary, second, third))
+        stacked = "\n".join((primary, second, third))
+        ink = next(step for step in doc["process_steps"] if step["anchor_key"] == "silkscreen_ink_top")
+        ink["description"] = "正面使用 {{MODEL}}"
+        ink["remark"] = "适用 {{MODEL}}"
+        ink["sub_rows"][0]["description"] = "检查 {{MODEL}}"
+        export_excel(doc, self.path)
+
+        with closing(load_workbook(self.path)) as book:
+            mi, aux = book["MI"], book["辅料"]
+            self.assertEqual(book["变更履历表"]["B4"].value, inline)
+            self.assertEqual(book["异常反馈单"]["B3"].value, inline)
+            self.assertEqual(mi["C4"].value, inline)
+            self.assertEqual(mi["F5"].value, f"客户名称：客户甲 / {customer}")
+            self.assertEqual(mi["C4"].font.sz, 16)
+            self.assertGreaterEqual(mi.row_dimensions[4].height, 28.5)
+            self.assertGreater(mi.row_dimensions[5].height, 21)
+            ink_row = next(cell.row for (cell,) in mi.iter_rows(min_col=3, max_col=3)
+                           if cell.value == "正面使用 " + inline)
+            self.assertEqual(mi.cell(ink_row, 15).value, "适用 " + inline)
+            self.assertEqual(mi.cell(ink_row + 1, 3).value, "检查 " + inline)
+            self.assertEqual(mi.cell(ink_row, 5).value, stacked)
+            self.assertEqual(mi.cell(ink_row, 5).font.sz, 10)
+            self.assertGreaterEqual(mi.row_dimensions[ink_row].height, 48)
+            card_starts = [cell.row for (cell,) in aux.iter_rows(max_col=1) if cell.value == stacked]
+            card_ends = [cell.row for (cell,) in aux.iter_rows(max_col=1)
+                         if str(cell.value).startswith("其它特别注意事项")]
+            self.assertEqual(len(card_starts), 4)
+            for row in card_starts:
+                self.assertEqual(aux.cell(row, 1).font.sz, 11)
+                self.assertEqual(aux.cell(row + 8, 5).value, stacked)
+                self.assertEqual(aux.cell(row + 8, 5).font.sz, 11)
+                self.assertTrue(aux.cell(row + 8, 5).font.bold)
+                self.assertEqual(aux.cell(row + 8, 5).font.color.rgb[-6:], "C00000")
+            breaks = {item.id for item in aux.row_breaks.brk}
+            self.assertTrue(breaks)
+            self.assertTrue(breaks.issubset(card_ends))
+
+    def test_long_shared_models_expand_headers_and_fit_one_model_per_narrow_line(self):
+        doc = self._document({"top_coverlay": 1, "fr4_stiffener": 1})
+        models = [f"LONG-MODEL-{index:02d}-SERIES-REV" for index in range(1, 5)]
+        doc["header"].update(model_no=models[0], shared_models=[{"model_no": model} for model in models[1:]])
+        export_excel(doc, self.path)
+
+        with closing(load_workbook(self.path)) as book:
+            mi, aux = book["MI"], book["辅料"]
+            for sheet, row, base in ((book["变更履历表"], 4, 38), (mi, 4, 28.5),
+                                     (book["异常反馈单"], 3, 32)):
+                self.assertGreater(sheet.row_dimensions[row].height, base)
+            narrow = next(cell for (cell,) in mi.iter_rows(min_col=5, max_col=5)
+                          if cell.alignment.wrap_text and cell.value == "\n".join(models))
+            for cell, width in ((narrow, 10.38), (aux["A3"], 16), (aux["E11"], 12.63)):
+                self.assertEqual(cell.value.split("\n"), models)
+                self.assertTrue(cell.alignment.wrap_text)
+                self.assertLess(cell.font.sz, 10)
+                self.assertLessEqual(cell.font.sz * max(map(len, models)), (width - 0.5) * 10)
+                self.assertGreaterEqual(cell.parent.row_dimensions[cell.row].height,
+                                        len(models) * (cell.font.sz * 1.25 + 2.5) + 3)
+
     def test_merged_and_outer_borders_without_extra_vertical_lines(self):
         export_excel(self._document({"top_coverlay": 1}), self.path)
 

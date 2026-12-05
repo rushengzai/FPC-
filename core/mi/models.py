@@ -109,7 +109,46 @@ def normalize_header(value):
     result["model_no"] = result["model_no"].strip()
     result["customer_code"] = result["customer_code"].strip()
     result["board_type"] = result["board_type"].strip()
+    shared_models = []
+    seen = {result["model_no"]}
+    for raw in array(row.get("shared_models", []), "共用型号列表"):
+        item = mapping(raw, "共用型号")
+        model = string(item.get("model_no", ""), "共用生产型号").strip()
+        customer = string(item.get("customer_name", ""), "共用客户名称").strip()
+        if not model:
+            if customer:
+                raise MiError("共用型号的生产型号不能为空")
+            continue
+        if model not in seen:
+            shared_models.append({"model_no": model, "customer_name": customer})
+            seen.add(model)
+    result["shared_models"] = shared_models
     return result
+
+
+def _header_values(header, field):
+    values = [row.get(field, "").strip() for row in [header, *header.get("shared_models", [])]]
+    return list(dict.fromkeys(filter(None, values)))
+
+
+def header_models(header):
+    return _header_values(header, "model_no")
+
+
+def header_customers(header):
+    return _header_values(header, "customer_name")
+
+
+def format_models_inline(header):
+    return " / ".join(header_models(header))
+
+
+def format_models_stacked(header):
+    return "\n".join(header_models(header))
+
+
+def format_customers_inline(header):
+    return " / ".join(header_customers(header))
 
 
 def normalize_bom(value):

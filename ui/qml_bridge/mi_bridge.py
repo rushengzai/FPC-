@@ -11,7 +11,7 @@ from PySide2.QtWidgets import QFileDialog
 from config import APP_NAME
 from core.mi import MiError, MiStorage, pack_io, synthesizer
 from core.mi.models import (
-    array, json_text, mapping, normalize_aux, normalize_bom_items, normalize_document,
+    array, header_models, json_text, mapping, normalize_aux, normalize_bom_items, normalize_document,
     parse_json, required, resequence_steps, rows,
 )
 
@@ -432,9 +432,10 @@ class MiBridge(QObject):
     @_action
     def chooseAndExportExcel(self, doc_json):
         doc = normalize_document(parse_json(doc_json, "MI 单据"))
-        model = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", doc["header"]["model_no"])
+        models = [re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", model) for model in header_models(doc["header"])]
+        name = "_".join(models) if len(models) <= 2 else f"{models[0]}等{len(models)}个型号"
         path, _ = QFileDialog.getSaveFileName(
-            None, "导出 MI 流程卡", f"{model}_MI流程卡.xlsx", "Excel 工作簿 (*.xlsx)"
+            None, "导出 MI 流程卡", f"{name}_MI流程卡.xlsx", "Excel 工作簿 (*.xlsx)"
         )
         if not path:
             return _CANCELLED

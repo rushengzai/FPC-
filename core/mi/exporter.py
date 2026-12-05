@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import unicodedata
 from copy import copy
 from pathlib import Path
@@ -14,7 +15,10 @@ from openpyxl.utils.exceptions import IllegalCharacterError
 from openpyxl.worksheet.pagebreak import Break
 from openpyxl.worksheet.page import PageMargins
 
-from .models import STEP_FIELDS, MiError, normalize_document
+from .models import (
+    STEP_FIELDS, MiError, format_customers_inline, format_models_inline,
+    format_models_stacked, header_models, normalize_document,
+)
 from .synthesizer import render_model
 
 
@@ -41,13 +45,31 @@ _NO_RIGHT = Border(left=_THIN, top=_THIN, bottom=_THIN)
 _HORIZONTAL_BORDER = Border(top=_THIN, bottom=_THIN)
 
 
-def _text_height(value, width, font_size, min_height):
+def _text_units(text):
+    return sum(2 if unicodedata.east_asian_width(char) in ("W", "F", "A") else 1 for char in text)
+
+
+def _word_wrapped_lines(line, limit):
+    lines, used = 1, 0
+    for part in re.findall(r"\s+|\S+", line):
+        units = _text_units(part)
+        if part.isspace():
+            used += units
+            continue
+        if used and used + units > limit:
+            lines, used = lines + 1, 0
+        extra, remainder = divmod(units - 1, limit)
+        lines += extra
+        used += remainder + 1
+    return lines
+
+
+def _text_height(value, width, font_size, min_height, *, wrap_words=False):
     limit = max(2, (width - 0.5) * (11.5 / font_size))
     lines = 0
     for line in str(value).splitlines() or [""]:
-        units = sum(2 if unicodedata.east_asian_width(char) in ("W", "F", "A") else 1
-                    for char in line)
-        lines += max(1, math.ceil(units / limit))
+        lines += max(1, math.ceil(_text_units(line) / limit),
+                     _word_wrapped_lines(line, int(limit)) if wrap_words else 0)
     return max(min_height, lines * (font_size * 1.25 + 2.5) + 3)
 
 
@@ -68,7 +90,14 @@ class _Sheet:
 
     def field(self, row, first, last, value="", *, end_row=None, align="center",
               bold=False, size=10, font="宋体", color=_BLACK, fill=None,
-              border=_BORDER, min_height=None):
+              border=_BORDER, min_height=None, fit_lines=False, wrap_words=False):
+        width = sum(self.widths[first - 1:last])
+        if fit_lines:
+            longest = max(map(_text_units, value.split("\n")))
+            # 给列边距和加粗字形留出余量，单个型号保持在同一行。
+            size = min(size, math.floor((width - 0.5) * 10 / max(1, longest)))
+            if size < 1:
+                raise MiError(f"{self.sheet.title} 第 {row} 行的型号过长，无法在单行内完整打印")
         cell = self.sheet.cell(row, first)
         if isinstance(value, str):
             if len(value) > 32767:
@@ -90,7 +119,7 @@ class _Sheet:
                     self.sheet.cell(index, col).fill = fill
         if min_height is not None:
             span = end_row - row + 1
-            needed = _text_height(value, sum(self.widths[first - 1:last]), size, min_height * span)
+            needed = _text_height(value, width, size, min_height * span, wrap_words=wrap_words)
             per_row = needed / span
             if per_row > 409.5:
                 raise MiError(f"{self.sheet.title} 第 {row} 行文字过长，无法完整打印")
@@ -165,11 +194,13 @@ def _revision_sheet(sheet, doc):
     layout = _Sheet(sheet, (22.5,) * 6, 59,
                     PageMargins(left=0.6, right=0.6, top=0.8, bottom=0.8))
     header = doc["header"]
+    model_count = len(header_models(header))
     layout.set_heights(1, 62, 24, 24, 38, 36)
     layout.field(1, 1, 6, header["company_name"], size=32, bold=True)
     layout.field(2, 1, 6, "变更履历表", end_row=3, size=28, bold=True)
     layout.field(4, 1, 1, "厂内料号:", size=20, bold=True)
-    layout.field(4, 2, 6, header["model_no"], size=20, bold=True, align="left")
+    layout.field(4, 2, 6, format_models_inline(header), size=16 if model_count >= 3 else 20,
+                 bold=True, align="left", min_height=38 if model_count > 1 else None, wrap_words=True)
     for first, last, label in ((1, 1, "版本"), (2, 4, "变更内容"),
                                (5, 5, "设计"), (6, 6, "备注")):
         layout.field(5, first, last, label, size=18, bold=True, fill=_HEADING_FILL)
@@ -190,7 +221,9 @@ def _revision_sheet(sheet, doc):
     layout.print_area(end)
 
 
-def _mi_header(layout, header):
+def _mi_header(layout, header, inline_models, model_count):
+    multiple = model_count > 1
+    customers = format_customers_inline(header) if multiple else header["customer_name"]
     layout.set_heights(1, 18.5, 18.5, 26, 28.5, 21, 21)
     layout.field(1, 1, 15, header["company_name"], end_row=2, size=22, bold=True, border=_NO_BORDER)
     layout.field(3, 1, 2, header["customer_level"], size=20, font="黑体", bold=True,
@@ -202,11 +235,13 @@ def _mi_header(layout, header):
     layout.field(3, 15, 15, header["rohs_hf"], size=15, font="黑体", bold=True,
                  border=_NO_BORDER, min_height=26)
     layout.field(4, 1, 2, "生产型号：", size=20, bold=True, align="left", border=_NO_BORDER)
-    layout.field(4, 3, 8, header["model_no"], size=22, bold=True, align="left", border=_NO_BORDER)
+    model_size = {1: 22, 2: 18}.get(model_count, 16)
+    layout.field(4, 3, 8, inline_models, size=model_size, bold=True, align="left", border=_NO_BORDER,
+                 min_height=28.5 if multiple else None, wrap_words=True)
     for row, fields in (
         (4, ((9, 11, _label("批号", header["lot_no"])), (12, 15, _label("卡号", header["card_no"])))),
         (5, ((1, 5, _label("订单数量", header["order_qty"])),
-             (6, 11, _label("客户名称", header["customer_name"])),
+             (6, 11, _label("客户名称", customers)),
              (12, 14, _label("客户编码", header["customer_code"])))),
         (6, ((1, 5, _label("下料数量", header["cut_qty"])),
              (6, 8, _label("交货数量", header["delivery_qty"])),
@@ -214,7 +249,8 @@ def _mi_header(layout, header):
              (12, 14, _label("交货日期", header["delivery_date"])))),
     ):
         for first, last, value in fields:
-            layout.field(row, first, last, value, size=14, align="left", border=_NO_BORDER)
+            layout.field(row, first, last, value, size=14, align="left", border=_NO_BORDER,
+                         min_height=21 if multiple and (row, first) == (5, 6) else None, wrap_words=True)
     layout.field(5, 15, 15, header["batch_type"], end_row=6, size=28, bold=True, border=_NO_BORDER)
 
 
@@ -267,36 +303,44 @@ def _process_header(layout, row):
         layout.field(bottom, col, col, label, size=11, bold=True, fill=_HEADING_FILL)
 
 
-def _process_row(layout, row, step, model_no, highlight, *, sub_row=False, next_is_sub_row=False):
-    description, suffix, extra, remark = (render_model(step[key], model_no) for key in STEP_FIELDS)
+def _process_row(layout, row, step, inline_models, highlight, *,
+                 stacked_models=None, sub_row=False, next_is_sub_row=False):
+    description, suffix, extra, remark = (render_model(step[key], inline_models) for key in STEP_FIELDS)
+    multiple = stacked_models is not None
     top = None if sub_row else _THIN
     bottom = None if next_is_sub_row else _THIN
     text_size = 10 if sub_row else 11
     if step["model_placeholder"]:
         layout.field(row, 3, 4, description, size=text_size, align="left",
-                     border=Border(left=_THIN, top=top, bottom=bottom), min_height=_PROCESS_ROW_HEIGHT)
-        layout.field(row, 5, 5, model_no, size=11, bold=True, color=_RED,
-                     border=Border(top=top, bottom=bottom), min_height=_PROCESS_ROW_HEIGHT)
+                     border=Border(left=_THIN, top=top, bottom=bottom), min_height=_PROCESS_ROW_HEIGHT,
+                     wrap_words=multiple)
+        layout.field(row, 5, 5, stacked_models if multiple else inline_models, size=10 if multiple else 11,
+                     bold=True, color=_RED, border=Border(top=top, bottom=bottom),
+                     min_height=_PROCESS_ROW_HEIGHT, fit_lines=multiple)
         layout.field(row, 6, 6, suffix, size=11, bold=True,
-                     border=Border(top=top, bottom=bottom), min_height=_PROCESS_ROW_HEIGHT)
+                     border=Border(top=top, bottom=bottom), min_height=_PROCESS_ROW_HEIGHT, wrap_words=multiple)
         layout.field(row, 7, 7, extra, size=12, bold=True,
-                     border=Border(right=_THIN, top=top, bottom=bottom), min_height=_PROCESS_ROW_HEIGHT)
+                     border=Border(right=_THIN, top=top, bottom=bottom), min_height=_PROCESS_ROW_HEIGHT,
+                     wrap_words=multiple)
     else:
         layout.field(row, 3, 7, _joined(description, suffix, extra), size=text_size, align="left",
                      border=Border(left=_THIN, right=_THIN, top=top, bottom=bottom),
-                     min_height=_PROCESS_ROW_HEIGHT)
+                     min_height=_PROCESS_ROW_HEIGHT, wrap_words=multiple)
     for column in range(8, 15):
         layout.field(row, column, column)
     layout.field(row, 15, 15, remark, size=11 if highlight else 10, bold=highlight, align="left",
                  color=_RED if highlight else _BLACK, fill=_CUSTOMER_FILL if highlight else None,
-                 min_height=_PROCESS_ROW_HEIGHT)
+                 min_height=_PROCESS_ROW_HEIGHT, wrap_words=multiple)
 
 
 def _mi_sheet(sheet, doc):
     layout = _Sheet(sheet, _MI_WIDTHS, 59,
                     PageMargins(left=0.15, right=0.15, top=0.15, bottom=0.15, header=0, footer=0))
     header = doc["header"]
-    _mi_header(layout, header)
+    model_count = len(header_models(header))
+    inline_models = format_models_inline(header)
+    stacked_models = format_models_stacked(header) if model_count > 1 else None
+    _mi_header(layout, header, inline_models, model_count)
     process_start = _mi_bom(layout, doc)
     _process_header(layout, process_start)
     row = process_start + 3
@@ -305,11 +349,11 @@ def _mi_sheet(sheet, doc):
         end_row = row + len(sub_rows)
         layout.field(row, 1, 1, step["seq_no"], end_row=end_row, size=12, min_height=_PROCESS_ROW_HEIGHT)
         layout.field(row, 2, 2, step["name"], end_row=end_row, size=12, bold=True, min_height=_PROCESS_ROW_HEIGHT)
-        _process_row(layout, row, step, header["model_no"], step["is_customer_highlight"],
-                     next_is_sub_row=bool(sub_rows))
+        _process_row(layout, row, step, inline_models, step["is_customer_highlight"],
+                     stacked_models=stacked_models, next_is_sub_row=bool(sub_rows))
         for index, sub in enumerate(sub_rows, 1):
-            _process_row(layout, row + index, sub, header["model_no"], step["is_customer_highlight"],
-                         sub_row=True, next_is_sub_row=index < len(sub_rows))
+            _process_row(layout, row + index, sub, inline_models, step["is_customer_highlight"],
+                         stacked_models=stacked_models, sub_row=True, next_is_sub_row=index < len(sub_rows))
         row = end_row + 1
     layout._outline(process_start, 1, row - 1, 15)
     layout.set_height(row, 24)
@@ -322,10 +366,12 @@ def _mi_sheet(sheet, doc):
     layout.print_area(row)
 
 
-def _aux_card(layout, row, card, bom, header):
+def _aux_card(layout, row, card, bom, header, stacked_models, model_count):
     start = row
+    multiple = model_count > 1
+    shared_size = 10 if model_count >= 4 else 11
     for offset, fields in (
-        (0, ((1, 3, header["model_no"]), (4, 5, card["title"]), (6, 7, "LOT卡"),
+        (0, ((1, 3, stacked_models), (4, 5, card["title"]), (6, 7, "LOT卡"),
              (8, 10, _label("编制", header["author"])), (11, 14, _label("审核", header["reviewer"])),
              (15, 16, _label("批准", header["approver"])))),
         (1, ((1, 3, "拼板数"), (4, 7, bom["unit_usage"]), (8, 9, ""),
@@ -338,8 +384,10 @@ def _aux_card(layout, row, card, bom, header):
         for first, last, value in fields:
             is_title = offset == 0 and first < 8
             is_label = ((offset, first) in ((1, 1), (1, 10), (2, 1), (2, 6), (3, 1), (3, 6)))
-            layout.field(row + offset, first, last, value, size=14 if is_title else 13,
-                         bold=is_title or is_label, min_height=_AUX_ROW_HEIGHT)
+            is_shared_model = multiple and offset == 0 and first == 1
+            size = shared_size if is_shared_model else (14 if is_title else 13)
+            layout.field(row + offset, first, last, value, size=size,
+                         bold=is_title or is_label, min_height=_AUX_ROW_HEIGHT, fit_lines=is_shared_model)
     top, bottom = row + 4, row + 5
     for first, last, label in (
         (1, 1, "NO."), (2, 3, "工序"), (4, 8, "特指工艺条件"),
@@ -373,8 +421,8 @@ def _aux_card(layout, row, card, bom, header):
         line(3, third["op_type"])
         layout.field(row, 4, 4, "使用：", size=13, align="right", border=_NO_RIGHT,
                      min_height=_AUX_ROW_HEIGHT)
-        layout.field(row, 5, 6, header["model_no"], size=13, bold=True, color=_RED,
-                     border=_HORIZONTAL_BORDER, min_height=_AUX_ROW_HEIGHT)
+        layout.field(row, 5, 6, stacked_models, size=shared_size if multiple else 13, bold=True, color=_RED,
+                     border=_HORIZONTAL_BORDER, min_height=_AUX_ROW_HEIGHT, fit_lines=multiple)
         layout.field(row, 7, 7, third["file_or_mold"], size=13, bold=True,
                      border=_HORIZONTAL_BORDER, min_height=_AUX_ROW_HEIGHT)
         layout.field(row, 8, 8, third["orientation"], size=13, border=_NO_LEFT,
@@ -406,8 +454,10 @@ def _aux_sheet(sheet, doc):
         return
     row, previous_end = 3, 2
     page_height, page_count = heading_height, 0
+    stacked_models = format_models_stacked(header)
+    model_count = len(header_models(header))
     for card in cards:
-        end = _aux_card(layout, row, card, bom_by_uid[card["bom_uid"]], header)
+        end = _aux_card(layout, row, card, bom_by_uid[card["bom_uid"]], header, stacked_models, model_count)
         height = sum(layout.height[index] for index in range(row, end + 1))
         gap = _AUX_GAP if page_count else 0
         if heading_height + gap + height > _AUX_PAGE_HEIGHT:
@@ -426,11 +476,13 @@ def _feedback_sheet(sheet, doc):
     layout = _Sheet(sheet, (10.5, 16.88, 54.63, 19.13), 79,
                     PageMargins(left=0.6, right=0.6, top=0.6, bottom=0.6))
     header, feedback = doc["header"], doc["feedback"]
+    multiple = len(header_models(header)) > 1
     layout.set_heights(1, 38, 34, 32, 30)
     layout.field(1, 1, 4, header["company_name"], size=20, bold=True, border=_NO_BORDER)
     layout.field(2, 1, 4, "设计与开发异常确认及改进记录表", size=24, bold=True, border=_NO_BORDER)
     layout.field(3, 1, 1, "产品型号：", size=16, bold=True, border=_NO_BORDER)
-    layout.field(3, 2, 3, header["model_no"], size=16, bold=True, align="left", border=_NO_BORDER)
+    layout.field(3, 2, 3, format_models_inline(header), size=14 if multiple else 16,
+                 bold=True, align="left", border=_NO_BORDER, min_height=32 if multiple else None, wrap_words=True)
     layout.field(3, 4, 4, _label("日期", feedback["date"]), size=16, bold=True,
                  align="left", border=_NO_BORDER)
     for column, label in enumerate(("序号", "工序", "异常描述", "签名"), 1):

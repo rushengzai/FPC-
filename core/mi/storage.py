@@ -15,8 +15,9 @@ import config
 
 from . import seed_data
 from .models import (
-    CATALOGS, OFFICIAL_CATALOGS, MiError, array, json_text, new_id, normalize_document,
-    normalize_record, parse_json, record_key, required, string, timestamp, validate_library,
+    CATALOGS, OFFICIAL_CATALOGS, MiError, array, format_customers_inline, format_models_inline,
+    json_text, new_id, normalize_document, normalize_record, parse_json, record_key, required,
+    string, timestamp, validate_library,
 )
 
 
@@ -426,7 +427,9 @@ class MiStorage:
         ).fetchone()
         if row is None:
             raise MiError("找不到该 MI 单据")
-        return parse_json(row["doc_json"], "数据库 MI 单据")
+        doc = parse_json(row["doc_json"], "数据库 MI 单据")
+        doc.setdefault("header", {}).setdefault("shared_models", [])
+        return doc
 
     def _write_document(self, doc):
         header = doc["header"]
@@ -441,8 +444,8 @@ class MiStorage:
                 version = excluded.version, bom_count = excluded.bom_count,
                 step_count = excluded.step_count, aux_count = excluded.aux_count,
                 updated_at = excluded.updated_at, doc_json = excluded.doc_json
-        """, (doc["id"], header["model_no"], header["board_type"], header["customer_code"],
-              header["customer_name"], doc["version"], len(doc["bom_items"]),
+        """, (doc["id"], format_models_inline(header), header["board_type"], header["customer_code"],
+              format_customers_inline(header), doc["version"], len(doc["bom_items"]),
               len(doc["process_steps"]), len(doc["aux_cards"]),
               doc["updated_at"].replace("T", " "), json_text(doc)))
 
@@ -471,6 +474,7 @@ class MiStorage:
             doc = self.load_document(doc_id)
             doc["id"] = new_id()
             doc["header"]["model_no"] = model_no
+            doc["header"]["shared_models"] = []
             doc["created_at"] = doc["updated_at"] = timestamp()
             self._write_document(doc)
         return doc

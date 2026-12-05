@@ -201,6 +201,27 @@ class TestMiBridge(unittest.TestCase):
         with patch("ui.qml_bridge.mi_bridge.QFileDialog.getOpenFileName", return_value=("", "")):
             self.assertEqual(self._call("chooseAndInspectPack"), expected)
 
+    def test_shared_models_pass_through_draft_and_save_dialog_uses_compact_filename(self):
+        wizard = {"header": {"model_no": "M1", "shared_models": [
+            {"model_no": " M2 ", "customer_name": " 客户乙 "},
+            {"model_no": "M1", "customer_name": "重复项"},
+        ]}, "material_counts": {}}
+        draft = self._ok("generateDraft", json.dumps(wizard))
+        self.assertEqual(draft["header"]["shared_models"], [{"model_no": "M2", "customer_name": "客户乙"}])
+        cases = (
+            ("M1", [], "M1_MI流程卡.xlsx"),
+            ("M1", ["M2"], "M1_M2_MI流程卡.xlsx"),
+            ("M1", ["M2", "M3", "M3", " "], "M1等3个型号_MI流程卡.xlsx"),
+            ("M:1", ["M/2"], "M_1_M_2_MI流程卡.xlsx"),
+        )
+        with patch("ui.qml_bridge.mi_bridge.QFileDialog.getSaveFileName", return_value=("", "")) as dialog:
+            for primary, shared, name in cases:
+                with self.subTest(name=name):
+                    doc = {"header": {"model_no": primary, "shared_models": [{"model_no": item} for item in shared]}}
+                    result = self._call("chooseAndExportExcel", json.dumps(doc))
+                    self.assertEqual(result, {"ok": False, "error": "", "data": {"cancelled": True}})
+                    self.assertEqual(dialog.call_args.args[2], name)
+
     def test_explicit_readonly_database_returns_chinese_error_without_fallback(self):
         path = self.root / "mi_data.db"
         with closing(MiStorage(path)):

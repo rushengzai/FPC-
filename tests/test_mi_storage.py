@@ -310,3 +310,59 @@ class TestMiStorage(unittest.TestCase):
         self.assertTrue(all("mod_cut" not in row["module_ids"] for row in frameworks))
         with self.assertRaisesRegex(MiError, "默认板类"):
             self.storage.delete_record("board_frameworks", "通用基础")
+
+    def test_shared_models_are_normalized_searchable_and_cleared_on_duplicate(self):
+        header = {
+            "model_no": " M1 ", "customer_name": "客户甲", "board_type": "双面板",
+            "shared_models": [
+                {"model_no": " M2 ", "customer_name": " 客户乙 "},
+                {"model_no": "M1", "customer_name": "主型号重复"},
+                {"model_no": "M2", "customer_name": "共用型号重复"},
+                {"model_no": " ", "customer_name": ""},
+                {"model_no": "M3", "customer_name": "客户甲"},
+                {"model_no": "M4"},
+            ],
+        }
+        saved = self.storage.save_document({"header": header})
+        self.assertEqual(saved["header"]["model_no"], "M1")
+        self.assertEqual(saved["header"]["customer_name"], "客户甲")
+        self.assertEqual(saved["header"]["shared_models"], [
+            {"model_no": "M2", "customer_name": "客户乙"},
+            {"model_no": "M3", "customer_name": "客户甲"},
+            {"model_no": "M4", "customer_name": ""},
+        ])
+        self.assertEqual(self.storage.load_document(saved["id"]), saved)
+        for keyword in ("m2", "M3", "M4", "客户乙"):
+            with self.subTest(keyword=keyword):
+                summary, = self.storage.list_documents(keyword, "双面板")
+                self.assertEqual(summary["id"], saved["id"])
+                self.assertEqual(summary["model_no"], "M1 / M2 / M3 / M4")
+                self.assertEqual(summary["customer_name"], "客户甲 / 客户乙")
+        self.assertEqual(self.storage.list_documents("重复"), [])
+
+        clone = self.storage.duplicate_document(saved["id"], "独立型号")
+        self.assertEqual(clone["header"]["shared_models"], [])
+        self.assertEqual(self.storage.load_document(clone["id"]), clone)
+        summary, = self.storage.list_documents("独立型号")
+        self.assertEqual((summary["model_no"], summary["customer_name"]), ("独立型号", "客户甲"))
+        self.assertEqual([row["id"] for row in self.storage.list_documents("客户乙")], [saved["id"]])
+
+    def test_shared_models_validation_rejects_missing_model_and_invalid_shapes(self):
+        for models, error in (
+            ([{"customer_name": "缺型号的客户"}], "共用型号的生产型号不能为空"),
+            ({}, "共用型号列表必须为列表"),
+            (["M2"], "共用型号必须为对象"),
+        ):
+            with self.subTest(models=models), self.assertRaisesRegex(MiError, error):
+                self.storage.save_document({"header": {"model_no": "M1", "shared_models": models}})
+        self.assertEqual(self.storage.list_documents(), [])
+
+    def test_load_legacy_document_defaults_shared_models_to_empty(self):
+        doc = self.storage.save_document({"header": {"model_no": "早期型号", "customer_name": "早期客户"}})
+        doc["header"].pop("shared_models")
+        with closing(sqlite3.connect(str(self.db_path))) as connection, connection:
+            connection.execute("UPDATE mi_documents SET doc_json = ? WHERE id = ?", (json.dumps(doc), doc["id"]))
+        result = self.storage.load_document(doc["id"])
+        self.assertEqual(result, {**doc, "header": {**doc["header"], "shared_models": []}})
+        summary, = self.storage.list_documents("早期型号")
+        self.assertEqual(summary["customer_name"], "早期客户")
