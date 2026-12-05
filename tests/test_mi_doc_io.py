@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from core.mi import MiError, MiStorage, doc_io, pack_io
+from core.mi.envelope_io import checksum
 from core.mi.exporter import export_excel
 from core.mi.synthesizer import generate_draft, plan_material_process_sync
 
@@ -54,6 +55,13 @@ class TestMiDocIO(unittest.TestCase):
         self.assertEqual(self.target.library_snapshot(), library)
         self.assertEqual(self.target.load_document(result["document"]["id"]), result["document"])
         return result
+
+    def test_export_reads_current_version_without_loading_library(self):
+        self.source.replace_official_library(self.source.official_snapshot(), "工艺库第二版")
+        with patch.object(self.source, "library_snapshot", side_effect=AssertionError("不应读取整库")):
+            self.assertEqual(self.source.library_version(), "工艺库第二版")
+            self.assertEqual(self._export()["source_library_version"], "工艺库第二版")
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["source_library_version"], "工艺库第二版")
 
     def test_complete_round_trip_and_private_metadata(self):
         step = next(step for step in self.doc["process_steps"] if step["sub_rows"])
@@ -99,7 +107,7 @@ class TestMiDocIO(unittest.TestCase):
                     step.pop("desc_segments", None)
                     for sub in step["sub_rows"]:
                         sub.pop("desc_segments", None)
-            pack["sha256"] = pack_io._checksum(pack["payload"])
+            pack["sha256"] = checksum(pack["payload"])
             path.write_text(json.dumps(pack, ensure_ascii=False), encoding="utf-8")
         pack_io.import_pack(self.target, library_path)
         doc = doc_io.import_document_file(self.target, self.path)["document"]
@@ -114,7 +122,7 @@ class TestMiDocIO(unittest.TestCase):
             doc_io.export_document(self.source, self.doc, self.root / "错误.json")
         self._export()
         original = self.path.read_bytes()
-        with patch("core.mi.pack_io.os.replace", side_effect=PermissionError("locked")):
+        with patch("core.mi.envelope_io.os.replace", side_effect=PermissionError("locked")):
             with self.assertRaisesRegex(MiError, "导出失败"):
                 self._export()
         self.assertEqual(self.path.read_bytes(), original)
@@ -127,14 +135,15 @@ class TestMiDocIO(unittest.TestCase):
             with self.assertRaisesRegex(MiError, "请点击「导入工艺库」"):
                 read(self.target, official)
         original = json.loads(original)
-        for fields, error in (({"format": "other"}, "不是鑫盈通达"), ({"schema_version": True}, "版本"),
+        for fields, error in (({"format": "other"}, "不是鑫盈通达"), ({"format": []}, "不是鑫盈通达"),
+                              ({"schema_version": True}, "版本"),
                               ({"exported_at": "昨天"}, "导出时间无效"), ({"sha256": "xyz"}, "校验值无效")):
             self._write({**original, **fields})
             with self.assertRaisesRegex(MiError, error):
                 doc_io.inspect_document_file(self.target, self.path)
         for docs, error in (([], "不包含有效单据"), ([self.doc, self.doc], "仅支持导入单份")):
             payload = {"documents": docs}
-            self._write({**original, "payload": payload, "sha256": pack_io._checksum(payload)})
+            self._write({**original, "payload": payload, "sha256": checksum(payload)})
             with self.assertRaisesRegex(MiError, error):
                 doc_io.import_document_file(self.target, self.path)
         self._write(original)
@@ -229,7 +238,7 @@ class TestMiDocIO(unittest.TestCase):
         self._export()
         pack = json.loads(self.path.read_text(encoding="utf-8"))
         pack["payload"]["documents"][0].update(id=other["id"], created_at="外部时间", updated_at="外部时间")
-        pack["sha256"] = pack_io._checksum(pack["payload"])
+        pack["sha256"] = checksum(pack["payload"])
         self._write(pack)
         conflicts = doc_io.inspect_document_file(self.target, self.path)["conflicts"]
         self.assertEqual([row["id"] for row in conflicts], [shared["id"], first["id"]])

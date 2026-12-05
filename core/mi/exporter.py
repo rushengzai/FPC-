@@ -312,6 +312,7 @@ def _process_header(layout, row):
 
 
 def _description_cells(step, inline_models, description, suffix, extra):
+    # 说明分组间不画竖线；无型号占位时共用 C:G，有占位时说明限于 C:D，E:G 留给型号、后缀和参数。
     has_model = step["model_placeholder"]
     last = 4 if has_model else 7
     if not step["desc_segments"]:
@@ -337,6 +338,7 @@ def _description_cells(step, inline_models, description, suffix, extra):
 def _process_row(layout, row, step, inline_models, highlight, *,
                  stacked_models=None, sub_row=False, next_is_sub_row=False):
     description, suffix, extra, remark = (render_model(step[key], inline_models) for key in STEP_FIELDS)
+    # 官方模板在数据库中迁移；旧单据保留原始快照，打印时才将包装标签移入备注。
     if (not sub_row and (step["anchor_key"] == "pack" or step["name"].strip() == "包装入库")
             and extra.strip() == PACK_LABEL_REMARK and not remark.strip()):
         extra, remark = "", PACK_LABEL_REMARK
@@ -362,6 +364,7 @@ def _process_row(layout, row, step, inline_models, highlight, *,
             layout.field(row, 7, 7, extra, size=size if size >= 8 and "\n" not in extra else 10.5,
                          bold=True, border=border,
                          min_height=_PROCESS_ROW_HEIGHT, wrap_words=multiple)
+    # MI 主表 A:B 为序号和工序，C:G 为工艺说明，H:N 留给现场填写交接、日期和签认，O 为备注。
     for column in range(8, 15):
         layout.field(row, column, column, border=border)
     layout.field(row, 15, 15, remark, size=11 if highlight else 10, bold=highlight,

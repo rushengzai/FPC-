@@ -133,6 +133,24 @@ class TestMiBridge(unittest.TestCase):
         self.assertEqual({row["scope_type"] for row in library["material_bindings"]
                           if row["module_id"] == "mod_clean_028"}, {"type", "material"})
 
+    def test_draft_aux_and_material_sync_reuse_the_refreshed_library(self):
+        self._ok("loginAdmin", "admin", "xytd1234")
+        self._ok("saveCustomerRule", json.dumps({
+            "customer_code": "CACHE", "rules": [{"anchor_key": "cut", "action": "append_note",
+                                                 "target_field": "remark", "text_payload": "刷新后的要求"}],
+        }))
+        library = json.loads(self.bridge.libraryJson)
+        wizard = {"header": {"model_no": "TEST", "customer_code": "CACHE"}, "material_counts": {"emi_film": 1}}
+        with patch.object(MiStorage, "library_snapshot", side_effect=AssertionError("不应重复读取整库")):
+            doc = self._ok("generateDraft", json.dumps(wizard))
+            cut = next(step for step in doc["process_steps"] if step["anchor_key"] == "cut")
+            self.assertIn("刷新后的要求", cut["remark"])
+            self.assertEqual(self._ok("syncAuxCards", json.dumps(doc)), doc["aux_cards"])
+            bom = json.dumps(doc["bom_items"])
+            plan = self._ok("planMaterialProcessSync", json.dumps(doc), bom, bom)
+            self.assertFalse(plan["has_changes"])
+        self.assertEqual(self.bridge._library, library)
+
     def test_user_material_sync_slot_calculates_without_writing_document(self):
         wizard = {"header": {"model_no": "TEST-GROUP", "board_type": "双面板"},
                   "material_counts": {"pi_stiffener": 1}}
@@ -191,9 +209,6 @@ class TestMiBridge(unittest.TestCase):
         self.assertEqual(draft["id"], "")
         self.assertEqual(len(draft["aux_cards"]), 2)
         self.assertEqual(self._ok("syncAuxCards", json.dumps(draft)), draft["aux_cards"])
-        steps = self._ok("resequenceSteps", json.dumps(draft["process_steps"][1:3]))
-        self.assertEqual([step["seq_no"] for step in steps], [1, 2])
-        self.assertTrue(self._ok("previewSynthesis", "其他板类", "{}", "206")["used_fallback"])
         saved = self._ok("saveDocument", json.dumps(draft))
         self.assertEqual(self._ok("loadDocument", saved["id"]), saved)
         self.assertEqual(self._ok("refreshDocuments", "206", "双面板")[0]["id"], saved["id"])
@@ -361,6 +376,13 @@ class TestMiBridge(unittest.TestCase):
                 self.assertIs(create_engine(application).rootContext().contextProperty("miBridge"), application.mi)
         self.assertTrue(db_path.is_file())
         meta = application.mi.metaObject()
+        for kind in ("LocalModule", "MaterialType", "MaterialGroup", "OfficialMaterial", "ParamDictCategory",
+                     "ParamDictItem", "OfficialModule", "MaterialBinding", "BoardFramework", "CustomerRule"):
+            for action in ("save", "delete"):
+                signature = f"{action}{kind}(QString)"
+                index = meta.indexOfSlot(signature)
+                self.assertGreaterEqual(index, 0, signature)
+                self.assertEqual(meta.method(index).typeName(), "QString", signature)
         for signature in ("refreshDocuments()", "refreshDocuments(QString)",
                           "refreshDocuments(QString,QString)", "generateDraft(QString)",
                           "exportExcelToPath(QString,QString)", "saveMaterialGroup(QString)",

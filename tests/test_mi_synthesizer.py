@@ -105,6 +105,9 @@ class TestMiSynthesizer(unittest.TestCase):
                          "source_binding_origin": ""}
         doc = {"header": {"board_type": "双面板"}, "process_steps": self._steps_for(old, "028")
                + [manual, marked_manual]}
+        automatic = next(step for step in doc["process_steps"] if step.get("source_binding_origin") == "material"
+                         and step["source_module_id"] == "mod_pi_stiffener")
+        automatic["uid"] = "step_automatic"
         original = deepcopy(doc)
         plan = plan_material_process_sync(self.library, doc, old, new)
         self.assertTrue(plan["has_changes"])
@@ -112,6 +115,7 @@ class TestMiSynthesizer(unittest.TestCase):
         self.assertEqual(plan["added_modules"], [{"id": "mod_group_a", "name": "甲组工序"}])
         self.assertEqual(plan["summary"], "将新增「甲组工序」；移除「贴PI补强套装」")
         result = {step["uid"]: step for step in plan["process_steps"]}
+        self.assertNotIn(automatic["uid"], result)
         self.assertIn(manual["uid"], result)
         self.assertIn(marked_manual["uid"], result)
         framework = next(step for step in doc["process_steps"] if step["anchor_key"] == "cut")

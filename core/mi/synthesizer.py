@@ -112,6 +112,7 @@ def _anchor_index(steps, key):
 
 def _insert(steps, new_steps, index, position, tails):
     if position == "after":
+        # 记录同一锚点最后追加的工序 UID，使多条后置规则按声明顺序串联。
         anchor_uid = steps[index]["uid"]
         tail_uid = tails.get(anchor_uid, anchor_uid)
         index = next(i for i, step in enumerate(steps) if step["uid"] == tail_uid) + 1
@@ -127,9 +128,18 @@ def _append_note(step, field, text):
             step["desc_segments"].append({"text": text, "align": "center"})
 
 
-def _resolve_official_material(bom_item, mats_by_id, mats_by_type_name):
+def index_official_materials(library):
+    by_id, by_type_name = {}, {}
+    for material in library["official_materials"]:
+        by_id[material["id"]] = material
+        by_type_name.setdefault((material["material_type_key"], material["name"].strip()), material)
+    return by_id, by_type_name
+
+
+def resolve_official_material(bom_item, material_index):
     if bom_item["is_custom_material"]:
         return None
+    mats_by_id, mats_by_type_name = material_index
     type_key = bom_item["material_type_key"]
     material = mats_by_id.get(bom_item.get("material_id", ""))
     if material is not None and material["material_type_key"] == type_key:
@@ -146,11 +156,7 @@ def _resolve_bom_bindings(library, material_types, bom_items):
         by_scope[binding["material_type_key"], scope, target].append(binding)
         binding_order[binding["id"]] = index
 
-    mats_by_id = {}
-    mats_by_type_name = {}
-    for material in library["official_materials"]:
-        mats_by_id[material["id"]] = material
-        mats_by_type_name.setdefault((material["material_type_key"], material["name"].strip()), material)
+    material_index = index_official_materials(library)
     groups = {group["id"]: group["name"] for group in library.get("material_groups", [])}
     resolved = {}
     for item in bom_items:
@@ -158,7 +164,7 @@ def _resolve_bom_bindings(library, material_types, bom_items):
         if type_key not in material_types:
             continue
         type_name = material_types[type_key]["name"]
-        material = _resolve_official_material(item, mats_by_id, mats_by_type_name)
+        material = resolve_official_material(item, material_index)
         group_id = material.get("group_id", "") if material is not None else ""
         choices = []
         if material is not None:
@@ -166,6 +172,7 @@ def _resolve_bom_bindings(library, material_types, bom_items):
         if group_id:
             choices.append(("group", group_id, f"{type_name}·{groups[group_id]}组"))
         choices.append(("type", "", type_name))
+        # 每项 BOM 只取型号、分组、种类中首个命中层级；多项命中同一模块只插一次，并合写“涉及”备注。
         for scope, target, label in choices:
             bindings = by_scope.get((type_key, scope, target))
             if bindings:
@@ -324,11 +331,13 @@ def generate_draft(library, wizard):
 
 def _is_removable_step(step, removable_module_ids, framework_module_ids, legacy):
     module_id = step["source_module_id"]
-    # 现有编辑器手工拖入模块时同样会保留模块 ID，但使用 step_ 前缀生成行标识。
-    if module_id not in removable_module_ids or step["uid"].startswith("step_"):
+    if module_id not in removable_module_ids:
         return False
-    return (step.get("source_binding_origin") == "material"
-            or (legacy and module_id not in framework_module_ids and not step["is_customer_highlight"]))
+    if not legacy:
+        return step["source_binding_origin"] == "material"
+    # 旧单据没有来源字段，历史编辑器用 step_ 前缀标识手工拖入的模块。
+    return (not step["uid"].startswith("step_") and module_id not in framework_module_ids
+            and not step["is_customer_highlight"])
 
 
 def plan_material_process_sync(library, doc, old_bom_items, new_bom_items):

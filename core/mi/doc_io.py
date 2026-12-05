@@ -4,12 +4,11 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
+from . import envelope_io
 from .models import (
-    MiError, array, format_customers_inline, format_models_inline, header_models,
-    mapping, normalize_document, parse_json, required,
+    MiError, array, format_customers_inline, format_models_inline, header_models, normalize_document, required,
 )
-from .pack_io import _checksum, _verify_checksum, _write_json_file
-from .synthesizer import _resolve_official_material
+from .synthesizer import index_official_materials, resolve_official_material
 
 
 _FORMAT = "xytd-mi-doc"
@@ -18,47 +17,28 @@ _SCHEMA_VERSION = 1
 
 def export_document(storage, doc, file_path):
     path = Path(file_path)
-    if not path.name.lower().endswith(".midoc.json"):
-        raise MiError("MI 交接文件名必须以 .midoc.json 结尾")
     snapshot = normalize_document(doc)
     snapshot.update(id="", created_at="", updated_at="")
-    payload = {"documents": [snapshot]}
-    metadata = {
-        "schema_version": _SCHEMA_VERSION,
-        "exported_at": datetime.now().isoformat(timespec="seconds"),
-        "source_library_version": storage.library_snapshot()["library_version"],
-    }
-    try:
-        _write_json_file(path, {"format": _FORMAT, **metadata, "sha256": _checksum(payload), "payload": payload})
-    except (OSError, UnicodeError) as exc:
-        raise MiError(f"MI 交接文件导出失败：{exc}") from exc
-    return {"file_path": str(path), **metadata, "model_no": format_models_inline(snapshot["header"]),
-            "version": snapshot["version"]}
+    metadata = {"exported_at": datetime.now().isoformat(timespec="seconds"),
+                "source_library_version": storage.library_version()}
+    envelope_io.write_envelope(
+        path, expected_suffix=".midoc.json", suffix_error="MI 交接文件名必须以 .midoc.json 结尾",
+        format_name=_FORMAT, schema_version=_SCHEMA_VERSION, metadata=metadata,
+        payload={"documents": [snapshot]}, write_error_prefix="MI 交接文件导出失败",
+    )
+    return {"file_path": str(path), "schema_version": _SCHEMA_VERSION, **metadata,
+            "model_no": format_models_inline(snapshot["header"]), "version": snapshot["version"]}
 
 
 def _read_document(file_path):
-    path = Path(file_path)
-    try:
-        raw = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError) as exc:
-        raise MiError(f"无法读取 MI 交接文件：{exc}") from exc
-    pack = mapping(parse_json(raw, "MI 交接文件"), "MI 交接文件")
-    if pack.get("format") == "xytd-mi-pack":
-        raise MiError("这是 MI 官方工艺库文件，请点击「导入工艺库」而不是「导入 MI 文件」")
-    if pack.get("format") != _FORMAT:
-        raise MiError("不是鑫盈通达 MI 流程卡交接文件")
-    version = pack.get("schema_version")
-    if type(version) is not int or version != _SCHEMA_VERSION:
-        raise MiError("不支持的 MI 交接文件结构版本")
-    exported = required(pack.get("exported_at", ""), "导出时间")
-    try:
-        datetime.fromisoformat(exported)
-    except ValueError as exc:
-        raise MiError("MI 交接文件导出时间无效") from exc
-    metadata = {"file_path": str(path), "schema_version": version, "exported_at": exported,
+    pack, payload = envelope_io.read_envelope(
+        file_path, label="MI 交接文件", expected_format=_FORMAT, format_error="不是鑫盈通达 MI 流程卡交接文件",
+        schema_version=_SCHEMA_VERSION, version_error="不支持的 MI 交接文件结构版本", read_error_prefix="无法读取 MI 交接文件",
+        other_formats={"xytd-mi-pack": "这是 MI 官方工艺库文件，请点击「导入工艺库」而不是「导入 MI 文件」"},
+    )
+    metadata = {"file_path": str(Path(file_path)), "schema_version": pack["schema_version"],
+                "exported_at": pack["exported_at"],
                 "source_library_version": required(pack.get("source_library_version", ""), "来源工艺库版本")}
-    payload = mapping(pack.get("payload"), "MI 交接文件内容")
-    _verify_checksum(payload, pack.get("sha256"), "MI 交接文件")
     documents = array(payload.get("documents"), "交接单据列表")
     if not documents:
         raise MiError("该 MI 交接文件不包含有效单据")
@@ -69,10 +49,7 @@ def _read_document(file_path):
 
 def _align_materials(doc, library):
     types = {row["key"] for row in library["material_types"]}
-    by_id, by_name = {}, {}
-    for material in library["official_materials"]:
-        by_id[material["id"]] = material
-        by_name.setdefault((material["material_type_key"], material["name"].strip()), material)
+    material_index = index_official_materials(library)
     rebound, missing = 0, []
     for item in doc["bom_items"]:
         if item["is_custom_material"]:
@@ -83,7 +60,7 @@ def _align_materials(doc, library):
         else:
             if not item["material_name"].strip() and not item["material_id"]:
                 continue
-            material = _resolve_official_material(item, by_id, by_name)
+            material = resolve_official_material(item, material_index)
             if material is not None:
                 if item["material_id"] != material["id"]:
                     item["material_id"] = material["id"]

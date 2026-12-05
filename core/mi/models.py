@@ -452,6 +452,7 @@ def _customer(row):
     }
 
 
+# 存储与交接文件共用目录约定，每项依次指定 SQLite 表名、记录键字段、归一化函数。
 CATALOGS = {
     "material_types": ("official_material_types", "key", _material_type),
     "material_groups": ("official_material_groups", "id", _material_group),
@@ -473,6 +474,7 @@ def normalize_record(catalog, value):
 
 def record_key(catalog, row):
     key = row[CATALOGS[catalog][1]]
+    # 客户代码按大小写无关的方式匹配规则，存储也须以同一把键去重；其他目录保留原标识。
     return key.casefold() if catalog == "customer_rules" else key
 
 

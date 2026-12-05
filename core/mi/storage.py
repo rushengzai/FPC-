@@ -238,6 +238,7 @@ class MiStorage:
                 self._migrate_pack_remark()
 
     def _migrate_pack_remark(self):
+        # 这里只迁移官方包装模板，未重存的历史单据由 Excel 导出时兼容。
         record = self._db.execute(
             "SELECT record_json FROM official_process_modules WHERE record_key = 'mod_pack'"
         ).fetchone()
@@ -301,6 +302,10 @@ class MiStorage:
 
     def _official_records(self):
         return {key: self._records(key) for key in OFFICIAL_CATALOGS}
+
+    def library_version(self) -> str:
+        with self._transaction():
+            return self._setting("library_version")
 
     def official_snapshot(self):
         with self._transaction():

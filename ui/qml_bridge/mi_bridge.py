@@ -12,7 +12,7 @@ from config import APP_NAME
 from core.mi import MiError, MiStorage, doc_io, pack_io, synthesizer
 from core.mi.models import (
     array, header_models, json_text, mapping, normalize_aux, normalize_bom_items, normalize_document,
-    parse_json, required, resequence_steps, rows,
+    parse_json, required, rows,
 )
 
 
@@ -57,6 +57,16 @@ def _action(method):
             message = self._report_error(exc)
             return json_text({"ok": False, "error": message, "data": None})
     return run
+
+
+def _make_catalog_slot(catalog, action):
+    handler = "_save_record" if action.startswith("save") else "_delete_record"
+
+    def method(self, value):
+        return getattr(self, handler)(catalog, value)
+
+    method.__name__ = action
+    return Slot(str, result=str)(_action(method))
 
 
 class MiBridge(QObject):
@@ -170,6 +180,10 @@ class MiBridge(QObject):
         if not self._is_admin:
             raise MiError("仅管理端可执行此操作")
 
+    def _current_library(self):
+        self._database()
+        return self._library
+
     def _refresh_library(self):
         self._library = self._database().library_snapshot()
         self._library_json = json_text(self._library)
@@ -242,29 +256,16 @@ class MiBridge(QObject):
     @Slot(str, result=str)
     @_action
     def generateDraft(self, wizard_json):
-        library = self._database().library_snapshot()
-        return synthesizer.generate_draft(library, parse_json(wizard_json, "新建向导"))
+        return synthesizer.generate_draft(self._current_library(), parse_json(wizard_json, "新建向导"))
 
     @Slot(str, result=str)
     @_action
     def syncAuxCards(self, doc_json):
         doc = mapping(parse_json(doc_json, "MI 单据"), "MI 单据")
-        types = {row["key"]: row for row in self._database().library_snapshot()["material_types"]}
+        types = {row["key"]: row for row in self._current_library()["material_types"]}
         return synthesizer.sync_aux_cards(
             normalize_bom_items(doc.get("bom_items", [])), rows(doc, "aux_cards", normalize_aux), types
         )
-
-    @Slot(str, result=str)
-    @_action
-    def resequenceSteps(self, steps_json):
-        return resequence_steps(parse_json(steps_json, "主工序列表"))
-
-    @Slot(str, str, str, result=str)
-    @_action
-    def previewSynthesis(self, board_type, material_counts_json, customer_code):
-        library = self._database().library_snapshot()
-        counts = parse_json(material_counts_json, "物料份数")
-        return synthesizer.synthesize_process(library, board_type, counts, customer_code)
 
     @Slot(str, str, str, result=str)
     @_action
@@ -273,7 +274,7 @@ class MiBridge(QObject):
         old_bom = parse_json(old_bom_json, "原物料列表")
         new_bom = parse_json(new_bom_json, "新物料列表")
         return synthesizer.plan_material_process_sync(
-            self._database().library_snapshot(), doc, old_bom, new_bom
+            self._current_library(), doc, old_bom, new_bom
         )
 
     def _save_record(self, catalog, raw):
@@ -290,35 +291,12 @@ class MiBridge(QObject):
         self._refresh_library()
         return {}
 
-    @Slot(str, result=str)
-    @_action
-    def saveLocalModule(self, module_json):
-        return self._save_record("local_modules", module_json)
-
-    @Slot(str, result=str)
-    @_action
-    def deleteLocalModule(self, module_id):
-        return self._delete_record("local_modules", module_id)
-
-    @Slot(str, result=str)
-    @_action
-    def saveMaterialType(self, type_json):
-        return self._save_record("material_types", type_json)
-
-    @Slot(str, result=str)
-    @_action
-    def deleteMaterialType(self, key):
-        return self._delete_record("material_types", key)
-
-    @Slot(str, result=str)
-    @_action
-    def saveMaterialGroup(self, group_json):
-        return self._save_record("material_groups", group_json)
-
-    @Slot(str, result=str)
-    @_action
-    def deleteMaterialGroup(self, group_id):
-        return self._delete_record("material_groups", group_id)
+    saveLocalModule = _make_catalog_slot("local_modules", "saveLocalModule")
+    deleteLocalModule = _make_catalog_slot("local_modules", "deleteLocalModule")
+    saveMaterialType = _make_catalog_slot("material_types", "saveMaterialType")
+    deleteMaterialType = _make_catalog_slot("material_types", "deleteMaterialType")
+    saveMaterialGroup = _make_catalog_slot("material_groups", "saveMaterialGroup")
+    deleteMaterialGroup = _make_catalog_slot("material_groups", "deleteMaterialGroup")
 
     @Slot(str, str, result=str)
     @_action
@@ -331,75 +309,20 @@ class MiBridge(QObject):
         self._refresh_library()
         return {"updated_count": count}
 
-    @Slot(str, result=str)
-    @_action
-    def saveOfficialMaterial(self, material_json):
-        return self._save_record("official_materials", material_json)
-
-    @Slot(str, result=str)
-    @_action
-    def deleteOfficialMaterial(self, material_id):
-        return self._delete_record("official_materials", material_id)
-
-    @Slot(str, result=str)
-    @_action
-    def saveParamDictCategory(self, category_json):
-        return self._save_record("param_dict_categories", category_json)
-
-    @Slot(str, result=str)
-    @_action
-    def deleteParamDictCategory(self, key):
-        return self._delete_record("param_dict_categories", key)
-
-    @Slot(str, result=str)
-    @_action
-    def saveParamDictItem(self, item_json):
-        return self._save_record("param_dict_items", item_json)
-
-    @Slot(str, result=str)
-    @_action
-    def deleteParamDictItem(self, item_id):
-        return self._delete_record("param_dict_items", item_id)
-
-    @Slot(str, result=str)
-    @_action
-    def saveOfficialModule(self, module_json):
-        return self._save_record("official_modules", module_json)
-
-    @Slot(str, result=str)
-    @_action
-    def deleteOfficialModule(self, module_id):
-        return self._delete_record("official_modules", module_id)
-
-    @Slot(str, result=str)
-    @_action
-    def saveMaterialBinding(self, binding_json):
-        return self._save_record("material_bindings", binding_json)
-
-    @Slot(str, result=str)
-    @_action
-    def deleteMaterialBinding(self, binding_id):
-        return self._delete_record("material_bindings", binding_id)
-
-    @Slot(str, result=str)
-    @_action
-    def saveBoardFramework(self, framework_json):
-        return self._save_record("board_frameworks", framework_json)
-
-    @Slot(str, result=str)
-    @_action
-    def deleteBoardFramework(self, board_type):
-        return self._delete_record("board_frameworks", board_type)
-
-    @Slot(str, result=str)
-    @_action
-    def saveCustomerRule(self, rule_json):
-        return self._save_record("customer_rules", rule_json)
-
-    @Slot(str, result=str)
-    @_action
-    def deleteCustomerRule(self, customer_code):
-        return self._delete_record("customer_rules", customer_code)
+    saveOfficialMaterial = _make_catalog_slot("official_materials", "saveOfficialMaterial")
+    deleteOfficialMaterial = _make_catalog_slot("official_materials", "deleteOfficialMaterial")
+    saveParamDictCategory = _make_catalog_slot("param_dict_categories", "saveParamDictCategory")
+    deleteParamDictCategory = _make_catalog_slot("param_dict_categories", "deleteParamDictCategory")
+    saveParamDictItem = _make_catalog_slot("param_dict_items", "saveParamDictItem")
+    deleteParamDictItem = _make_catalog_slot("param_dict_items", "deleteParamDictItem")
+    saveOfficialModule = _make_catalog_slot("official_modules", "saveOfficialModule")
+    deleteOfficialModule = _make_catalog_slot("official_modules", "deleteOfficialModule")
+    saveMaterialBinding = _make_catalog_slot("material_bindings", "saveMaterialBinding")
+    deleteMaterialBinding = _make_catalog_slot("material_bindings", "deleteMaterialBinding")
+    saveBoardFramework = _make_catalog_slot("board_frameworks", "saveBoardFramework")
+    deleteBoardFramework = _make_catalog_slot("board_frameworks", "deleteBoardFramework")
+    saveCustomerRule = _make_catalog_slot("customer_rules", "saveCustomerRule")
+    deleteCustomerRule = _make_catalog_slot("customer_rules", "deleteCustomerRule")
 
     def _export_pack(self, file_path):
         result = pack_io.export_pack(self._database(), required(file_path, "数据包路径"))
