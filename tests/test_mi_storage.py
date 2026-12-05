@@ -36,7 +36,7 @@ class TestMiStorage(unittest.TestCase):
         with closing(MiStorage(self.db_path)) as reopened:
             self.assertEqual(reopened.library_snapshot(), library)
 
-    def test_param_category_edit_protection_and_cascade(self):
+    def test_param_category_edit_and_cascade_for_all_categories(self):
         categories = self.storage.library_snapshot()["param_dict_categories"]
         self.assertEqual([row["sort_order"] for row in categories], list(range(10, 101, 10)))
         self.assertTrue(all(row["is_builtin"] for row in categories))
@@ -47,8 +47,6 @@ class TestMiStorage(unittest.TestCase):
             "key": "inks", "label": "丝印选项", "keywords": "丝印", "is_builtin": False,
         })
         self.assertTrue(edited["is_builtin"])
-        with self.assertRaisesRegex(MiError, "系统内置下拉种类不可删除"):
-            self.storage.delete_record(catalog, "inks")
         custom = self.storage.save_record(catalog, {
             "label": " PI加工 ", "keywords": "裁剪，钻孔、冲切 ; 钻孔； 折弯,折弯",
         })
@@ -64,11 +62,26 @@ class TestMiStorage(unittest.TestCase):
             self.storage.save_record(catalog, {**updated, "keywords": [1]})
         for value in ("选项一", "选项二"):
             self.storage.save_record("param_dict_items", {"dict_key": custom["key"], "value": value})
-        self.storage.delete_record(catalog, custom["key"])
+        deleted = {custom["key"], "inks", "steel_spec_types"}
+        for key in deleted:
+            self.storage.delete_record(catalog, key)
         library = self.storage.library_snapshot()
-        self.assertNotIn(custom["key"], library["param_dicts"])
-        self.assertNotIn(updated, library[catalog])
-        self.assertTrue(library["param_dicts"]["inks"])
+        self.assertTrue(deleted.isdisjoint(library["param_dicts"]))
+        self.assertTrue(deleted.isdisjoint(row["key"] for row in library[catalog]))
+        self.assertTrue(library["param_dicts"]["immersion_gold"])
+
+    def test_deleted_categories_stay_empty_after_restart_and_library_replacement(self):
+        for item in self.storage.library_snapshot()["param_dict_categories"]:
+            self.storage.delete_record("param_dict_categories", item["key"])
+        with closing(MiStorage(self.db_path)) as reopened:
+            snapshot = reopened.official_snapshot()
+            self.assertEqual(snapshot["param_dict_categories"], [])
+            self.assertEqual({i["dict_key"] for i in snapshot["param_dict_items"]}, {"stages", "batch_types"})
+        with closing(sqlite3.connect(str(self.db_path))) as db, db:
+            db.execute("DELETE FROM mi_settings WHERE key = 'param_categories_seeded'")
+        self.storage.replace_official_library(snapshot, "空目录")
+        with closing(MiStorage(self.db_path)) as reopened:
+            self.assertEqual(reopened.official_snapshot(), snapshot)
 
     def test_missing_or_empty_category_table_recovers_legacy_items_and_keeps_history(self):
         saved = self.storage.save_document({"header": {"model_no": "迁移前"}})
@@ -78,6 +91,7 @@ class TestMiStorage(unittest.TestCase):
         for statement in ("DROP TABLE official_param_dict_categories", "DELETE FROM official_param_dict_categories"):
             with closing(sqlite3.connect(str(self.db_path))) as db, db:
                 db.execute(statement)
+                db.execute("DELETE FROM mi_settings WHERE key = 'param_categories_seeded'")
             with closing(MiStorage(self.db_path)) as reopened:
                 library = reopened.library_snapshot()
                 self.assertEqual(reopened.load_document(saved["id"]), saved)
@@ -87,6 +101,32 @@ class TestMiStorage(unittest.TestCase):
                 self.assertEqual(len({row["label"].casefold() for row in categories}), 13)
                 self.assertEqual({row["key"] for row in categories if not row["is_builtin"]},
                                  {"legacy", "LEGACY", "油墨型号"})
+
+    def test_module_segments_normalize_and_draft_has_independent_main_and_sub_rows(self):
+        segments = [{"text": " 看图 ", "align": "left"}, {"text": "  "}, {"text": "定位"}]
+        model = {"name": "裁切", "steps": [{"description": " ", "desc_segments": segments,
+                                           "sub_rows": [{"description": "摘要", "desc_segments": segments}]}]}
+        expected = [{"text": " 看图 ", "align": "left"}, {"text": "定位", "align": "center"}]
+        for catalog in ("local_modules", "official_modules"):
+            module = self.storage.save_record(catalog, model)
+            self.assertEqual(module["steps"][0]["description"], " 看图 \n定位")
+            self.assertEqual(module["steps"][0]["sub_rows"][0]["description"], "摘要")
+            self.assertEqual(module["steps"][0]["desc_segments"], expected)
+        self.storage.save_record("board_frameworks", {
+            "board_type": "片段测试", "display_name": "片段测试", "module_ids": [module["id"]],
+        })
+        library = self.storage.library_snapshot()
+        template = next(m["steps"][0] for m in library["process_modules"] if m["id"] == module["id"])
+        doc = generate_draft(library, {"header": {"model_no": "T", "board_type": "片段测试"}, "material_counts": {}})
+        step = next(s for s in doc["process_steps"] if s["source_module_id"] == module["id"])
+        for original, copied in ((template, step), (template["sub_rows"][0], step["sub_rows"][0])):
+            self.assertEqual(copied["desc_segments"], expected)
+            copied["desc_segments"][0]["text"] = "已编辑"
+            self.assertEqual(original["desc_segments"], expected)
+        for value, error in (("left", "必须为列表"), ([1], "必须为对象"), ([{}], "必须为文本"),
+                             ([{"text": 2}], "必须为文本"), ([{"text": "注", "align": []}], "对齐方式仅支持")):
+            with self.subTest(value=value), self.assertRaisesRegex(MiError, error):
+                self.storage.save_record("local_modules", {"name": "测试", "steps": [{"desc_segments": value}]})
 
     def test_material_type_generated_key_unique_name_and_deletion(self):
         new = self.storage.save_record("material_types", {"key": " ", "name": " PI辅材 "})

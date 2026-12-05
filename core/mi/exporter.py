@@ -311,6 +311,29 @@ def _process_header(layout, row):
         layout.field(bottom, col, col, label, size=11, bold=True, fill=_LABEL_FILL)
 
 
+def _description_cells(step, inline_models, description, suffix, extra):
+    has_model = step["model_placeholder"]
+    last = 4 if has_model else 7
+    if not step["desc_segments"]:
+        return [(3, last, "center", description if has_model else _joined(description, suffix, extra))]
+
+    groups = {"left": [], "center": [], "right": []}
+    for segment in step["desc_segments"]:
+        groups[segment["align"]].append(render_model(segment["text"], inline_models))
+    if not has_model:
+        groups["center"].extend(value for value in (suffix, extra) if value.strip())
+    parts = [(align, "\n".join(lines)) for align, lines in groups.items() if lines]
+    if len(parts) == 1:
+        return [(3, last, *parts[0])]
+    if has_model:
+        # C:D 只有两列，剩余各组在 D 分行，按最右一组对齐。
+        return [(3, 3, *parts[0]), (4, 4, parts[-1][0], "\n".join(text for _, text in parts[1:]))]
+    if len(parts) == 3:
+        return [(3, 4, *parts[0]), (5, 6, *parts[1]), (7, 7, *parts[2])]
+    split = 4 if parts[0][0] == "left" else 5
+    return [(3, split, *parts[0]), (split + 1, 7, *parts[1])]
+
+
 def _process_row(layout, row, step, inline_models, highlight, *,
                  stacked_models=None, sub_row=False, next_is_sub_row=False):
     description, suffix, extra, remark = (render_model(step[key], inline_models) for key in STEP_FIELDS)
@@ -321,9 +344,13 @@ def _process_row(layout, row, step, inline_models, highlight, *,
     border = Border(left=_THIN, right=_THIN, top=_SUB_DIVIDER if sub_row else _THIN,
                     bottom=_SUB_DIVIDER if next_is_sub_row else _THIN)
     text_size = 10 if sub_row else 11
-    if step["model_placeholder"]:
-        layout.field(row, 3, 4, description, size=text_size, border=border,
+    last_desc_col = 4 if step["model_placeholder"] else 7
+    for first, last, align, text in _description_cells(step, inline_models, description, suffix, extra):
+        desc_border = Border(left=_THIN if first == 3 else None, right=_THIN if last == last_desc_col else None,
+                             top=border.top, bottom=border.bottom)
+        layout.field(row, first, last, text, size=text_size, align=align, border=desc_border,
                      min_height=_PROCESS_ROW_HEIGHT, wrap_words=multiple)
+    if step["model_placeholder"]:
         layout.field(row, 5, 5, stacked_models if multiple else inline_models, size=10 if multiple else 11,
                      bold=True, color=_RED, border=border, min_height=_PROCESS_ROW_HEIGHT, fit_lines=True)
         has_extra = bool(extra.strip())
@@ -335,9 +362,6 @@ def _process_row(layout, row, step, inline_models, highlight, *,
             layout.field(row, 7, 7, extra, size=size if size >= 8 and "\n" not in extra else 10.5,
                          bold=True, border=border,
                          min_height=_PROCESS_ROW_HEIGHT, wrap_words=multiple)
-    else:
-        layout.field(row, 3, 7, _joined(description, suffix, extra), size=text_size,
-                     border=border, min_height=_PROCESS_ROW_HEIGHT, wrap_words=multiple)
     for column in range(8, 15):
         layout.field(row, column, column, border=border)
     layout.field(row, 15, 15, remark, size=11 if highlight else 10, bold=highlight,

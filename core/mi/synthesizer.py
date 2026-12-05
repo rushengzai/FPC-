@@ -93,17 +93,15 @@ def sync_aux_cards(bom_items, existing_aux_cards, material_types_map):
 
 
 def _module_steps(module, highlight=False, *, binding_origin=""):
-    return [
-        {
-            **step,
-            "uid": new_id(),
-            "sub_rows": [{**sub, "uid": new_id()} for sub in step["sub_rows"]],
-            "source_module_id": module["id"],
-            "source_binding_origin": binding_origin,
-            "is_customer_highlight": highlight or step["is_customer_highlight"],
-        }
-        for step in module["steps"]
-    ]
+    steps = []
+    for template in module["steps"]:
+        step = normalize_step(template, template=True)
+        step.update(uid=new_id(), source_module_id=module["id"], source_binding_origin=binding_origin,
+                    is_customer_highlight=highlight or step["is_customer_highlight"])
+        for sub in step["sub_rows"]:
+            sub["uid"] = new_id()
+        steps.append(step)
+    return steps
 
 
 def _anchor_index(steps, key):
@@ -125,6 +123,8 @@ def _append_note(step, field, text):
     current = step[field]
     if text and text not in current:
         step[field] = "\n".join(value for value in (current, text) if value)
+        if field == "description" and step["desc_segments"]:
+            step["desc_segments"].append({"text": text, "align": "center"})
 
 
 def _resolve_official_material(bom_item, mats_by_id, mats_by_type_name):
@@ -264,6 +264,8 @@ def _apply_customer(library, customer_code, modules, steps, log):
                 log.append(f"{label} 在「{name}」{field_name}追加提醒")
             else:
                 step[field] = rule["text_payload"]
+                if field == "description":
+                    step["desc_segments"] = []
                 log.append(f"{label} 更新了「{name}」的{field_name}")
             step["is_customer_highlight"] = True
 

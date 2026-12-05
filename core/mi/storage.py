@@ -209,10 +209,13 @@ class MiStorage:
                 self._write_password("xytd1234")
                 self._set_setting("library_version", seed_data.LIBRARY_VERSION)
                 self._set_setting("initialized", "1")
+                self._set_setting("param_categories_seeded", "1")
             else:
-                if not self._db.execute("SELECT 1 FROM official_param_dict_categories LIMIT 1").fetchone():
-                    for row in seed_data.legacy_param_categories(self._records("param_dict_items")):
-                        self._put_record("param_dict_categories", row)
+                if self._setting("param_categories_seeded") != "1":
+                    if not self._db.execute("SELECT 1 FROM official_param_dict_categories LIMIT 1").fetchone():
+                        for row in seed_data.legacy_param_categories(self._records("param_dict_items")):
+                            self._put_record("param_dict_categories", row)
+                    self._set_setting("param_categories_seeded", "1")
                 self._migrate_pack_remark()
 
     def _migrate_pack_remark(self):
@@ -311,8 +314,9 @@ class MiStorage:
     def save_record(self, catalog, value):
         row = normalize_record(catalog, value)
         with self._transaction(write=True):
-            if catalog == "param_dict_categories" and self._is_builtin_category(row["key"]):
-                row["is_builtin"] = True
+            if catalog == "param_dict_categories" and not row["is_builtin"]:
+                row["is_builtin"] = any(old["key"] == row["key"] and old["is_builtin"]
+                                        for old in self._records(catalog))
             self._put_record(catalog, row)
             if catalog in OFFICIAL_CATALOGS:
                 library = self._official_records()
@@ -320,9 +324,6 @@ class MiStorage:
                 if catalog == "board_frameworks":
                     self._ensure_board_type(row["board_type"], library["param_dict_items"])
         return row
-
-    def _is_builtin_category(self, key):
-        return any(row["key"] == key and row["is_builtin"] for row in self._records("param_dict_categories"))
 
     def _ensure_board_type(self, board_type, parameters):
         board_types = [item for item in parameters if item["dict_key"] == "board_types"]
@@ -364,8 +365,6 @@ class MiStorage:
         with self._transaction(write=True):
             if catalog == "material_types" and key == "soft_board":
                 raise MiError("「软板」是基础主材料种类，不能删除")
-            if catalog == "param_dict_categories" and self._is_builtin_category(key):
-                raise MiError("系统内置下拉种类不可删除，可修改名称或触发关键词")
             if catalog == "board_frameworks":
                 if any(row["is_default"] and row["board_type"] == key
                        for row in self._records(catalog)):
@@ -439,6 +438,7 @@ class MiStorage:
                     self._put_record(catalog, row)
             self._set_setting("library_version", version)
             self._set_setting("imported_at", timestamp())
+            self._set_setting("param_categories_seeded", "1")
 
     def list_documents(self, keyword="", board_type=""):
         keyword = keyword.strip().lower()
@@ -478,6 +478,10 @@ class MiStorage:
             raise MiError("找不到该 MI 单据")
         doc = parse_json(row["doc_json"], "数据库 MI 单据")
         doc.setdefault("header", {}).setdefault("shared_models", [])
+        for step in doc.get("process_steps", []):
+            step.setdefault("desc_segments", [])
+            for sub in step.get("sub_rows", []):
+                sub.setdefault("desc_segments", [])
         return doc
 
     def _write_document(self, doc):

@@ -56,6 +56,10 @@ class TestMiDocIO(unittest.TestCase):
         return result
 
     def test_complete_round_trip_and_private_metadata(self):
+        step = next(step for step in self.doc["process_steps"] if step["sub_rows"])
+        step["desc_segments"] = [{"text": step["description"], "align": "left"}]
+        sub = step["sub_rows"][0]
+        sub["desc_segments"] = [{"text": sub["description"], "align": "right"}]
         metadata = self._export()
         pack = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual(pack["format"], "xytd-mi-doc")
@@ -83,6 +87,27 @@ class TestMiDocIO(unittest.TestCase):
         self.assertNotEqual(saved["id"], self.doc["id"])
         self.assertEqual(saved["created_at"], saved["updated_at"])
         self.assertEqual({**saved, "id": "", "created_at": "", "updated_at": ""}, snapshot)
+
+    def test_legacy_doc_and_library_packs_default_missing_segments_after_checksum(self):
+        self._export()
+        library_path = self.root / "旧库.mipack.json"
+        pack_io.export_pack(self.source, library_path)
+        for path, catalog in ((self.path, "documents"), (library_path, "official_modules")):
+            pack = json.loads(path.read_text(encoding="utf-8"))
+            for record in pack["payload"][catalog]:
+                for step in record["process_steps" if catalog == "documents" else "steps"]:
+                    step.pop("desc_segments", None)
+                    for sub in step["sub_rows"]:
+                        sub.pop("desc_segments", None)
+            pack["sha256"] = pack_io._checksum(pack["payload"])
+            path.write_text(json.dumps(pack, ensure_ascii=False), encoding="utf-8")
+        pack_io.import_pack(self.target, library_path)
+        doc = doc_io.import_document_file(self.target, self.path)["document"]
+        modules = self.target.official_snapshot()["official_modules"]
+        for step in doc["process_steps"] + [s for module in modules for s in module["steps"]]:
+            self.assertEqual(step["desc_segments"], [])
+            for sub in step["sub_rows"]:
+                self.assertEqual(sub["desc_segments"], [])
 
     def test_invalid_interchange_files_and_atomic_export(self):
         with self.assertRaisesRegex(MiError, "必须以 .midoc.json 结尾"):

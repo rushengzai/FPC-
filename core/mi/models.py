@@ -28,6 +28,7 @@ FEEDBACK_FIELDS = (
     "sign_design", "sign_process", "sign_review",
 )
 STEP_FIELDS = ("description", "file_suffix", "extra_param", "remark")
+_DESC_ALIGNS = ("left", "center", "right")
 THIRD_STEP_FIELDS = ("op_type", "file_or_mold", "orientation")
 RULE_FIELDS = {"description", "extra_param", "remark"}
 
@@ -176,12 +177,31 @@ def normalize_bom_items(value):
     return items
 
 
+def normalize_desc_segments(value):
+    if value is None:
+        return []
+    result = []
+    for entry in array(value, "工艺说明对齐片段"):
+        segment = mapping(entry, "工艺说明对齐片段")
+        text = string(segment.get("text"), "工艺说明片段文字")
+        align = segment.get("align", "center")
+        if align not in _DESC_ALIGNS:
+            raise MiError("工艺说明对齐方式仅支持左对齐、居中或右对齐")
+        if text.strip():
+            result.append({"text": text, "align": align})
+    return result
+
+
 def _step_fields(value):
     row = mapping(value, "工序")
-    return {
+    result = {
         **text_fields(row, STEP_FIELDS),
+        "desc_segments": normalize_desc_segments(row.get("desc_segments")),
         "model_placeholder": boolean(row.get("model_placeholder", False), "型号占位"),
     }
+    if result["desc_segments"] and not result["description"].strip():
+        result["description"] = "\n".join(segment["text"] for segment in result["desc_segments"])
+    return result
 
 
 def normalize_step(value, template=False):

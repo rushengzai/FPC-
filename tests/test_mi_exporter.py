@@ -319,6 +319,80 @@ class TestMiExporter(unittest.TestCase):
                 self.assertGreaterEqual(cell.parent.row_dimensions[cell.row].height,
                                         len(models) * (cell.font.sz * 1.25 + 2.5) + 3)
 
+    def test_customer_description_rules_export_current_text_and_preserve_module(self):
+        template = next(m for m in self.library["process_modules"] if m["id"] == "mod_cut")["steps"][0]
+        template.update(description="模板说明", desc_segments=[{"align": "left", "text": "模板说明"}])
+        for action in ("append_note", "override_param"):
+            with self.subTest(action=action):
+                rule = {"anchor_key": "cut", "target_field": "description", "action": action, "text_payload": "客户要求"}
+                self.library["customer_rules"] = [{"customer_code": "206", "rules": [rule, rule]}]
+                doc = self._document({})
+                step = next(s for s in doc["process_steps"] if s["anchor_key"] == "cut")
+                append = action == "append_note"
+                self.assertEqual(step["description"], "模板说明\n客户要求" if append else "客户要求")
+                self.assertEqual(template["desc_segments"], [{"align": "left", "text": "模板说明"}])
+                export_excel(doc, self.path)
+                with closing(load_workbook(self.path)) as book:
+                    sheet = book["MI"]
+                    row = next(c.row for (c,) in sheet.iter_rows(min_col=2, max_col=2) if c.value == "开料")
+                    expected = ["模板说明", None, "客户要求", None, None] if append else ["客户要求", None, None, None, None]
+                    self.assertEqual([sheet.cell(row, col).value for col in range(3, 8)], expected)
+                    self.assertEqual(sheet.cell(row, 3).alignment.horizontal, "left" if append else "center")
+
+    def test_segment_groups_use_seamless_columns_on_main_and_linked_rows(self):
+        doc = self._document({})
+        left, center, right = "参照图纸，对准\n外形正面贴", "FPC+钢片总厚：", "检查 {{MODEL}}"
+        texts = {"left": left, "center": center, "right": right}
+
+        def segments(*alignments):
+            return [{"text": texts[align], "align": align} for align in alignments]
+
+        cases = (
+            (["left", "center"], [(3, 4, "left"), (5, 7, "center")]),
+            (["right", "left"], [(3, 4, "left"), (5, 7, "right")]),
+            (["center", "right"], [(3, 5, "center"), (6, 7, "right")]),
+            (["left", "center", "right"], [(3, 4, "left"), (5, 6, "center"), (7, 7, "right")]),
+            (["left"], [(3, 7, "left")]), (["right"], [(3, 7, "right")]),
+            (["center"], [(3, 7, "center")]),
+        )
+        doc["process_steps"] = [{"name": "贴钢片补强", "desc_segments": segments(*aligns)} for aligns, _ in cases]
+        doc["process_steps"] += [
+            {"name": "带型号", "model_placeholder": True, "desc_segments": segments("left", "center", "right"),
+             "file_suffix": "图纸", "extra_param": "工艺参数",
+             "sub_rows": [{"desc_segments": segments("left", "right"), "file_suffix": "子图", "extra_param": "子参数"}]},
+            {"name": "旧版", "description": "原有说明"},
+        ]
+        export_excel(doc, self.path)
+        with closing(load_workbook(self.path)) as book:
+            sheet = book["MI"]
+            start = next(c.row for (c,) in sheet.iter_rows(min_col=2, max_col=2) if c.value == "贴钢片补强")
+            merged = {str(r) for r in sheet.merged_cells.ranges}
+
+            def check_group(row, first, last, align, text, outer_right=7):
+                cell = sheet.cell(row, first)
+                edge = sheet.cell(row, last)
+                self.assertEqual((cell.alignment.horizontal, cell.value), (align, text))
+                if first < last:
+                    self.assertIn(f"{cell.coordinate}:{edge.coordinate}", merged)
+                self.assertEqual(getattr(cell.border.left, "style", None), "thin" if first == 3 else None)
+                self.assertEqual(getattr(edge.border.right, "style", None), "thin" if last == outer_right else None)
+
+            for row, (_, groups) in enumerate(cases, start):
+                for first, last, align in groups:
+                    check_group(row, first, last, align, texts[align].replace("{{MODEL}}", "TEST-A0"))
+            self.assertGreater(sheet.row_dimensions[start].height, 32)
+            main = start + len(cases)
+            check_group(main, 3, 3, "left", left, 4)
+            check_group(main, 4, 4, "right", center + "\n检查 TEST-A0", 4)
+            self.assertEqual([sheet.cell(main, col).value for col in (5, 6, 7)], ["TEST-A0", "图纸", "工艺参数"])
+            check_group(main + 1, 3, 4, "left", left)
+            check_group(main + 1, 5, 6, "center", "子图\n子参数")
+            check_group(main + 1, 7, 7, "right", "检查 TEST-A0")
+            for col in range(3, 8):
+                self.assertEqual(sheet.cell(main, col).border.bottom.style, "dotted")
+                self.assertEqual(sheet.cell(main + 1, col).border.top.style, "dotted")
+            check_group(main + 2, 3, 7, "center", "原有说明")
+
     def test_print_blocks_dividers_and_merged_process_fields(self):
         doc = self._document({"top_coverlay": 1})
         drill = next(step for step in doc["process_steps"] if step["anchor_key"] == "drill")
