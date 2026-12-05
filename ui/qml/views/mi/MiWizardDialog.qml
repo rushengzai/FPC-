@@ -37,17 +37,8 @@ ModalDialog {
     }
 
     function getCount(typeKey) {
-        var dummy = countsVersion
         var v = materialCounts[typeKey]
         return (v !== undefined && v !== null) ? v : 0
-    }
-
-    function setCount(typeKey, nextVal, allowMultiple) {
-        var clamped = Math.max(0, Math.min(allowMultiple ? 10 : 1, nextVal))
-        var next = JSON.parse(JSON.stringify(materialCounts || {}))
-        next[typeKey] = clamped
-        materialCounts = next
-        countsVersion += 1
     }
 
     function openFresh() {
@@ -306,8 +297,28 @@ ModalDialog {
                         Repeater {
                             model: root.materialTypes()
                             delegate: Rectangle {
-                                property int curCount: root.getCount(modelData.key)
-                                property bool active: curCount > 0
+                                id: matCard
+                                property int localCount: 0
+                                property bool active: localCount > 0
+                                property int resetToken: root.countsVersion
+
+                                function syncFromRoot() {
+                                    localCount = root.getCount(modelData.key)
+                                }
+
+                                function stepTo(nextVal) {
+                                    var clamped = Math.max(0, Math.min(modelData.allow_multiple ? 10 : 1, nextVal))
+                                    if (clamped === localCount)
+                                        return
+                                    localCount = clamped
+                                    if (!root.materialCounts)
+                                        root.materialCounts = ({})
+                                    root.materialCounts[modelData.key] = clamped
+                                }
+
+                                onResetTokenChanged: syncFromRoot()
+                                Component.onCompleted: syncFromRoot()
+
                                 Layout.fillWidth: true
                                 implicitHeight: 62
                                 radius: root.th.radiusControl
@@ -330,7 +341,7 @@ ModalDialog {
                                             color: root.th.textPrimary
                                             font.family: root.th.fontFamily
                                             font.pixelSize: root.th.fsBodySmall
-                                            font.bold: active
+                                            font.bold: matCard.active
                                             elide: Text.ElideRight
                                         }
                                         RowLayout {
@@ -351,44 +362,106 @@ ModalDialog {
                                         }
                                     }
 
-                                    /* 单选型：勾选开关 */
-                                    AppButton {
+                                    /* 单选型：零延迟即时切换开关 */
+                                    Rectangle {
                                         visible: !modelData.allow_multiple
-                                        th: root.th
                                         implicitWidth: 56
                                         implicitHeight: 30
-                                        primary: active
-                                        text: active ? "已选" : "选择"
-                                        onClicked: root.setCount(modelData.key, active ? 0 : 1, false)
+                                        radius: root.th.radiusControl
+                                        color: matCard.active
+                                               ? (singleBtnArea.pressed ? root.th.brand : root.th.brandStrong)
+                                               : (singleBtnArea.pressed ? root.th.brandSoft : (singleBtnArea.containsMouse ? root.th.surfaceHover : root.th.surface))
+                                        border.width: matCard.active ? 0 : 1
+                                        border.color: singleBtnArea.containsMouse ? root.th.brand : root.th.borderStrong
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: matCard.active ? "已选" : "选择"
+                                            color: matCard.active ? root.th.surface : root.th.textPrimary
+                                            font.family: root.th.fontFamily
+                                            font.pixelSize: root.th.fsCaption
+                                            font.bold: matCard.active
+                                        }
+                                        MouseArea {
+                                            id: singleBtnArea
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            preventStealing: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onPressed: matCard.stepTo(matCard.active ? 0 : 1)
+                                        }
                                     }
 
-                                    /* 复数型：- 0 + 步进器 */
+                                    /* 复数型：按下即响应的 - 0 + 步进器（不吞连点、不重绘其他卡片） */
                                     RowLayout {
                                         visible: !!modelData.allow_multiple
                                         spacing: 4
-                                        AppButton {
-                                            th: root.th
+
+                                        Rectangle {
+                                            property bool canDec: matCard.localCount > 0
                                             implicitWidth: 28
                                             implicitHeight: 28
-                                            text: "-"
-                                            enabled: curCount > 0
-                                            onClicked: root.setCount(modelData.key, curCount - 1, true)
+                                            radius: 8
+                                            color: !canDec ? root.th.surfaceSubtle
+                                                 : (decArea.pressed ? root.th.brandSoft : (decArea.containsMouse ? root.th.surfaceHover : root.th.surface))
+                                            border.width: 1
+                                            border.color: !canDec ? root.th.border
+                                                        : (decArea.containsMouse ? root.th.brand : root.th.borderStrong)
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: "-"
+                                                color: parent.canDec ? root.th.textPrimary : root.th.textTertiary
+                                                font.family: root.th.fontFamily
+                                                font.pixelSize: root.th.fsBody
+                                                font.bold: true
+                                            }
+                                            MouseArea {
+                                                id: decArea
+                                                anchors.fill: parent
+                                                enabled: parent.canDec
+                                                hoverEnabled: true
+                                                preventStealing: true
+                                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                onPressed: matCard.stepTo(matCard.localCount - 1)
+                                            }
                                         }
+
                                         Text {
                                             Layout.preferredWidth: 22
                                             horizontalAlignment: Text.AlignHCenter
-                                            text: String(curCount)
-                                            color: active ? root.th.brand : root.th.textSecondary
+                                            text: String(matCard.localCount)
+                                            color: matCard.active ? root.th.brand : root.th.textSecondary
                                             font.family: root.th.fontFamily
                                             font.pixelSize: root.th.fsBody
                                             font.bold: true
                                         }
-                                        AppButton {
-                                            th: root.th
+
+                                        Rectangle {
+                                            property bool canInc: matCard.localCount < 10
                                             implicitWidth: 28
                                             implicitHeight: 28
-                                            text: "+"
-                                            onClicked: root.setCount(modelData.key, curCount + 1, true)
+                                            radius: 8
+                                            color: !canInc ? root.th.surfaceSubtle
+                                                 : (incArea.pressed ? root.th.brandSoft : (incArea.containsMouse ? root.th.surfaceHover : root.th.surface))
+                                            border.width: 1
+                                            border.color: !canInc ? root.th.border
+                                                        : (incArea.containsMouse ? root.th.brand : root.th.borderStrong)
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: "+"
+                                                color: parent.canInc ? root.th.textPrimary : root.th.textTertiary
+                                                font.family: root.th.fontFamily
+                                                font.pixelSize: root.th.fsBody
+                                                font.bold: true
+                                            }
+                                            MouseArea {
+                                                id: incArea
+                                                anchors.fill: parent
+                                                enabled: parent.canInc
+                                                hoverEnabled: true
+                                                preventStealing: true
+                                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                onPressed: matCard.stepTo(matCard.localCount + 1)
+                                            }
                                         }
                                     }
                                 }
