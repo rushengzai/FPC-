@@ -3,7 +3,10 @@ import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../../components"
 
-/* 管理端工作台（通俗易懂全中文版）：材料与选项库 / 标准工序模块 / 选材料自动加工序 / 产品默认流程 / 客户特殊要求 */
+/* 管理端工作台（3 页签极简重构版）：
+   1. 材料与自动加工序（原物料型号 + 选它自动加哪套工序，原地一页闭环）
+   2. 流程模板与工序库（左选产品类型 / 中排流程 / 右直接搜工序一键加入或新建编辑）
+   3. 客户特殊要求（纯净全屏配置） */
 Item {
     id: root
     property QtObject th
@@ -12,20 +15,32 @@ Item {
     property real hostHeight: 860
     property bool darkMode: false
     property var libraryData: ({})
+    property var libraryCache: ({})
 
     signal toggleDarkMode(bool nextDark, var originItem)
     signal requestBackToClient()
     signal requestLogout()
     signal toastRequested(string message)
 
-    property int activeTab: 0
-    property string selectedDictMode: "material"
+    property int activeTab: 0 // 0=材料与自动加工序, 1=流程模板与工序库, 2=客户特殊要求
+    property string selectedDictMode: "material" // "material" | "param"
     property string selectedTypeKey: "soft_board"
     property string selectedParamKey: "inks"
 
+    // 新绑定行的下拉选定值
+    property string newBindModuleId: ""
+    property string newBindAnchorKey: ""
+    property string newBindPosition: "after"
+
+    // 工序模块编辑弹窗态
     property string editingModId: ""
     property string editingModAnchorKey: ""
     property var editingModSteps: []
+
+    readonly property var positionOptions: [
+        { key: "after", label: "放在该工序后面" },
+        { key: "before", label: "放在该工序前面" }
+    ]
 
     function deepClone(obj) { return JSON.parse(JSON.stringify(obj)) }
 
@@ -36,58 +51,79 @@ Item {
     }
 
     function friendlyLibraryVersion() {
-        var v = (root.libraryData && root.libraryData.library_version) ? String(root.libraryData.library_version) : ""
-        if (!v || v === "seed-1.0")
-            return "默认标准库"
-        return v
+        var v = (libraryData && libraryData.library_version) ? String(libraryData.library_version) : ""
+        return (!v || v === "seed-1.0") ? "默认标准库" : v
     }
 
-    function materialTypes() { return (libraryData && Array.isArray(libraryData.material_types)) ? libraryData.material_types : [] }
-    function materialsForSelectedType() {
-        var list = (libraryData && Array.isArray(libraryData.official_materials)) ? libraryData.official_materials : []
-        var out = []
-        for (var i = 0; i < list.length; i++) if (list[i].material_type_key === selectedTypeKey) out.push(list[i])
-        return out
+    function materialTypes() {
+        return (libraryData && Array.isArray(libraryData.material_types)) ? libraryData.material_types : []
     }
-    function paramItemsForSelectedKey() {
-        var list = (libraryData && Array.isArray(libraryData.param_dict_items)) ? libraryData.param_dict_items : []
-        var out = []
-        for (var i = 0; i < list.length; i++) if (list[i].dict_key === selectedParamKey) out.push(list[i])
-        return out
+
+    function currentTypeObj() {
+        var map = (libraryCache && libraryCache.materialTypeMap) ? libraryCache.materialTypeMap : null
+        return (map && map[selectedTypeKey]) ? map[selectedTypeKey] : null
     }
+
+    function currentMaterials() {
+        var byType = (libraryCache && libraryCache.materialsByType) ? libraryCache.materialsByType : null
+        return (byType && Array.isArray(byType[selectedTypeKey])) ? byType[selectedTypeKey] : []
+    }
+
+    function currentBindings() {
+        var byType = (libraryCache && libraryCache.bindingsByType) ? libraryCache.bindingsByType : null
+        return (byType && Array.isArray(byType[selectedTypeKey])) ? byType[selectedTypeKey] : []
+    }
+
+    function currentParamItems() {
+        var byKey = (libraryCache && libraryCache.paramItemsByKey) ? libraryCache.paramItemsByKey : null
+        return (byKey && Array.isArray(byKey[selectedParamKey])) ? byKey[selectedParamKey] : []
+    }
+
     function officialModules() {
-        var list = (libraryData && Array.isArray(libraryData.process_modules)) ? libraryData.process_modules : []
-        var out = []
-        for (var i = 0; i < list.length; i++) if (list[i].scope === "official") out.push(list[i])
-        return out
+        return (libraryCache && Array.isArray(libraryCache.officialModules)) ? libraryCache.officialModules : []
     }
 
-    function moduleStepsPreview(mod) {
-        var st = (mod && Array.isArray(mod.steps)) ? mod.steps : []
-        var names = []
-        for (var i = 0; i < st.length; i++)
-            names.push(st[i].name || "未命名工序")
-        return names.join(" → ")
+    function anchorOptionsWithEnd() {
+        return (libraryCache && Array.isArray(libraryCache.anchorOptionsWithEnd))
+               ? libraryCache.anchorOptionsWithEnd
+               : [{ key: "", label: "自动放到流程末尾（FQC之前）" }]
+    }
+
+    function moduleName(modId) {
+        var map = (libraryCache && libraryCache.moduleNameMap) ? libraryCache.moduleNameMap : null
+        return (map && map[modId]) ? map[modId] : "未知工序"
+    }
+
+    function anchorLabel(key) {
+        if (!key) return "流程末尾（FQC之前）"
+        var map = (libraryCache && libraryCache.anchorLabelMap) ? libraryCache.anchorLabelMap : null
+        return (map && map[key]) ? map[key] : key
     }
 
     function openOfficialModuleEditor(mod) {
         if (mod) {
-            root.editingModId = mod.id || ""
-            root.editingModAnchorKey = mod.anchor_key || ""
+            editingModId = mod.id || ""
+            editingModAnchorKey = mod.anchor_key || ""
             modNameField.text = mod.name || ""
             modCatField.text = mod.category || ""
-            root.editingModSteps = deepClone(mod.steps || [])
+            editingModSteps = deepClone(mod.steps || [])
         } else {
-            root.editingModId = ""
-            root.editingModAnchorKey = ""
+            editingModId = ""
+            editingModAnchorKey = ""
             modNameField.text = ""
             modCatField.text = "常用工序"
-            root.editingModSteps = [{
+            editingModSteps = [{
                 name: "", anchor_key: "", description: "", model_placeholder: false,
                 file_suffix: "", extra_param: "", remark: "", sub_rows: []
             }]
         }
         officialModuleDialog.open()
+    }
+
+    onLibraryCacheChanged: {
+        var mods = officialModules()
+        if (!newBindModuleId && mods.length > 0)
+            newBindModuleId = mods[0].id
     }
 
     ColumnLayout {
@@ -100,38 +136,24 @@ Item {
             Layout.fillWidth: true
             spacing: root.th.gapS
 
-            AppButton {
-                th: root.th; implicitWidth: 108; text: "← 返回写卡"
-                onClicked: root.requestBackToClient()
-            }
+            AppButton { th: root.th; implicitWidth: 108; text: "← 返回写卡"; onClicked: root.requestBackToClient() }
 
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 2
                 RowLayout {
                     spacing: root.th.gapS
-                    Text {
-                        text: "MI 工艺库管理端"
-                        color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true
-                    }
+                    Text { text: "MI 工艺库管理端"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true }
                     Pill { th: root.th; kind: "warn"; label: "管理员模式" }
                     Pill { th: root.th; kind: "info"; label: root.friendlyLibraryVersion() }
                 }
                 Text {
-                    text: "在这里维护公司标准材料、工序模块和客户要求；改完点右上角「导出工艺库文件」发给同事导入即可同步"
+                    text: "维护公司标准材料、产品默认流程与客户要求；改完点右上角「导出工艺库文件」发给同事导入即可同步"
                     color: root.th.textTertiary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption
                 }
             }
 
-            ThemeSwitch {
-                id: adminThemeSwitch; th: root.th; checked: root.darkMode
-                onToggled: root.toggleDarkMode(checked, adminThemeSwitch)
-            }
-
-            AppButton {
-                th: root.th; text: "修改密码"
-                onClicked: { oldPwdField.text = ""; newPwd1Field.text = ""; newPwd2Field.text = ""; pwdErrorText.text = ""; changePwdDialog.open() }
-            }
-
+            ThemeSwitch { id: adminThemeSwitch; th: root.th; checked: root.darkMode; onToggled: root.toggleDarkMode(checked, adminThemeSwitch) }
+            AppButton { th: root.th; text: "修改密码"; onClicked: { oldPwdField.text = ""; newPwd1Field.text = ""; newPwd2Field.text = ""; pwdErrorText.text = ""; changePwdDialog.open() } }
             AppButton {
                 th: root.th; primary: true; text: "导出工艺库文件"
                 onClicked: {
@@ -141,24 +163,18 @@ Item {
                         root.toastRequested("工艺库文件已导出：" + res.data.file_path)
                 }
             }
-
-            AppButton {
-                th: root.th; text: "退出管理端"
-                onClicked: root.requestLogout()
-            }
+            AppButton { th: root.th; text: "退出管理端"; onClicked: root.requestLogout() }
         }
 
-        /* ================= 5 个大白话管理页签 ================= */
+        /* ================= 3 个直觉页签（原 5 页精简为 3 页） ================= */
         RowLayout {
             Layout.fillWidth: true
             spacing: root.th.gapS
             Repeater {
                 model: [
-                    { idx: 0, label: "1. 材料与选项库" },
-                    { idx: 1, label: "2. 标准工序模块" },
-                    { idx: 2, label: "3. 选材料自动加工序" },
-                    { idx: 3, label: "4. 产品默认流程" },
-                    { idx: 4, label: "5. 客户特殊要求" }
+                    { idx: 0, label: "1. 材料与自动加工序" },
+                    { idx: 1, label: "2. 流程模板与工序库" },
+                    { idx: 2, label: "3. 客户特殊要求" }
                 ]
                 delegate: AppButton {
                     th: root.th
@@ -174,34 +190,35 @@ Item {
         StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            currentIndex: root.activeTab <= 1 ? root.activeTab : 2
+            currentIndex: root.activeTab === 0 ? 0 : 1
 
-            /* ---------- 0: 材料与选项库 ---------- */
+            /* ---------- 页签 1：材料与自动加工序（原地闭环，告别跨页跳转） ---------- */
             RowLayout {
                 Layout.fillWidth: true; Layout.fillHeight: true; spacing: root.th.gapM
 
                 Card {
-                    th: root.th; Layout.preferredWidth: 250; Layout.fillHeight: true
+                    th: root.th; Layout.preferredWidth: 245; Layout.fillHeight: true
                     ColumnLayout {
                         anchors.fill: parent; anchors.margins: root.th.gapM; spacing: root.th.gapS
                         RowLayout {
                             Layout.fillWidth: true; spacing: 6
-                            Pill { th: root.th; kind: "ok"; label: "原物料型号"; interactive: true; active: root.selectedDictMode === "material"; onClicked: root.selectedDictMode = "material" }
+                            Pill { th: root.th; kind: "ok"; label: "原物料管理"; interactive: true; active: root.selectedDictMode === "material"; onClicked: root.selectedDictMode = "material" }
                             Pill { th: root.th; kind: "info"; label: "常用下拉选项"; interactive: true; active: root.selectedDictMode === "param"; onClicked: root.selectedDictMode = "param" }
                         }
 
                         ListView {
                             visible: root.selectedDictMode === "material"
                             Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 4
+                            boundsBehavior: Flickable.StopAtBounds
                             model: root.materialTypes()
                             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                             delegate: Rectangle {
                                 property bool active: root.selectedTypeKey === modelData.key
                                 width: ListView.view.width - 4; implicitHeight: 42; radius: 8
-                                color: active ? root.th.brandSoft : root.th.surfaceSubtle
+                                color: active ? root.th.brandSoft : (matTypeHover.containsMouse ? root.th.surfaceHover : root.th.surfaceSubtle)
                                 border.width: active ? 1.5 : 1
                                 border.color: active ? root.th.brand : root.th.border
-                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.selectedTypeKey = modelData.key }
+                                MouseArea { id: matTypeHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.selectedTypeKey = modelData.key }
                                 RowLayout {
                                     anchors { fill: parent; leftMargin: 12; rightMargin: 8 }
                                     Text { Layout.fillWidth: true; text: modelData.name; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: active; elide: Text.ElideRight }
@@ -213,6 +230,7 @@ Item {
                         ListView {
                             visible: root.selectedDictMode === "param"
                             Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 4
+                            boundsBehavior: Flickable.StopAtBounds
                             model: [
                                 { key: "inks", label: "油墨型号" },
                                 { key: "immersion_gold", label: "沉镍金规格" },
@@ -225,72 +243,175 @@ Item {
                             delegate: Rectangle {
                                 property bool active: root.selectedParamKey === modelData.key
                                 width: ListView.view.width - 4; implicitHeight: 40; radius: 8
-                                color: active ? root.th.brandSoft : root.th.surfaceSubtle
+                                color: active ? root.th.brandSoft : (paramHover.containsMouse ? root.th.surfaceHover : root.th.surfaceSubtle)
                                 border.width: active ? 1.5 : 1
                                 border.color: active ? root.th.brand : root.th.border
-                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.selectedParamKey = modelData.key }
+                                MouseArea { id: paramHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.selectedParamKey = modelData.key }
                                 Text { anchors { fill: parent; leftMargin: 12 } verticalAlignment: Text.AlignVCenter; text: modelData.label; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: active }
                             }
                         }
                     }
                 }
 
-                Card {
-                    th: root.th; Layout.fillWidth: true; Layout.fillHeight: true
-                    ColumnLayout {
-                        anchors.fill: parent; anchors.margins: root.th.gapL; spacing: root.th.gapM
+                /* 右侧：上半块原地绑定自动加工序 + 下半块标准型号列表 */
+                ColumnLayout {
+                    Layout.fillWidth: true; Layout.fillHeight: true; spacing: root.th.gapM
 
-                        RowLayout {
-                            Layout.fillWidth: true; spacing: root.th.gapS
-                            InputField {
-                                id: newDictValueField; Layout.fillWidth: true; implicitHeight: 38; th: root.th
-                                placeholderText: root.selectedDictMode === "material" ? "输入要添加的公司标准材料型号全称..." : "输入要添加的常用下拉选项..."
+                    /* 选中具体原物料时，顶部直接展示并配置「勾选此材料时自动加哪套工序」 */
+                    Card {
+                        th: root.th
+                        visible: root.selectedDictMode === "material"
+                        Layout.fillWidth: true
+                        implicitHeight: autoBindCol.implicitHeight + root.th.gapL * 2
+
+                        ColumnLayout {
+                            id: autoBindCol
+                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: root.th.gapL }
+                            spacing: root.th.gapS
+
+                            Text {
+                                text: "勾选「" + (root.currentTypeObj() ? root.currentTypeObj().name : "") + "」时自动加入的工序（同一材料选多份只加一次）"
+                                color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: true
                             }
-                            AppButton {
-                                th: root.th; primary: true; implicitWidth: 112; implicitHeight: 38; text: "+ 添加"
-                                onClicked: {
-                                    var val = newDictValueField.text.trim()
-                                    if (!val || !root.miApi) return
-                                    var res
-                                    if (root.selectedDictMode === "material") {
-                                        res = root.callApi(root.miApi.saveOfficialMaterial(JSON.stringify({
-                                            id: "", material_type_key: root.selectedTypeKey, name: val,
-                                            default_spec: "", default_thickness: "", sort_order: root.materialsForSelectedType().length + 1
-                                        })))
-                                    } else {
-                                        res = root.callApi(root.miApi.saveParamDictItem(JSON.stringify({
-                                            id: "", dict_key: root.selectedParamKey, value: val,
-                                            sort_order: root.paramItemsForSelectedKey().length + 1
-                                        })))
+
+                            /* 已绑定的规则列表 */
+                            Repeater {
+                                model: root.currentBindings()
+                                delegate: Rectangle {
+                                    Layout.fillWidth: true; implicitHeight: 40; radius: 8
+                                    color: root.th.brandSoft; border.width: 1; border.color: root.th.brand
+                                    RowLayout {
+                                        anchors { fill: parent; leftMargin: 12; rightMargin: 8 }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: "自动加入「" + root.moduleName(modelData.module_id) + "」    位置：" +
+                                                  (modelData.anchor_key
+                                                   ? ("放在「" + root.anchorLabel(modelData.anchor_key) + "」" + (modelData.insert_position === "before" ? "前面" : "后面"))
+                                                   : "自动放到流程末尾（FQC之前）")
+                                            color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall
+                                            elide: Text.ElideRight
+                                        }
+                                        AppButton {
+                                            th: root.th; implicitWidth: 56; implicitHeight: 26; text: "移除"
+                                            onClicked: {
+                                                if (!root.miApi) return
+                                                var res = root.callApi(root.miApi.deleteMaterialBinding(modelData.id))
+                                                if (res.ok) root.toastRequested("已取消该自动加工序")
+                                            }
+                                        }
                                     }
-                                    if (res.ok) { newDictValueField.text = ""; root.toastRequested("已添加到标准库") }
+                                }
+                            }
+
+                            /* 一行极简新增绑定 */
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: root.th.gapS
+                                MiSelect {
+                                    th: root.th
+                                    Layout.fillWidth: true
+                                    popupMinWidth: 240
+                                    placeholderText: "选择自动加入的工序"
+                                    model: root.officialModules()
+                                    textRole: "name"
+                                    valueRole: "id"
+                                    currentValue: root.newBindModuleId
+                                    onSelected: root.newBindModuleId = value
+                                }
+                                MiSelect {
+                                    th: root.th
+                                    Layout.preferredWidth: 210
+                                    popupMinWidth: 240
+                                    model: root.anchorOptionsWithEnd()
+                                    textRole: "label"
+                                    valueRole: "key"
+                                    currentValue: root.newBindAnchorKey
+                                    onSelected: root.newBindAnchorKey = value
+                                }
+                                MiSelect {
+                                    th: root.th
+                                    visible: root.newBindAnchorKey !== ""
+                                    Layout.preferredWidth: 152
+                                    model: root.positionOptions
+                                    textRole: "label"
+                                    valueRole: "key"
+                                    currentValue: root.newBindPosition
+                                    onSelected: root.newBindPosition = value
+                                }
+                                AppButton {
+                                    th: root.th; primary: true; implicitWidth: 108; implicitHeight: 36; text: "+ 绑定工序"
+                                    onClicked: {
+                                        if (!root.miApi || !root.newBindModuleId) { root.toastRequested("请先选择要加入的工序"); return }
+                                        var res = root.callApi(root.miApi.saveMaterialBinding(JSON.stringify({
+                                            id: "",
+                                            material_type_key: root.selectedTypeKey,
+                                            module_id: root.newBindModuleId,
+                                            insert_position: root.newBindPosition || "after",
+                                            anchor_key: root.newBindAnchorKey || "",
+                                            sort_order: (root.currentBindings().length + 1) * 10
+                                        })))
+                                        if (res.ok) root.toastRequested("已绑定自动加入工序")
+                                    }
                                 }
                             }
                         }
+                    }
 
-                        ListView {
-                            id: dictItemsList
-                            Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 4
-                            model: root.selectedDictMode === "material" ? root.materialsForSelectedType() : root.paramItemsForSelectedKey()
-                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                            delegate: Rectangle {
-                                width: dictItemsList.width - 8; implicitHeight: 42; radius: 8
-                                color: root.th.surfaceSubtle; border.width: 1; border.color: root.th.border
-                                RowLayout {
-                                    anchors { fill: parent; leftMargin: 12; rightMargin: 8 }
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: root.selectedDictMode === "material" ? (modelData.name || "") : (modelData.value || "")
-                                        color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; elide: Text.ElideRight
+                    /* 标准材料型号 / 常用选项列表 */
+                    Card {
+                        th: root.th; Layout.fillWidth: true; Layout.fillHeight: true
+                        ColumnLayout {
+                            anchors.fill: parent; anchors.margins: root.th.gapL; spacing: root.th.gapM
+
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: root.th.gapS
+                                InputField {
+                                    id: newDictValueField; Layout.fillWidth: true; implicitHeight: 38; th: root.th
+                                    placeholderText: root.selectedDictMode === "material" ? "输入要添加的公司标准材料型号全称..." : "输入要添加的常用下拉选项..."
+                                }
+                                AppButton {
+                                    th: root.th; primary: true; implicitWidth: 108; implicitHeight: 38; text: "+ 添加"
+                                    onClicked: {
+                                        var val = newDictValueField.text.trim()
+                                        if (!val || !root.miApi) return
+                                        var res = root.selectedDictMode === "material"
+                                            ? root.callApi(root.miApi.saveOfficialMaterial(JSON.stringify({
+                                                id: "", material_type_key: root.selectedTypeKey, name: val,
+                                                default_spec: "", default_thickness: "", sort_order: root.currentMaterials().length + 1
+                                              })))
+                                            : root.callApi(root.miApi.saveParamDictItem(JSON.stringify({
+                                                id: "", dict_key: root.selectedParamKey, value: val,
+                                                sort_order: root.currentParamItems().length + 1
+                                              })))
+                                        if (res.ok) { newDictValueField.text = ""; root.toastRequested("已添加到标准库") }
                                     }
-                                    AppButton {
-                                        th: root.th; implicitWidth: 58; implicitHeight: 30; text: "删除"
-                                        onClicked: {
-                                            if (!root.miApi) return
-                                            var res = root.selectedDictMode === "material"
-                                                ? root.callApi(root.miApi.deleteOfficialMaterial(modelData.id))
-                                                : root.callApi(root.miApi.deleteParamDictItem(modelData.id))
-                                            if (res.ok) root.toastRequested("已删除该选项")
+                                }
+                            }
+
+                            ListView {
+                                id: dictItemsList
+                                Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 4
+                                boundsBehavior: Flickable.StopAtBounds
+                                model: root.selectedDictMode === "material" ? root.currentMaterials() : root.currentParamItems()
+                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                delegate: Rectangle {
+                                    width: dictItemsList.width - 10; implicitHeight: 42; radius: 8
+                                    color: root.th.surfaceSubtle; border.width: 1; border.color: root.th.border
+                                    RowLayout {
+                                        anchors { fill: parent; leftMargin: 12; rightMargin: 8 }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: root.selectedDictMode === "material" ? (modelData.name || "") : (modelData.value || "")
+                                            color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; elide: Text.ElideRight
+                                        }
+                                        AppButton {
+                                            th: root.th; implicitWidth: 58; implicitHeight: 30; text: "删除"
+                                            onClicked: {
+                                                if (!root.miApi) return
+                                                var res = root.selectedDictMode === "material"
+                                                    ? root.callApi(root.miApi.deleteOfficialMaterial(modelData.id))
+                                                    : root.callApi(root.miApi.deleteParamDictItem(modelData.id))
+                                                if (res.ok) root.toastRequested("已删除该选项")
+                                            }
                                         }
                                     }
                                 }
@@ -300,79 +421,21 @@ Item {
                 }
             }
 
-            /* ---------- 1: 标准工序模块（彻底隐藏英文 ID 和锚点） ---------- */
-            Card {
-                th: root.th; Layout.fillWidth: true; Layout.fillHeight: true
-                ColumnLayout {
-                    anchors.fill: parent; anchors.margins: root.th.gapL; spacing: root.th.gapM
-                    RowLayout {
-                        Layout.fillWidth: true
-                        ColumnLayout {
-                            Layout.fillWidth: true; spacing: 2
-                            Text {
-                                text: "标准工序模块（共 " + root.officialModules().length + " 个）"
-                                color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true
-                            }
-                            Text {
-                                text: "既可以建单个工序，也可以把一组常用工序打包成套装（例如：贴PI补强 → 压合 → 烘烤 → 检查）供同事直接拖入"
-                                color: root.th.textTertiary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption
-                            }
-                        }
-                        AppButton { th: root.th; primary: true; text: "+ 新建工序模块"; onClicked: root.openOfficialModuleEditor(null) }
-                    }
-                    ListView {
-                        id: offModList
-                        Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 6
-                        model: root.officialModules()
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                        delegate: Rectangle {
-                            width: offModList.width - 8; implicitHeight: 58; radius: 8
-                            color: root.th.surfaceSubtle; border.width: 1; border.color: root.th.border
-                            RowLayout {
-                                anchors { fill: parent; leftMargin: 14; rightMargin: 10 }
-                                spacing: root.th.gapM
-                                ColumnLayout {
-                                    Layout.fillWidth: true; spacing: 3
-                                    RowLayout {
-                                        spacing: 8
-                                        Text { text: modelData.name || ""; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: true }
-                                        Pill { th: root.th; kind: "info"; label: (modelData.steps ? modelData.steps.length : 0) + " 道工序" }
-                                        Pill { visible: !!(modelData.category); th: root.th; kind: "na"; label: modelData.category || "" }
-                                    }
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: "包含流程：" + root.moduleStepsPreview(modelData)
-                                        color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; elide: Text.ElideRight
-                                    }
-                                }
-                                AppButton { th: root.th; implicitWidth: 68; implicitHeight: 32; text: "编辑"; onClicked: root.openOfficialModuleEditor(modelData) }
-                                AppButton {
-                                    th: root.th; implicitWidth: 68; implicitHeight: 32; text: "删除"
-                                    onClicked: {
-                                        if (!root.miApi) return
-                                        var res = root.callApi(root.miApi.deleteOfficialModule(modelData.id))
-                                        if (res.ok) root.toastRequested("已删除工序模块：" + modelData.name)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            /* ---------- 2/3/4: 规则配置面板 ---------- */
+            /* ---------- 页签 2 & 3：流程模板与工序库 / 客户特殊要求 ---------- */
             MiAdminRulesPane {
                 Layout.fillWidth: true; Layout.fillHeight: true
                 th: root.th
                 miApi: root.miApi
                 libraryData: root.libraryData
-                mode: Math.max(0, root.activeTab - 2)
+                libraryCache: root.libraryCache
+                mode: Math.max(0, root.activeTab - 1)
+                onRequestEditModule: root.openOfficialModuleEditor(modObj)
                 onToastRequested: root.toastRequested(message)
             }
         }
     }
 
-    /* ---- 标准工序模块编辑器弹窗（简化免填英文锚点） ---- */
+    /* ---- 标准工序模块编辑器弹窗 ---- */
     ModalDialog {
         id: officialModuleDialog
         th: root.th; hostWidth: root.hostWidth; preferredWidth: 760
@@ -415,6 +478,7 @@ Item {
             Flickable {
                 Layout.fillWidth: true; Layout.preferredHeight: 260
                 contentWidth: width; contentHeight: offModStepsCol.implicitHeight; clip: true
+                boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                 ColumnLayout {
                     id: offModStepsCol; width: parent.width - 8; spacing: 8

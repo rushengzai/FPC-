@@ -89,12 +89,12 @@ ModalDialog {
         var payload = {
             header: {
                 model_no: modelNo,
-                board_type: boardTypeCombo.currentText || "通用基础",
+                board_type: boardTypeCombo.resolvedText() || "通用基础",
                 customer_code: customerCodeField.text.trim(),
                 customer_name: customerNameField.text.trim(),
-                customer_level: levelCombo.currentText || "A类客户",
-                stage: stageCombo.currentText || "样  品",
-                batch_type: batchCombo.currentText || "首批",
+                customer_level: levelCombo.resolvedText() || "A类客户",
+                stage: stageCombo.resolvedText() || "样  品",
+                batch_type: batchCombo.resolvedText() || "首批",
                 author: authorField.text.trim(),
                 author_date: dateStr,
                 reviewer: reviewerField.text.trim()
@@ -187,7 +187,7 @@ ModalDialog {
                             Layout.fillWidth: true
                             spacing: 4
                             Text { text: "产品板类（决定主流程框架）"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption; font.bold: true }
-                            MiComboBox {
+                            MiSelect {
                                 id: boardTypeCombo
                                 th: root.th
                                 Layout.fillWidth: true
@@ -219,7 +219,7 @@ ModalDialog {
                             Layout.fillWidth: true
                             spacing: 4
                             Text { text: "客户级别"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                            MiComboBox {
+                            MiSelect {
                                 id: levelCombo
                                 th: root.th
                                 Layout.fillWidth: true
@@ -235,7 +235,7 @@ ModalDialog {
                                 Layout.fillWidth: true
                                 spacing: 4
                                 Text { text: "生产阶段"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                                MiComboBox {
+                                MiSelect {
                                     id: stageCombo
                                     th: root.th
                                     Layout.fillWidth: true
@@ -247,7 +247,7 @@ ModalDialog {
                                 Layout.fillWidth: true
                                 spacing: 4
                                 Text { text: "批次"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                                MiComboBox {
+                                MiSelect {
                                     id: batchCombo
                                     th: root.th
                                     Layout.fillWidth: true

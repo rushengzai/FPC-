@@ -18,6 +18,17 @@ Item {
     // viewMode: "list" | "editor" | "admin"
     property string viewMode: "list"
     property var libraryData: ({})
+    property var libraryCache: ({
+        officialModules: [],
+        moduleNameMap: {},
+        anchorOptions: [],
+        anchorOptionsWithEnd: [{ key: "", label: "自动放到流程末尾（FQC之前）" }],
+        anchorLabelMap: {},
+        materialTypeMap: {},
+        materialsByType: {},
+        bindingsByType: {},
+        paramItemsByKey: {}
+    })
     property var documentsList: []
     property var currentDoc: null
     property bool docDirty: false
@@ -48,14 +59,95 @@ Item {
         }
     }
 
+    function buildLibraryCache(lib) {
+        var data = lib || {}
+        var officialModules = []
+        var moduleNameMap = {}
+        var anchorOptions = []
+        var anchorOptionsWithEnd = [{ key: "", label: "自动放到流程末尾（FQC之前）" }]
+        var anchorLabelMap = {}
+        var seenAnchor = {}
+        var allMods = Array.isArray(data.process_modules) ? data.process_modules : []
+        for (var i = 0; i < allMods.length; i++) {
+            var m = allMods[i]
+            if (m.scope !== "official")
+                continue
+            officialModules.push(m)
+            moduleNameMap[m.id] = m.name || "未命名工序"
+            var steps = Array.isArray(m.steps) ? m.steps : []
+            for (var j = 0; j < steps.length; j++) {
+                var ak = (steps[j].anchor_key || "").trim()
+                if (ak && !seenAnchor[ak]) {
+                    seenAnchor[ak] = true
+                    var lbl = steps[j].name || m.name || ak
+                    var opt = { key: ak, label: lbl }
+                    anchorOptions.push(opt)
+                    anchorOptionsWithEnd.push(opt)
+                    anchorLabelMap[ak] = lbl
+                }
+            }
+            var mak = (m.anchor_key || "").trim()
+            if (mak && !seenAnchor[mak]) {
+                seenAnchor[mak] = true
+                var mlbl = m.name || mak
+                var mopt = { key: mak, label: mlbl }
+                anchorOptions.push(mopt)
+                anchorOptionsWithEnd.push(mopt)
+                anchorLabelMap[mak] = mlbl
+            }
+        }
+        var materialTypeMap = {}
+        var mtypes = Array.isArray(data.material_types) ? data.material_types : []
+        for (var t = 0; t < mtypes.length; t++)
+            materialTypeMap[mtypes[t].key] = mtypes[t]
+
+        var materialsByType = {}
+        var mats = Array.isArray(data.official_materials) ? data.official_materials : []
+        for (var k = 0; k < mats.length; k++) {
+            var mk = mats[k].material_type_key || ""
+            if (!materialsByType[mk]) materialsByType[mk] = []
+            materialsByType[mk].push(mats[k])
+        }
+
+        var bindingsByType = {}
+        var binds = Array.isArray(data.material_bindings) ? data.material_bindings : []
+        for (var b = 0; b < binds.length; b++) {
+            var bk = binds[b].material_type_key || ""
+            if (!bindingsByType[bk]) bindingsByType[bk] = []
+            bindingsByType[bk].push(binds[b])
+        }
+
+        var paramItemsByKey = {}
+        var pitems = Array.isArray(data.param_dict_items) ? data.param_dict_items : []
+        for (var p = 0; p < pitems.length; p++) {
+            var pk = pitems[p].dict_key || ""
+            if (!paramItemsByKey[pk]) paramItemsByKey[pk] = []
+            paramItemsByKey[pk].push(pitems[p])
+        }
+
+        return {
+            officialModules: officialModules,
+            moduleNameMap: moduleNameMap,
+            anchorOptions: anchorOptions,
+            anchorOptionsWithEnd: anchorOptionsWithEnd,
+            anchorLabelMap: anchorLabelMap,
+            materialTypeMap: materialTypeMap,
+            materialsByType: materialsByType,
+            bindingsByType: bindingsByType,
+            paramItemsByKey: paramItemsByKey
+        }
+    }
+
     function syncLibraryFromApi() {
         if (!miApi)
             return
         try {
             var parsed = JSON.parse(miApi.libraryJson || "{}")
             root.libraryData = parsed || {}
+            root.libraryCache = buildLibraryCache(root.libraryData)
         } catch (e) {
             root.libraryData = {}
+            root.libraryCache = buildLibraryCache({})
         }
     }
 
@@ -224,6 +316,7 @@ Item {
             hostHeight: root.hostHeight
             darkMode: root.darkMode
             libraryData: root.libraryData
+            libraryCache: root.libraryCache
             onToggleDarkMode: root.toggleDarkMode(nextDark, originItem)
             onRequestBackToClient: root.viewMode = "list"
             onRequestLogout: {

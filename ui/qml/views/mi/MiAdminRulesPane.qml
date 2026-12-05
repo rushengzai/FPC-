@@ -3,20 +3,20 @@ import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../../components"
 
-/* 管理端规则配置面板（全中文通俗版）：
-   0 = 选材料自动加工序（物料→工艺绑定）
-   1 = 产品默认流程（产品板类主框架）
-   2 = 客户特殊要求与效果预览（客户规则与试算） */
+/* 管理端双视图规则工作台（基于预计算 libraryCache 与自研 MiSelect）：
+   mode === 0: 流程模板与工序库（三栏合一：左选产品类型 / 中排默认流程 / 右直接搜工序一键加入或原地新建编辑）
+   mode === 1: 客户特殊要求（纯净全屏配置，无假试算与多余开关） */
 Item {
     id: root
     property QtObject th
     property var miApi
     property var libraryData: ({})
+    property var libraryCache: ({})
     property int mode: 0
 
+    signal requestEditModule(var modObj)
     signal toastRequested(string message)
 
-    // 固定中英映射表：界面只给老师傅看大白话中文，保存时自动转为后端字段值
     readonly property var positionOptions: [
         { key: "after", label: "放在该工序后面" },
         { key: "before", label: "放在该工序前面" }
@@ -34,35 +34,20 @@ Item {
 
     property string selectedBoardType: ""
     property var editingFramework: null
+    property bool frameworkDirty: false
+    property string moduleSearch: ""
+    property var filteredOfficialModules: []
 
     property string selectedCustomerCode: ""
     property var editingCustomer: null
-
-    property var previewSteps: []
-    property var previewLog: []
-    property bool previewFallback: false
+    property bool customerDirty: false
 
     function deepClone(obj) { return JSON.parse(JSON.stringify(obj)) }
 
-    function callSave(raw) {
+    function callApi(raw) {
         var res = JSON.parse(raw)
-        if (!res.ok) toastRequested(res.error || "保存失败")
+        if (!res.ok && res.error) toastRequested(res.error)
         return res
-    }
-
-    function materialTypes() {
-        return (libraryData && Array.isArray(libraryData.material_types)) ? libraryData.material_types : []
-    }
-
-    function officialModules() {
-        var all = (libraryData && Array.isArray(libraryData.process_modules)) ? libraryData.process_modules : []
-        var out = []
-        for (var i = 0; i < all.length; i++) if (all[i].scope === "official") out.push(all[i])
-        return out
-    }
-
-    function bindingsList() {
-        return (libraryData && Array.isArray(libraryData.material_bindings)) ? libraryData.material_bindings : []
     }
 
     function frameworksList() {
@@ -73,115 +58,67 @@ Item {
         return (libraryData && Array.isArray(libraryData.customer_rules)) ? libraryData.customer_rules : []
     }
 
-    /* 从所有标准工序模块中提取中文工序列表，彻底告别手填英文锚点 */
-    function anchorOptions(includeEndOption) {
-        var out = []
-        if (includeEndOption)
-            out.push({ key: "", label: "自动放到流程末尾（FQC之前）" })
-        var seen = {}
-        var mods = officialModules()
-        for (var i = 0; i < mods.length; i++) {
-            var m = mods[i]
-            var steps = Array.isArray(m.steps) ? m.steps : []
-            for (var j = 0; j < steps.length; j++) {
-                var st = steps[j]
-                var k = (st.anchor_key || "").trim()
-                if (k && !seen[k]) {
-                    seen[k] = true
-                    var label = (st.name || m.name || k)
-                    out.push({ key: k, label: label })
-                }
-            }
-            var mk = (m.anchor_key || "").trim()
-            if (mk && !seen[mk]) {
-                seen[mk] = true
-                out.push({ key: mk, label: m.name || mk })
-            }
-        }
-        return out
+    function officialModules() {
+        return (libraryCache && Array.isArray(libraryCache.officialModules)) ? libraryCache.officialModules : []
     }
 
-    function findIndexByKey(options, key) {
-        for (var i = 0; i < options.length; i++) {
-            if (options[i].key === key)
-                return i
-        }
-        return 0
+    function anchorOptions() {
+        return (libraryCache && Array.isArray(libraryCache.anchorOptions)) ? libraryCache.anchorOptions : []
     }
 
-    function findAnchorLabel(key) {
-        if (!key)
-            return "流程末尾（FQC之前）"
-        var opts = anchorOptions(false)
-        for (var i = 0; i < opts.length; i++) {
-            if (opts[i].key === key)
-                return opts[i].label
-        }
-        return key
+    function moduleName(modId) {
+        var map = (libraryCache && libraryCache.moduleNameMap) ? libraryCache.moduleNameMap : null
+        return (map && map[modId]) ? map[modId] : "未知工序"
     }
 
-    function findModuleName(modId) {
+    function moduleStepsSummary(mod) {
+        var st = (mod && Array.isArray(mod.steps)) ? mod.steps : []
+        var names = []
+        for (var i = 0; i < Math.min(st.length, 4); i++)
+            names.push(st[i].name || "工序")
+        return names.join(" → ") + (st.length > 4 ? " ..." : "")
+    }
+
+    function rebuildFilteredModules() {
         var list = officialModules()
-        for (var i = 0; i < list.length; i++) if (list[i].id === modId) return list[i].name
-        return "未知工序"
-    }
-
-    function findMatTypeName(key) {
-        var list = materialTypes()
-        for (var i = 0; i < list.length; i++) if (list[i].key === key) return list[i].name
-        return key || "-"
-    }
-
-    function boardTypeNamesForPreview() {
+        var kw = (moduleSearch || "").trim().toLowerCase()
+        if (!kw) {
+            filteredOfficialModules = list
+            return
+        }
         var out = []
-        var fws = frameworksList()
-        for (var i = 0; i < fws.length; i++) {
-            if (out.indexOf(fws[i].board_type) === -1)
-                out.push(fws[i].board_type)
+        for (var i = 0; i < list.length; i++) {
+            var m = list[i]
+            var hay = ((m.name || "") + " " + (m.category || "")).toLowerCase()
+            if (hay.indexOf(kw) !== -1)
+                out.push(m)
         }
-        var dicts = (libraryData && libraryData.param_dicts) ? libraryData.param_dicts : null
-        var bt = dicts && Array.isArray(dicts.board_types) ? dicts.board_types : []
-        for (var j = 0; j < bt.length; j++) {
-            if (out.indexOf(bt[j]) === -1)
-                out.push(bt[j])
-        }
-        return out.length > 0 ? out : ["双面板", "单面板", "通用基础"]
+        filteredOfficialModules = out
     }
 
     function selectFramework(fw) {
-        root.selectedBoardType = fw ? fw.board_type : ""
-        root.editingFramework = fw ? deepClone(fw) : null
+        selectedBoardType = fw ? fw.board_type : ""
+        editingFramework = fw ? deepClone(fw) : null
+        frameworkDirty = false
     }
 
     function selectCustomer(cr) {
-        root.selectedCustomerCode = cr ? cr.customer_code : ""
-        root.editingCustomer = cr ? deepClone(cr) : null
+        selectedCustomerCode = cr ? cr.customer_code : ""
+        editingCustomer = cr ? deepClone(cr) : null
+        customerDirty = false
     }
 
-    function runPreview() {
-        if (!miApi) return
-        var bt = previewBoardCombo.currentDisplayValue() || "通用基础"
-        var cc = previewCustField.text.trim()
-        var counts = {}
-        if (previewPiCheck.checked) counts["pi_stiffener"] = 1
-        if (previewEmiCheck.checked) counts["emi_film"] = 2
-        if (previewSteelCheck.checked) counts["steel_stiffener"] = 1
-        if (previewTapeCheck.checked) counts["double_tape"] = 1
-        var res = callSave(miApi.previewSynthesis(bt, JSON.stringify(counts), cc))
-        if (res.ok && res.data) {
-            root.previewSteps = res.data.process_steps || []
-            root.previewLog = res.data.applied_rules || []
-            root.previewFallback = !!res.data.used_fallback
-        }
-    }
-
-    onLibraryDataChanged: {
+    function syncSelections() {
+        rebuildFilteredModules()
         var fws = frameworksList()
         if (fws.length > 0 && (!editingFramework || !selectedBoardType)) {
             selectFramework(fws[0])
         } else if (selectedBoardType) {
             for (var i = 0; i < fws.length; i++) {
-                if (fws[i].board_type === selectedBoardType) { selectFramework(fws[i]); break }
+                if (fws[i].board_type === selectedBoardType) {
+                    if (!frameworkDirty) selectFramework(fws[i])
+                    break
+                }
             }
         }
         var crs = customerRulesList()
@@ -189,319 +126,257 @@ Item {
             selectCustomer(crs[0])
         } else if (selectedCustomerCode) {
             for (var j = 0; j < crs.length; j++) {
-                if (crs[j].customer_code === selectedCustomerCode) { selectCustomer(crs[j]); break }
+                if (crs[j].customer_code === selectedCustomerCode) {
+                    if (!customerDirty) selectCustomer(crs[j])
+                    break
+                }
             }
         }
     }
+
+    onLibraryCacheChanged: syncSelections()
+    onLibraryDataChanged: syncSelections()
+    Component.onCompleted: syncSelections()
 
     StackLayout {
         anchors.fill: parent
         currentIndex: root.mode
 
-        /* ==================== 0: 选材料自动加工序 ==================== */
-        Card {
-            th: root.th
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: root.th.gapL
-                spacing: root.th.gapM
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-                    Text {
-                        text: "选材料自动加工序"
-                        color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true
-                    }
-                    Text {
-                        text: "配置新建 MI 勾选某种辅料后，系统自动往主流程里加入哪套工序（同一辅料选多份时只自动加一次，避免重复）"
-                        color: root.th.textTertiary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption
-                    }
-                }
-
-                /* 新增自动加入规则（全中文下拉，无需手填代码） */
-                Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: bindAddGrid.implicitHeight + root.th.gapM * 2
-                    radius: root.th.radiusControl
-                    color: root.th.surfaceSubtle
-                    border.width: 1
-                    border.color: root.th.border
-
-                    GridLayout {
-                        id: bindAddGrid
-                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: root.th.gapM }
-                        columns: 5
-                        columnSpacing: root.th.gapS
-                        rowSpacing: 4
-
-                        Text { text: "1. 当勾选哪种材料"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                        Text { text: "2. 自动加入哪套工序"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                        Text { text: "3. 参考哪道工序"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                        Text { text: "4. 放前还是放后"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                        Text { text: ""; font.pixelSize: root.th.fsCaption }
-
-                        MiComboBox {
-                            id: bindTypeCombo
-                            th: root.th
-                            Layout.preferredWidth: 150
-                            model: root.materialTypes()
-                            textRole: "name"
-                        }
-                        MiComboBox {
-                            id: bindModCombo
-                            th: root.th
-                            Layout.fillWidth: true
-                            model: root.officialModules()
-                            textRole: "name"
-                        }
-                        MiComboBox {
-                            id: bindAnchorCombo
-                            th: root.th
-                            Layout.preferredWidth: 200
-                            model: root.anchorOptions(true)
-                            textRole: "label"
-                        }
-                        MiComboBox {
-                            id: bindPosCombo
-                            th: root.th
-                            Layout.preferredWidth: 144
-                            model: root.positionOptions
-                            textRole: "label"
-                        }
-                        AppButton {
-                            th: root.th; primary: true; implicitWidth: 108; implicitHeight: 36; text: "+ 添加规则"
-                            onClicked: {
-                                if (!root.miApi) return
-                                var t = root.materialTypes()[bindTypeCombo.currentIndex]
-                                var m = root.officialModules()[bindModCombo.currentIndex]
-                                var aOpts = root.anchorOptions(true)
-                                var a = aOpts[bindAnchorCombo.currentIndex]
-                                var p = root.positionOptions[bindPosCombo.currentIndex]
-                                if (!t || !m) return
-                                var res = root.callSave(root.miApi.saveMaterialBinding(JSON.stringify({
-                                    id: "",
-                                    material_type_key: t.key,
-                                    module_id: m.id,
-                                    insert_position: p ? p.key : "after",
-                                    anchor_key: a ? a.key : "",
-                                    sort_order: (root.bindingsList().length + 1) * 10
-                                })))
-                                if (res.ok) root.toastRequested("已添加自动加工序规则")
-                            }
-                        }
-                    }
-                }
-
-                ListView {
-                    id: bindListView
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    spacing: root.th.gapS
-                    model: root.bindingsList()
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                    delegate: Rectangle {
-                        width: bindListView.width - 8
-                        implicitHeight: 50
-                        radius: 8
-                        color: root.th.surfaceSubtle
-                        border.width: 1
-                        border.color: root.th.border
-                        RowLayout {
-                            anchors { fill: parent; leftMargin: 12; rightMargin: 10 }
-                            spacing: root.th.gapM
-                            Pill { th: root.th; kind: "info"; label: "勾选：" + root.findMatTypeName(modelData.material_type_key) }
-                            Text {
-                                Layout.fillWidth: true
-                                text: "自动加入「" + root.findModuleName(modelData.module_id) + "」    位置：" +
-                                      (modelData.anchor_key
-                                       ? ("放在「" + root.findAnchorLabel(modelData.anchor_key) + "」" + (modelData.insert_position === "before" ? "前面" : "后面"))
-                                       : "自动放到流程末尾（FQC之前）")
-                                color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody
-                                elide: Text.ElideRight
-                            }
-                            AppButton {
-                                th: root.th; implicitWidth: 64; implicitHeight: 30; text: "删除"
-                                onClicked: {
-                                    if (!root.miApi) return
-                                    var res = root.callSave(root.miApi.deleteMaterialBinding(modelData.id))
-                                    if (res.ok) root.toastRequested("已删除规则")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        /* ==================== 1: 产品默认流程 ==================== */
+        /* ==================== 0: 流程模板与工序库（三栏合一，步骤砍半） ==================== */
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: root.th.gapM
 
-            /* 左侧产品板类列表 */
+            /* 左栏：产品类型列表 */
             Card {
                 th: root.th
-                Layout.preferredWidth: 250
+                Layout.preferredWidth: 215
                 Layout.fillHeight: true
+
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: root.th.gapM
                     spacing: root.th.gapS
-                    Text { text: "产品类型列表"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: true }
-                    Text {
-                        Layout.fillWidth: true
-                        text: "新建 MI 时选哪种产品，就按对应顺序自动排工序"
-                        color: root.th.textTertiary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsMicro
-                        wrapMode: Text.WordWrap
-                    }
+
+                    Text { text: "产品类型"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: true }
                     RowLayout {
                         Layout.fillWidth: true; spacing: 6
-                        InputField { id: newBoardField; Layout.fillWidth: true; implicitHeight: 36; th: root.th; placeholderText: "输入新产品类型名" }
+                        InputField { id: newBoardField; Layout.fillWidth: true; implicitHeight: 34; th: root.th; placeholderText: "新产品类型名" }
                         AppButton {
-                            th: root.th; implicitWidth: 66; implicitHeight: 36; primary: true; text: "+ 新建"
+                            th: root.th; implicitWidth: 56; implicitHeight: 34; primary: true; text: "+ 建"
                             onClicked: {
                                 var bt = newBoardField.text.trim()
-                                if (!bt || !root.miApi) {
-                                    root.toastRequested("请先输入新的产品类型名称")
-                                    return
-                                }
-                                var res = root.callSave(root.miApi.saveBoardFramework(JSON.stringify({
+                                if (!bt || !root.miApi) { root.toastRequested("请先输入产品类型名称"); return }
+                                var res = root.callApi(root.miApi.saveBoardFramework(JSON.stringify({
                                     board_type: bt, display_name: bt + "流程", is_default: false, module_ids: []
                                 })))
                                 if (res.ok) {
                                     newBoardField.text = ""
+                                    root.frameworkDirty = false
                                     root.selectedBoardType = bt
-                                    root.toastRequested("已新建产品流程模板：" + bt)
+                                    root.toastRequested("已新建产品模板：" + bt)
                                 }
                             }
                         }
                     }
+
                     ListView {
                         id: fwListView
                         Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 6
+                        boundsBehavior: Flickable.StopAtBounds
                         model: root.frameworksList()
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                         delegate: Rectangle {
                             property bool active: root.selectedBoardType === modelData.board_type
-                            width: fwListView.width - 4; implicitHeight: 44; radius: 8
-                            color: active ? root.th.brandSoft : root.th.surfaceSubtle
+                            width: fwListView.width - 4; implicitHeight: 42; radius: 8
+                            color: active ? root.th.brandSoft : (fwHover.containsMouse ? root.th.surfaceHover : root.th.surfaceSubtle)
                             border.width: active ? 1.5 : 1
                             border.color: active ? root.th.brand : root.th.border
-                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.selectFramework(modelData) }
+                            MouseArea { id: fwHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.selectFramework(modelData) }
                             RowLayout {
-                                anchors { fill: parent; leftMargin: 12; rightMargin: 8 }
+                                anchors { fill: parent; leftMargin: 10; rightMargin: 8 }
                                 Text { Layout.fillWidth: true; text: modelData.board_type; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: active; elide: Text.ElideRight }
-                                Pill { visible: !!modelData.is_default; th: root.th; kind: "ok"; label: "默认兜底" }
+                                Pill { visible: !!modelData.is_default; th: root.th; kind: "ok"; label: "兜底" }
                             }
                         }
                     }
                 }
             }
 
-            /* 右侧编排默认工序顺序（彻底隐藏英文 ID） */
+            /* 中栏：当前产品类型的默认工艺顺序 */
             Card {
                 th: root.th
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: root.th.gapL
-                    spacing: root.th.gapM
+                    anchors.margins: root.th.gapM
+                    spacing: root.th.gapS
                     visible: !!root.editingFramework
 
                     RowLayout {
-                        Layout.fillWidth: true
+                        Layout.fillWidth: true; spacing: root.th.gapS
                         Text {
                             Layout.fillWidth: true
-                            text: "「" + (root.editingFramework ? root.editingFramework.board_type : "") + "」默认工艺顺序（共 " +
+                            text: "「" + (root.editingFramework ? root.editingFramework.board_type : "") + "」默认流程（" +
                                   (root.editingFramework && root.editingFramework.module_ids ? root.editingFramework.module_ids.length : 0) + " 步）"
-                            color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true
+                            color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: true
+                            elide: Text.ElideRight
                         }
+                        Pill { visible: root.frameworkDirty; th: root.th; kind: "warn"; label: "待保存" }
                         AppButton {
                             visible: root.editingFramework && !root.editingFramework.is_default
-                            th: root.th; implicitWidth: 92; text: "删除此模板"
+                            th: root.th; implicitWidth: 74; implicitHeight: 32; text: "删模板"
                             onClicked: {
                                 if (!root.miApi || !root.editingFramework) return
-                                var res = root.callSave(root.miApi.deleteBoardFramework(root.editingFramework.board_type))
-                                if (res.ok) { root.selectedBoardType = ""; root.editingFramework = null; root.toastRequested("已删除该产品流程模板") }
+                                var res = root.callApi(root.miApi.deleteBoardFramework(root.editingFramework.board_type))
+                                if (res.ok) { root.selectedBoardType = ""; root.editingFramework = null; root.frameworkDirty = false; root.toastRequested("已删除该产品模板") }
                             }
                         }
                         AppButton {
-                            th: root.th; primary: true; implicitWidth: 112; text: "保存这套流程"
+                            th: root.th; primary: true; implicitWidth: 96; implicitHeight: 32; text: "保存流程"
                             onClicked: {
                                 if (!root.miApi || !root.editingFramework) return
-                                var res = root.callSave(root.miApi.saveBoardFramework(JSON.stringify(root.editingFramework)))
-                                if (res.ok) root.toastRequested("已保存「" + root.editingFramework.board_type + "」默认流程")
+                                var res = root.callApi(root.miApi.saveBoardFramework(JSON.stringify(root.editingFramework)))
+                                if (res.ok) { root.frameworkDirty = false; root.toastRequested("已保存「" + root.editingFramework.board_type + "」默认流程") }
                             }
                         }
                     }
 
-                    RowLayout {
-                        Layout.fillWidth: true; spacing: root.th.gapS
-                        Text { text: "从标准工序中选用："; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall }
-                        MiComboBox {
-                            id: fwAddModCombo
-                            th: root.th
-                            Layout.fillWidth: true
-                            model: root.officialModules()
-                            textRole: "name"
-                        }
-                        AppButton {
-                            th: root.th; primary: true; implicitWidth: 126; implicitHeight: 36; text: "+ 加到流程末尾"
-                            onClicked: {
-                                var m = root.officialModules()[fwAddModCombo.currentIndex]
-                                if (!m || !root.editingFramework) return
-                                var next = root.deepClone(root.editingFramework)
-                                next.module_ids.push(m.id)
-                                root.editingFramework = next
-                            }
-                        }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "点右侧工序库里的「+ 加入」即可排进这里，调整完点「保存流程」生效"
+                        color: root.th.textTertiary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption
                     }
 
                     ListView {
                         id: fwModListView
                         Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 6
+                        boundsBehavior: Flickable.StopAtBounds
                         model: root.editingFramework ? root.editingFramework.module_ids : []
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                         delegate: Rectangle {
                             property int mIdx: index
-                            width: fwModListView.width - 8; implicitHeight: 44; radius: 8
+                            width: fwModListView.width - 10; implicitHeight: 42; radius: 8
                             color: root.th.surfaceSubtle; border.width: 1; border.color: root.th.border
                             RowLayout {
-                                anchors { fill: parent; leftMargin: 14; rightMargin: 10 }
-                                spacing: 8
-                                Text { text: (mIdx + 1) + "."; color: root.th.brand; font.pixelSize: root.th.fsBody; font.bold: true; Layout.preferredWidth: 32 }
-                                Text { Layout.fillWidth: true; text: root.findModuleName(modelData); color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; elide: Text.ElideRight }
+                                anchors { fill: parent; leftMargin: 12; rightMargin: 8 }
+                                spacing: 6
+                                Text { text: (mIdx + 1) + "."; color: root.th.brand; font.pixelSize: root.th.fsBody; font.bold: true; Layout.preferredWidth: 30 }
+                                Text { Layout.fillWidth: true; text: root.moduleName(modelData); color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; elide: Text.ElideRight }
                                 AppButton {
-                                    th: root.th; implicitWidth: 54; implicitHeight: 30; text: "上移"; enabled: mIdx > 0
+                                    th: root.th; implicitWidth: 48; implicitHeight: 28; text: "上移"; enabled: mIdx > 0
                                     onClicked: {
                                         var next = root.deepClone(root.editingFramework)
                                         var it = next.module_ids.splice(mIdx, 1)[0]
                                         next.module_ids.splice(mIdx - 1, 0, it)
                                         root.editingFramework = next
+                                        root.frameworkDirty = true
                                     }
                                 }
                                 AppButton {
-                                    th: root.th; implicitWidth: 54; implicitHeight: 30; text: "下移"; enabled: root.editingFramework && mIdx < root.editingFramework.module_ids.length - 1
+                                    th: root.th; implicitWidth: 48; implicitHeight: 28; text: "下移"; enabled: root.editingFramework && mIdx < root.editingFramework.module_ids.length - 1
                                     onClicked: {
                                         var next = root.deepClone(root.editingFramework)
                                         var it = next.module_ids.splice(mIdx, 1)[0]
                                         next.module_ids.splice(mIdx + 1, 0, it)
                                         root.editingFramework = next
+                                        root.frameworkDirty = true
                                     }
                                 }
                                 AppButton {
-                                    th: root.th; implicitWidth: 54; implicitHeight: 30; text: "移除"
+                                    th: root.th; implicitWidth: 48; implicitHeight: 28; text: "移除"
                                     onClicked: {
                                         var next = root.deepClone(root.editingFramework)
                                         next.module_ids.splice(mIdx, 1)
                                         root.editingFramework = next
+                                        root.frameworkDirty = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            /* 右栏：标准工序模块库（原地搜索、一键加入流程、原地新建/编辑/删除，无需切页与长下拉） */
+            Card {
+                th: root.th
+                Layout.preferredWidth: 355
+                Layout.fillHeight: true
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: root.th.gapM
+                    spacing: root.th.gapS
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text { Layout.fillWidth: true; text: "标准工序库（" + root.officialModules().length + "）"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: true }
+                        AppButton { th: root.th; primary: true; implicitWidth: 96; implicitHeight: 30; text: "+ 新建工序"; onClicked: root.requestEditModule(null) }
+                    }
+
+                    InputField {
+                        Layout.fillWidth: true; implicitHeight: 34; th: root.th
+                        text: root.moduleSearch
+                        placeholderText: "搜工序名或分组..."
+                        onTextChanged: { root.moduleSearch = text; root.rebuildFilteredModules() }
+                    }
+
+                    ListView {
+                        id: modLibListView
+                        Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 6
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: root.filteredOfficialModules
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        delegate: Rectangle {
+                            width: modLibListView.width - 10
+                            implicitHeight: modItemCol.implicitHeight + 16
+                            radius: 8
+                            color: modRowHover.containsMouse ? root.th.surfaceHover : root.th.surfaceSubtle
+                            border.width: 1
+                            border.color: modRowHover.containsMouse ? root.th.brand : root.th.border
+
+                            MouseArea { id: modRowHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+
+                            ColumnLayout {
+                                id: modItemCol
+                                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 8 }
+                                spacing: 4
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Text { Layout.fillWidth: true; text: modelData.name || ""; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall; font.bold: true; elide: Text.ElideRight }
+                                    Pill { th: root.th; kind: "info"; label: (modelData.steps ? modelData.steps.length : 0) + "步" }
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.moduleStepsSummary(modelData)
+                                    color: root.th.textTertiary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsMicro; elide: Text.ElideRight
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 4
+                                    AppButton {
+                                        th: root.th; primary: true; implicitWidth: 74; implicitHeight: 26; text: "+ 加入流程"
+                                        enabled: !!root.editingFramework
+                                        onClicked: {
+                                            if (!root.editingFramework) return
+                                            var next = root.deepClone(root.editingFramework)
+                                            next.module_ids.push(modelData.id)
+                                            root.editingFramework = next
+                                            root.frameworkDirty = true
+                                        }
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    AppButton { th: root.th; implicitWidth: 48; implicitHeight: 26; text: "编辑"; onClicked: root.requestEditModule(modelData) }
+                                    AppButton {
+                                        th: root.th; implicitWidth: 48; implicitHeight: 26; text: "删除"
+                                        onClicked: {
+                                            if (!root.miApi) return
+                                            var res = root.callApi(root.miApi.deleteOfficialModule(modelData.id))
+                                            if (res.ok) root.toastRequested("已删除工序模块：" + modelData.name)
+                                        }
                                     }
                                 }
                             }
@@ -511,7 +386,7 @@ Item {
             }
         }
 
-        /* ==================== 2: 客户特殊要求 + 效果预览 ==================== */
+        /* ==================== 1: 客户特殊要求（纯净全屏，无假试算与多余开关） ==================== */
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -520,53 +395,55 @@ Item {
             /* 左侧客户列表 */
             Card {
                 th: root.th
-                Layout.preferredWidth: 240
+                Layout.preferredWidth: 250
                 Layout.fillHeight: true
+
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: root.th.gapM
                     spacing: root.th.gapS
-                    Text { text: "客户特殊要求"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: true }
+
+                    Text { text: "客户编码列表"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: true }
                     Text {
                         Layout.fillWidth: true
-                        text: "输入客户编码新建后，在右侧点「+ 添加一条要求」即可"
-                        color: root.th.textTertiary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsMicro
-                        wrapMode: Text.WordWrap
+                        text: "新建 MI 时填了对应客户编码，这里设的要求会自动加上"
+                        color: root.th.textTertiary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsMicro; wrapMode: Text.WordWrap
                     }
+
                     RowLayout {
                         Layout.fillWidth: true; spacing: 6
                         InputField { id: newCustCodeField; Layout.fillWidth: true; implicitHeight: 36; th: root.th; placeholderText: "客户编码(如206)" }
                         AppButton {
-                            th: root.th; implicitWidth: 62; implicitHeight: 36; primary: true; text: "+ 新建"
+                            th: root.th; implicitWidth: 64; implicitHeight: 36; primary: true; text: "+ 新建"
                             onClicked: {
                                 var cc = newCustCodeField.text.trim()
-                                if (!cc || !root.miApi) {
-                                    root.toastRequested("请先输入客户编码")
-                                    return
-                                }
-                                var res = root.callSave(root.miApi.saveCustomerRule(JSON.stringify({
+                                if (!cc || !root.miApi) { root.toastRequested("请先输入客户编码"); return }
+                                var res = root.callApi(root.miApi.saveCustomerRule(JSON.stringify({
                                     id: "", customer_code: cc, customer_label: cc + "客户", rules: []
                                 })))
                                 if (res.ok) {
                                     newCustCodeField.text = ""
+                                    root.customerDirty = false
                                     root.selectedCustomerCode = cc
-                                    root.toastRequested("已新增客户：" + cc)
+                                    root.toastRequested("已新建客户：" + cc)
                                 }
                             }
                         }
                     }
+
                     ListView {
                         id: custListView
                         Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 6
+                        boundsBehavior: Flickable.StopAtBounds
                         model: root.customerRulesList()
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                         delegate: Rectangle {
                             property bool active: root.selectedCustomerCode === modelData.customer_code
                             width: custListView.width - 4; implicitHeight: 46; radius: 8
-                            color: active ? root.th.brandSoft : root.th.surfaceSubtle
+                            color: active ? root.th.brandSoft : (custHover.containsMouse ? root.th.surfaceHover : root.th.surfaceSubtle)
                             border.width: active ? 1.5 : 1
                             border.color: active ? root.th.brand : root.th.border
-                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.selectCustomer(modelData) }
+                            MouseArea { id: custHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.selectCustomer(modelData) }
                             RowLayout {
                                 anchors { fill: parent; leftMargin: 12; rightMargin: 8 }
                                 Text { Layout.fillWidth: true; text: modelData.customer_code + "  " + (modelData.customer_label || ""); color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: active; elide: Text.ElideRight }
@@ -577,271 +454,200 @@ Item {
                 }
             }
 
-            /* 右侧：通俗中文规则卡 + 效果试算 */
-            ColumnLayout {
+            /* 右侧：占满整屏的客户特殊要求卡片列表 */
+            Card {
+                th: root.th
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: root.th.gapM
 
-                Card {
-                    th: root.th
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: root.th.gapM
-                        spacing: root.th.gapM
-                        visible: !!root.editingCustomer
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: root.th.gapL
+                    spacing: root.th.gapM
+                    visible: !!root.editingCustomer
 
-                        RowLayout {
-                            Layout.fillWidth: true; spacing: root.th.gapS
-                            Text {
-                                text: "客户「" + (root.editingCustomer ? root.editingCustomer.customer_code : "") + "」的特殊要求"
-                                color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: true
-                            }
-                            InputField {
-                                Layout.preferredWidth: 160; implicitHeight: 34; th: root.th
-                                text: root.editingCustomer ? (root.editingCustomer.customer_label || "") : ""
-                                placeholderText: "客户简称"
-                                onEditingFinished: if (root.editingCustomer) { var n = root.deepClone(root.editingCustomer); n.customer_label = text; root.editingCustomer = n }
-                            }
-                            Item { Layout.fillWidth: true }
-                            AppButton {
-                                th: root.th; implicitWidth: 118; implicitHeight: 34; text: "+ 添加一条要求"
-                                onClicked: {
-                                    var n = root.deepClone(root.editingCustomer)
-                                    var anchors = root.anchorOptions(false)
-                                    var firstAnchor = anchors.length > 0 ? anchors[0].key : "enig"
-                                    n.rules.push({ uid: "", action: "append_note", anchor_key: firstAnchor, position: "after", module_id: "", target_field: "remark", text_payload: "" })
-                                    root.editingCustomer = n
-                                }
-                            }
-                            AppButton {
-                                th: root.th; implicitWidth: 84; implicitHeight: 34; text: "删除客户"
-                                onClicked: {
-                                    if (!root.miApi || !root.editingCustomer) return
-                                    var res = root.callSave(root.miApi.deleteCustomerRule(root.editingCustomer.customer_code))
-                                    if (res.ok) { root.selectedCustomerCode = ""; root.editingCustomer = null; root.toastRequested("已删除该客户特殊要求") }
-                                }
-                            }
-                            AppButton {
-                                th: root.th; primary: true; implicitWidth: 96; implicitHeight: 34; text: "保存修改"
-                                onClicked: {
-                                    if (!root.miApi || !root.editingCustomer) return
-                                    var res = root.callSave(root.miApi.saveCustomerRule(JSON.stringify(root.editingCustomer)))
-                                    if (res.ok) root.toastRequested("已保存客户「" + root.editingCustomer.customer_code + "」的特殊要求")
-                                }
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: root.th.gapS
+                        Text {
+                            text: "客户「" + (root.editingCustomer ? root.editingCustomer.customer_code : "") + "」的特殊要求"
+                            color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsSection; font.bold: true
+                        }
+                        InputField {
+                            Layout.preferredWidth: 160; implicitHeight: 34; th: root.th
+                            text: root.editingCustomer ? (root.editingCustomer.customer_label || "") : ""
+                            placeholderText: "客户简称"
+                            onEditingFinished: if (root.editingCustomer) { var n = root.deepClone(root.editingCustomer); n.customer_label = text; root.editingCustomer = n; root.customerDirty = true }
+                        }
+                        Pill { visible: root.customerDirty; th: root.th; kind: "warn"; label: "待保存" }
+                        Item { Layout.fillWidth: true }
+                        AppButton {
+                            th: root.th; implicitWidth: 120; implicitHeight: 34; text: "+ 添加一条要求"
+                            onClicked: {
+                                var n = root.deepClone(root.editingCustomer)
+                                var anchors = root.anchorOptions()
+                                var firstAnchor = anchors.length > 0 ? anchors[0].key : "enig"
+                                n.rules.push({ uid: "", action: "append_note", anchor_key: firstAnchor, position: "after", module_id: "", target_field: "remark", text_payload: "" })
+                                root.editingCustomer = n
+                                root.customerDirty = true
                             }
                         }
-
-                        ListView {
-                            id: ruleActionsList
-                            Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 8
-                            model: root.editingCustomer ? root.editingCustomer.rules : []
-                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                            delegate: Rectangle {
-                                property int rIdx: index
-                                property var anchorList: root.anchorOptions(false)
-                                width: ruleActionsList.width - 8
-                                implicitHeight: ruleCardCol.implicitHeight + 20
-                                radius: 10
-                                color: root.th.surfaceSubtle
-                                border.width: 1
-                                border.color: root.th.border
-
-                                ColumnLayout {
-                                    id: ruleCardCol
-                                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
-                                    spacing: 8
-
-                                    /* 第 1 行：针对哪道工序 + 要做什么 + 删除 */
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 8
-
-                                        Text { text: "针对工序："; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall }
-                                        MiComboBox {
-                                            th: root.th
-                                            Layout.preferredWidth: 168
-                                            model: anchorList
-                                            textRole: "label"
-                                            currentIndex: root.findIndexByKey(anchorList, modelData.anchor_key)
-                                            onActivated: {
-                                                if (anchorList[currentIndex]) {
-                                                    var n = root.deepClone(root.editingCustomer)
-                                                    n.rules[rIdx].anchor_key = anchorList[currentIndex].key
-                                                    root.editingCustomer = n
-                                                }
-                                            }
-                                        }
-
-                                        Text { text: "执行操作："; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall }
-                                        MiComboBox {
-                                            th: root.th
-                                            Layout.preferredWidth: 186
-                                            model: root.ruleActionOptions
-                                            textRole: "label"
-                                            currentIndex: root.findIndexByKey(root.ruleActionOptions, modelData.action)
-                                            onActivated: {
-                                                var act = root.ruleActionOptions[currentIndex]
-                                                if (!act) return
-                                                var n = root.deepClone(root.editingCustomer)
-                                                n.rules[rIdx].action = act.key
-                                                if (act.key === "insert_module" && !n.rules[rIdx].module_id && root.officialModules().length > 0)
-                                                    n.rules[rIdx].module_id = root.officialModules()[0].id
-                                                root.editingCustomer = n
-                                            }
-                                        }
-
-                                        Item { Layout.fillWidth: true }
-                                        AppButton {
-                                            th: root.th; implicitWidth: 68; implicitHeight: 32; text: "删这条"
-                                            onClicked: { var n = root.deepClone(root.editingCustomer); n.rules.splice(rIdx, 1); root.editingCustomer = n }
-                                        }
-                                    }
-
-                                    /* 第 2 行：根据所选动作显示直白的中文配置 */
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 8
-
-                                        Text {
-                                            visible: modelData.action === "insert_module"
-                                            text: "插入位置："; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall
-                                        }
-                                        MiComboBox {
-                                            th: root.th
-                                            visible: modelData.action === "insert_module"
-                                            Layout.preferredWidth: 156
-                                            model: root.positionOptions
-                                            textRole: "label"
-                                            currentIndex: root.findIndexByKey(root.positionOptions, modelData.position || "after")
-                                            onActivated: {
-                                                var pos = root.positionOptions[currentIndex]
-                                                if (pos) {
-                                                    var n = root.deepClone(root.editingCustomer)
-                                                    n.rules[rIdx].position = pos.key
-                                                    root.editingCustomer = n
-                                                }
-                                            }
-                                        }
-                                        Text {
-                                            visible: modelData.action === "insert_module"
-                                            text: "插入工序："; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall
-                                        }
-                                        MiComboBox {
-                                            th: root.th
-                                            visible: modelData.action === "insert_module"
-                                            Layout.fillWidth: true
-                                            model: root.officialModules()
-                                            textRole: "name"
-                                            currentIndex: {
-                                                var ms = root.officialModules()
-                                                for (var i = 0; i < ms.length; i++) if (ms[i].id === modelData.module_id) return i
-                                                return 0
-                                            }
-                                            onActivated: {
-                                                var ms = root.officialModules()
-                                                if (ms[currentIndex]) {
-                                                    var n = root.deepClone(root.editingCustomer)
-                                                    n.rules[rIdx].module_id = ms[currentIndex].id
-                                                    root.editingCustomer = n
-                                                }
-                                            }
-                                        }
-
-                                        Text {
-                                            visible: modelData.action !== "insert_module"
-                                            text: "写入位置："; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall
-                                        }
-                                        MiComboBox {
-                                            th: root.th
-                                            visible: modelData.action !== "insert_module"
-                                            Layout.preferredWidth: 132
-                                            model: root.targetFieldOptions
-                                            textRole: "label"
-                                            currentIndex: root.findIndexByKey(root.targetFieldOptions, modelData.target_field || "remark")
-                                            onActivated: {
-                                                var tf = root.targetFieldOptions[currentIndex]
-                                                if (tf) {
-                                                    var n = root.deepClone(root.editingCustomer)
-                                                    n.rules[rIdx].target_field = tf.key
-                                                    root.editingCustomer = n
-                                                }
-                                            }
-                                        }
-                                        Text {
-                                            visible: modelData.action !== "insert_module"
-                                            text: "内容："; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall
-                                        }
-                                        InputField {
-                                            visible: modelData.action !== "insert_module"
-                                            Layout.fillWidth: true; implicitHeight: 36; th: root.th
-                                            text: modelData.text_payload || ""; placeholderText: "填写要提醒或替换的文字（如：206客户发鼎盛）"
-                                            onEditingFinished: { var n = root.deepClone(root.editingCustomer); n.rules[rIdx].text_payload = text; root.editingCustomer = n }
-                                        }
-                                    }
-                                }
+                        AppButton {
+                            th: root.th; implicitWidth: 84; implicitHeight: 34; text: "删除客户"
+                            onClicked: {
+                                if (!root.miApi || !root.editingCustomer) return
+                                var res = root.callApi(root.miApi.deleteCustomerRule(root.editingCustomer.customer_code))
+                                if (res.ok) { root.selectedCustomerCode = ""; root.editingCustomer = null; root.customerDirty = false; root.toastRequested("已删除该客户") }
+                            }
+                        }
+                        AppButton {
+                            th: root.th; primary: true; implicitWidth: 96; implicitHeight: 34; text: "保存修改"
+                            onClicked: {
+                                if (!root.miApi || !root.editingCustomer) return
+                                var res = root.callApi(root.miApi.saveCustomerRule(JSON.stringify(root.editingCustomer)))
+                                if (res.ok) { root.customerDirty = false; root.toastRequested("已保存客户「" + root.editingCustomer.customer_code + "」的特殊要求") }
                             }
                         }
                     }
-                }
 
-                /* 效果试算预览卡片 */
-                Card {
-                    th: root.th
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 205
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: root.th.gapM
-                        spacing: root.th.gapS
+                    ListView {
+                        id: ruleActionsList
+                        Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 10
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: root.editingCustomer ? root.editingCustomer.rules : []
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                        RowLayout {
-                            Layout.fillWidth: true; spacing: root.th.gapS
-                            Text { text: "生成效果检查"; color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: true }
-                            MiComboBox {
-                                id: previewBoardCombo; th: root.th; Layout.preferredWidth: 132; implicitHeight: 32
-                                model: root.boardTypeNamesForPreview()
-                            }
-                            InputField { id: previewCustField; Layout.preferredWidth: 100; implicitHeight: 32; th: root.th; text: root.selectedCustomerCode; placeholderText: "客户编码" }
-                            ToggleField { id: previewPiCheck; th: root.th; valueText: "带PI"; checked: true }
-                            ToggleField { id: previewEmiCheck; th: root.th; valueText: "电磁膜×2"; checked: true }
-                            ToggleField { id: previewSteelCheck; th: root.th; valueText: "钢片"; checked: false }
-                            ToggleField { id: previewTapeCheck; th: root.th; valueText: "双面胶"; checked: false }
-                            Item { Layout.fillWidth: true }
-                            AppButton { th: root.th; primary: true; implicitWidth: 104; implicitHeight: 32; text: "查看效果"; onClicked: root.runPreview() }
-                        }
+                        delegate: Rectangle {
+                            property int rIdx: index
+                            width: ruleActionsList.width - 10
+                            implicitHeight: ruleCardCol.implicitHeight + 24
+                            radius: 10
+                            color: root.th.surfaceSubtle
+                            border.width: 1
+                            border.color: root.th.border
 
-                        Text {
-                            Layout.fillWidth: true
-                            text: (root.previewFallback ? "【未找到专属模板，已自动使用通用基础流程】 " : "") +
-                                  (root.previewLog.length > 0 ? ("已自动生效：" + root.previewLog.join("；")) : "选好左侧条件后点「查看效果」，可立刻预览生成的完整工序顺序")
-                            color: root.previewFallback ? root.th.warnFg : root.th.infoFg
-                            font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption
-                            elide: Text.ElideRight
-                        }
+                            ColumnLayout {
+                                id: ruleCardCol
+                                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+                                spacing: 10
 
-                        Flickable {
-                            Layout.fillWidth: true; Layout.fillHeight: true
-                            contentWidth: width; contentHeight: previewText.implicitHeight
-                            clip: true
-                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                            Text {
-                                id: previewText
-                                width: parent.width
-                                wrapMode: Text.WordWrap
-                                color: root.th.textSecondary
-                                font.family: root.th.fontFamily
-                                font.pixelSize: root.th.fsBodySmall
-                                text: {
-                                    var lines = []
-                                    for (var i = 0; i < root.previewSteps.length; i++) {
-                                        var s = root.previewSteps[i]
-                                        var mark = s.is_customer_highlight ? " ★" : ""
-                                        lines.push(s.seq_no + ". " + s.name + (s.remark ? (" [" + s.remark + "]") : "") + mark)
+                                /* 第 1 行：针对哪道工序 + 执行什么操作 */
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 8
+                                    Text { text: "针对工序："; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall }
+                                    MiSelect {
+                                        th: root.th
+                                        Layout.preferredWidth: 180
+                                        popupMinWidth: 220
+                                        model: root.anchorOptions()
+                                        textRole: "label"
+                                        valueRole: "key"
+                                        currentValue: modelData.anchor_key || ""
+                                        onSelected: {
+                                            var n = root.deepClone(root.editingCustomer)
+                                            n.rules[rIdx].anchor_key = value
+                                            root.editingCustomer = n
+                                            root.customerDirty = true
+                                        }
                                     }
-                                    return lines.join("   →   ")
+
+                                    Text { text: "要做什么："; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall }
+                                    MiSelect {
+                                        th: root.th
+                                        Layout.preferredWidth: 196
+                                        model: root.ruleActionOptions
+                                        textRole: "label"
+                                        valueRole: "key"
+                                        currentValue: modelData.action || "append_note"
+                                        onSelected: {
+                                            var n = root.deepClone(root.editingCustomer)
+                                            n.rules[rIdx].action = value
+                                            if (value === "insert_module" && !n.rules[rIdx].module_id && root.officialModules().length > 0)
+                                                n.rules[rIdx].module_id = root.officialModules()[0].id
+                                            root.editingCustomer = n
+                                            root.customerDirty = true
+                                        }
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+                                    AppButton {
+                                        th: root.th; implicitWidth: 68; implicitHeight: 32; text: "删这条"
+                                        onClicked: {
+                                            var n = root.deepClone(root.editingCustomer)
+                                            n.rules.splice(rIdx, 1)
+                                            root.editingCustomer = n
+                                            root.customerDirty = true
+                                        }
+                                    }
+                                }
+
+                                /* 第 2 行：具体内容或插入工序 */
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 8
+
+                                    Text { visible: modelData.action === "insert_module"; text: "插在哪儿："; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall }
+                                    MiSelect {
+                                        th: root.th
+                                        visible: modelData.action === "insert_module"
+                                        Layout.preferredWidth: 168
+                                        model: root.positionOptions
+                                        textRole: "label"
+                                        valueRole: "key"
+                                        currentValue: modelData.position || "after"
+                                        onSelected: {
+                                            var n = root.deepClone(root.editingCustomer)
+                                            n.rules[rIdx].position = value
+                                            root.editingCustomer = n
+                                            root.customerDirty = true
+                                        }
+                                    }
+                                    Text { visible: modelData.action === "insert_module"; text: "插入工序："; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall }
+                                    MiSelect {
+                                        th: root.th
+                                        visible: modelData.action === "insert_module"
+                                        Layout.fillWidth: true
+                                        popupMinWidth: 240
+                                        model: root.officialModules()
+                                        textRole: "name"
+                                        valueRole: "id"
+                                        currentValue: modelData.module_id || ""
+                                        onSelected: {
+                                            var n = root.deepClone(root.editingCustomer)
+                                            n.rules[rIdx].module_id = value
+                                            root.editingCustomer = n
+                                            root.customerDirty = true
+                                        }
+                                    }
+
+                                    Text { visible: modelData.action !== "insert_module"; text: "写入位置："; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall }
+                                    MiSelect {
+                                        th: root.th
+                                        visible: modelData.action !== "insert_module"
+                                        Layout.preferredWidth: 140
+                                        model: root.targetFieldOptions
+                                        textRole: "label"
+                                        valueRole: "key"
+                                        currentValue: modelData.target_field || "remark"
+                                        onSelected: {
+                                            var n = root.deepClone(root.editingCustomer)
+                                            n.rules[rIdx].target_field = value
+                                            root.editingCustomer = n
+                                            root.customerDirty = true
+                                        }
+                                    }
+                                    Text { visible: modelData.action !== "insert_module"; text: "内容："; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall }
+                                    InputField {
+                                        visible: modelData.action !== "insert_module"
+                                        Layout.fillWidth: true; implicitHeight: 36; th: root.th
+                                        text: modelData.text_payload || ""; placeholderText: "填写要提醒或改写的具体文字（如：206客户发鼎盛）"
+                                        onEditingFinished: {
+                                            if (text !== (modelData.text_payload || "")) {
+                                                var n = root.deepClone(root.editingCustomer)
+                                                n.rules[rIdx].text_payload = text
+                                                root.editingCustomer = n
+                                                root.customerDirty = true
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

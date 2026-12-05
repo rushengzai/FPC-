@@ -370,7 +370,7 @@ Item {
                                     Text { text: "加工朝向（可手填或右选字典）"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
                                     Text { text: "操作"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
 
-                                    MiComboBox {
+                                    MiSelect {
                                         th: root.th
                                         Layout.preferredWidth: 108
                                         editable: true
@@ -379,7 +379,7 @@ Item {
                                         onCommitted: if (value !== (modelData.op_type || "")) root.updateThirdStepField(sIdx, "op_type", value)
                                     }
 
-                                    MiComboBox {
+                                    MiSelect {
                                         th: root.th
                                         Layout.fillWidth: true
                                         editable: true
@@ -388,7 +388,7 @@ Item {
                                         onCommitted: if (value !== (modelData.file_or_mold || "")) root.updateThirdStepField(sIdx, "file_or_mold", value)
                                     }
 
-                                    MiComboBox {
+                                    MiSelect {
                                         th: root.th
                                         Layout.fillWidth: true
                                         editable: true

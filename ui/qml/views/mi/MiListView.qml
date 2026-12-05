@@ -131,16 +131,17 @@ Item {
                     th: root.th
                     text: root.searchKeyword
                     placeholderText: "按生产型号、客户编码或客户名称搜索..."
-                    onTextChanged: root.requestRefresh(text, boardFilterCombo.currentIndex <= 0 ? "" : boardFilterCombo.currentText)
+                    onTextChanged: root.requestRefresh(text, boardFilterCombo.currentIndex <= 0 ? "" : boardFilterCombo.resolvedText())
                 }
 
-                MiComboBox {
+                MiSelect {
                     id: boardFilterCombo
                     th: root.th
                     Layout.preferredWidth: 168
                     implicitHeight: 36
                     model: root.boardTypeOptions()
-                    onActivated: root.requestRefresh(keywordInput.text, currentIndex <= 0 ? "" : currentText)
+                    currentIndex: 0
+                    onSelected: root.requestRefresh(keywordInput.text, index <= 0 ? "" : text)
                 }
 
                 Text {

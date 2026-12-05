@@ -383,7 +383,7 @@ Item {
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 3
                                     Text { text: "客户级别"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                                    MiComboBox {
+                                    MiSelect {
                                         th: root.th
                                         Layout.fillWidth: true
                                         editable: true
@@ -395,7 +395,7 @@ Item {
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 3
                                     Text { text: "样品 / 量产"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                                    MiComboBox {
+                                    MiSelect {
                                         th: root.th
                                         Layout.fillWidth: true
                                         editable: true
@@ -407,7 +407,7 @@ Item {
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 3
                                     Text { text: "首批 / 返单"; color: root.th.textSecondary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption }
-                                    MiComboBox {
+                                    MiSelect {
                                         th: root.th
                                         Layout.fillWidth: true
                                         editable: true
