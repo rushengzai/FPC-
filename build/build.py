@@ -101,7 +101,7 @@ def collect_env_info(log: BuildLog) -> None:
         from importlib import metadata  # Python 3.8+
     except Exception:
         metadata = None
-    for name in ("PyInstaller", "PySide2", "shiboken2", "ezdxf", "gerbonara", "matplotlib", "numpy"):
+    for name in ("PyInstaller", "PySide2", "shiboken2", "ezdxf", "gerbonara", "matplotlib", "numpy", "openpyxl"):
         version_text = "未安装"
         if metadata is not None:
             try:
@@ -208,6 +208,11 @@ REQUIRED_GREEN_FILES = (
     VERSION_JSON_NAME,
     "ui/qml/Main.qml",
     "ui/qml/Theme.qml",
+    "ui/qml/views/IntroDialog.qml",
+    "ui/qml/views/MiPage.qml",
+    "ui/qml/views/mi/MiShared.js",
+    "ui/qml/views/mi/MiAlignUtil.js",
+    "PySide2/qml/Qt/labs/settings/qmldir",
     "assets/app.ico",
 )
 FORBIDDEN_GREEN_NAMES = (
@@ -260,6 +265,7 @@ def write_installer_launcher(log: BuildLog) -> Path:
     """生成绕过受限系统 TEMP 的安装启动脚本。"""
     target = INSTALLER_DIR / INSTALLER_LAUNCHER_NAME
     content = r'''@echo off
+chcp 65001 >nul
 setlocal
 set "BASE=%~dp0"
 set "TEMP=%BASE%_installer_tmp"
@@ -269,14 +275,15 @@ if not exist "%TEMP%\." (
   echo 无法创建安装临时目录：%TEMP%
   exit /b 1
 )
-for /f "delims=" %%F in ('dir /b /a-d /o:-n "%BASE%FPC工程自检工具_安装_*.exe" 2^>nul') do (
-  start "" "%BASE%%%F"
+set "PACKAGE=%BASE%FPC工程自检工具_安装_v@VERSION@.exe"
+if exist "%PACKAGE%" (
+  start "" "%PACKAGE%"
   exit /b 0
 )
-echo 未找到安装包：%BASE%FPC工程自检工具_安装_*.exe
+echo 未找到安装包：%PACKAGE%
 exit /b 1
 '''
-    target.write_text(content, encoding="utf-8")
+    target.write_text(content.replace("@VERSION@", VERSION), encoding="utf-8")
     log.write("[installer] 已生成临时目录兼容启动脚本 %s" % target)
     return target
 

@@ -12,7 +12,7 @@ a = Analysis(
     binaries=[],
     datas=[('assets', 'assets')],
     hiddenimports=['PySide2.QtQml', 'PySide2.QtQuick', 'PySide2.QtQuickControls2',
-                   'openpyxl', 'sqlite3'],
+                   'openpyxl', 'et_xmlfile', 'sqlite3'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

@@ -33,6 +33,31 @@ def _make_valid_green(base: Path) -> Path:
 
 
 class TestBuildSmoke(unittest.TestCase):
+    def test_release_version_and_mi_resources(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertEqual(BUILD.VERSION, "1.1.0")
+        self.assertIn("**%s**" % BUILD.VERSION, readme.splitlines()[2])
+        required = {"ui/qml/views/IntroDialog.qml", "ui/qml/views/MiPage.qml",
+                    "ui/qml/views/mi/MiShared.js", "ui/qml/views/mi/MiAlignUtil.js",
+                    "PySide2/qml/Qt/labs/settings/qmldir"}
+        self.assertTrue(required.issubset(BUILD.REQUIRED_GREEN_FILES))
+
+    def test_upgrade_scope_and_original_user_migration(self):
+        script = (ROOT / "build" / "installer.iss").read_text(encoding="utf-8-sig")
+        guid = "{8F3A2C4E-7B1D-4E5A-9C2F-6D8B4A1E5F73}"
+        for contract in ('#define MyAppId "{%s"' % guid, "AppId={#MyAppId}",
+                         "UsePreviousAppDir=yes", "UsePreviousTasks=yes", "PrivilegesRequired=admin",
+                         "AppMutex=FPCInspectMutex", "InitializeSetup", "StopRunningApp", "PrepareToInstall",
+                         "CurStepChanged", "ExecAsOriginalUser", "Uninstall\\" + guid + "_is1",
+                         "'DesktopDirectory'',''Programs'", "MyAppName}.lnk", "--background"):
+            self.assertIn(contract, script)
+        deletes = script.split("[InstallDelete]", 1)[1].split("\n[", 1)[0]
+        entries = [line for line in deletes.splitlines() if line.startswith("Type:")]
+        expected = [r"ui\qml", r"_internal\ui\qml", "_internal", "assets", "PySide2", "version.json"]
+        self.assertEqual([entry.split('"')[1] for entry in entries], ["{app}\\" + name for name in expected])
+        self.assertTrue(all("Check: UpgradingMachineInstall" in entry for entry in entries))
+        self.assertNotIn("DelTree(", script)
+
     def test_installer_run_entry_uses_runasoriginaluser(self):
         script = (ROOT / "build" / "installer.iss").read_text(encoding="utf-8-sig")
         run_section = script.split("[Run]", 1)[1].split("\n[", 1)[0]
