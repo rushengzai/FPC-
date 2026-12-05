@@ -58,31 +58,35 @@ class TestBuildSmoke(unittest.TestCase):
         self.assertTrue(all("Check: UpgradingMachineInstall" in entry for entry in entries))
         self.assertNotIn("DelTree(", script)
 
-    def test_installer_run_entry_uses_runasoriginaluser(self):
+    def test_installer_launches_as_original_user_from_app_directory(self):
         script = (ROOT / "build" / "installer.iss").read_text(encoding="utf-8-sig")
         run_section = script.split("[Run]", 1)[1].split("\n[", 1)[0]
         app_entry, = (line for line in run_section.splitlines()
                       if line.startswith('Filename:') and "{#MyAppExeName}" in line)
         flags = app_entry.split("Flags:", 1)[1].split()
+        self.assertIn('WorkingDir: "{app}"', [field.strip() for field in app_entry.split(";")])
         self.assertIn("runasoriginaluser", flags)
 
-    def test_upgrade_checks_native_desktop_sid_and_restricts_admin_migration(self):
+    def test_upgrade_uses_original_desktop_account_without_creating_a_token(self):
         script = (ROOT / "build" / "installer.iss").read_text(encoding="utf-8-sig")
-        self.assertNotIn("Get-WmiObject", script)
-        self.assertNotIn("exit 45", script)
+        for obsolete in ("Get-WmiObject", "exit 45", "exit 47", "SaferCreateLevel",
+                         "CreateRestrictedToken", "CreateProcessAsUser", "RunFiltered"):
+            self.assertNotIn(obsolete, script)
         self.assertIn("if EqualSid(LeftSid, RightSid) then Result := 0 else Result := 40", script)
         init = script.split("function InitializeSetup(): Boolean;", 1)[1].split("\nend;", 1)[0]
         self.assertLess(init.index("DesktopAccountStatus()"), init.index("StopRunningApp()"))
         worker = script.split("function RunAsDesktopUser(", 1)[1].split("\nend;", 1)[0]
-        self.assertLess(worker.index("exit 47"), worker.index("$hkcu="))
-        self.assertIn("if Code = 47 then Result := RunFiltered(App, Params)", worker)
-        self.assertNotIn("SaferCreateLevel", script)
-        token = script.split("function FilterDesktopToken(", 1)[1].split("\nend;", 1)[0]
-        self.assertIn("S-1-5-32-544", token)
-        self.assertIn("CreateRestrictedToken(Source, 1, 1, AdminGroup, 0, 0, 0, 0, Token)", token)
-        restricted = script.split("function RunFiltered(", 1)[1].split("\nend;", 1)[0]
-        for check in ("FilterDesktopToken(Token)", "LimitIntegrityToMedium(Token)"):
-            self.assertLess(restricted.index(check), restricted.index("CreateProcessAsUser(Token,"))
+        self.assertIn("ExecAsOriginalUser(App, Params,", worker)
+        self.assertIn("ewWaitUntilTerminated, Code) then\n    Result := Code", worker)
+
+    def test_admin_migration_cleans_only_the_standard_install_without_running_its_uninstaller(self):
+        script = (ROOT / "build" / "installer.iss").read_text(encoding="utf-8-sig")
+        migration = script.split("function UninstallLegacyPerUserInstall()", 1)[1].split("\nend;", 1)[0]
+        checks = ("$standard=$path.TrimEnd", "$admin=$who.IsInRole(",
+                  "if ($admin -and !$standard) {exit 43}", "if (!$admin -and [IO.File]::Exists($exe))",
+                  "[Diagnostics.Process]::Start($info)", "if ($standard) {", "RemovePackageTree $folder")
+        positions = [migration.index(check) for check in checks]
+        self.assertEqual(positions, sorted(positions))
 
     def test_legacy_uninstaller_waits_for_completion_before_standard_fallback(self):
         script = (ROOT / "build" / "installer.iss").read_text(encoding="utf-8-sig")

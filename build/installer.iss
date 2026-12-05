@@ -61,7 +61,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 
 [Run]
 Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden skipifdoesntexist
-Filename: "{app}\{#MyAppExeName}"; Description: "立即运行 {#MyAppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "立即运行 {#MyAppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 { 开机自启项由程序写入 HKCU\Software\Microsoft\Windows\CurrentVersion\Run
@@ -76,19 +76,6 @@ const
 var
   HadAutostartBeforeUpgrade, MachineUpgrade, UserMigrationDone: Boolean;
 
-type
-  TProcessHandles = record
-    Process, Thread: THandle;
-    ProcessId, ThreadId: DWORD;
-  end;
-  TSidLabel = record
-    Sid, Attributes: NativeUInt;
-  end;
-  TStartupBuffer = record
-    Size: DWORD;
-    Fields: array[0..24] of DWORD;
-  end;
-
 function ShellWindow(): HWND; external 'GetShellWindow@user32.dll stdcall';
 function WindowProcess(Window: HWND; var Pid: DWORD): DWORD; external 'GetWindowThreadProcessId@user32.dll stdcall';
 function OpenProcess(Access: DWORD; Inherit: BOOL; Pid: DWORD): THandle; external 'OpenProcess@kernel32.dll stdcall';
@@ -101,9 +88,7 @@ function GetTokenInformation(Token: THandle; Kind: DWORD; Buffer: NativeUInt; Si
 function LocalAlloc(Flags: UINT; Bytes: NativeUInt): NativeUInt; external 'LocalAlloc@kernel32.dll stdcall';
 function LocalFree(Buffer: NativeUInt): NativeUInt; external 'LocalFree@kernel32.dll stdcall';
 procedure ReadPointer(var Value: NativeUInt; Source, Size: NativeUInt); external 'RtlMoveMemory@kernel32.dll stdcall';
-procedure ReadDword(var Value: DWORD; Source, Size: NativeUInt); external 'RtlMoveMemory@kernel32.dll stdcall';
 function EqualSid(Left, Right: NativeUInt): BOOL; external 'EqualSid@advapi32.dll stdcall';
-function GetSidSubAuthority(Sid: NativeUInt; Index: DWORD): NativeUInt; external 'GetSidSubAuthority@advapi32.dll stdcall';
 
 function TokenInfoBuffer(Token: THandle; Kind: DWORD): NativeUInt;
 var
@@ -205,94 +190,6 @@ begin
   Result := Result + '))';
 end;
 
-function CreateRestrictedToken(Source: THandle; Flags, DisableCount: DWORD; var DisableGroup: TSidLabel;
-  DeleteCount: DWORD; DeletePrivileges: NativeUInt; RestrictCount: DWORD; RestrictSids: NativeUInt;
-  var Token: THandle): BOOL; external 'CreateRestrictedToken@advapi32.dll stdcall';
-function ConvertStringSidToSid(Sid: String; var Buffer: NativeUInt): BOOL; external 'ConvertStringSidToSidW@advapi32.dll stdcall';
-function GetLengthSid(Sid: NativeUInt): DWORD; external 'GetLengthSid@advapi32.dll stdcall';
-function SetTokenLabel(Token: THandle; Kind: DWORD; var LabelInfo: TSidLabel; Bytes: DWORD): BOOL; external 'SetTokenInformation@advapi32.dll stdcall';
-function CreateProcessAsUser(Token: THandle; App, Cmd: String; ProcessAttr, ThreadAttr: NativeUInt;
-  Inherit: BOOL; Flags: DWORD; Env: NativeUInt; Dir: String; var Startup: TStartupBuffer;
-  var Handles: TProcessHandles): BOOL; external 'CreateProcessAsUserW@advapi32.dll stdcall';
-function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD; external 'WaitForSingleObject@kernel32.dll stdcall';
-function GetExitCodeProcess(Handle: THandle; var Code: DWORD): BOOL; external 'GetExitCodeProcess@kernel32.dll stdcall';
-
-function LimitIntegrityToMedium(Token: THandle): Boolean;
-var
-  Info, Sid: NativeUInt;
-  Rid: DWORD;
-  LabelInfo: TSidLabel;
-begin
-  Result := False;
-  Info := TokenInfoBuffer(Token, 25); { TokenIntegrityLevel }
-  if Info = 0 then Exit;
-  try
-    ReadPointer(Sid, Info, SizeOf(Sid));
-    ReadDword(Rid, GetSidSubAuthority(Sid, 0), SizeOf(Rid));
-  finally
-    LocalFree(Info);
-  end;
-  if Rid <= $2000 then begin
-    Result := True;
-    Exit;
-  end;
-  if not ConvertStringSidToSid('S-1-16-8192', LabelInfo.Sid) then Exit;
-  try
-    LabelInfo.Attributes := $20; { SE_GROUP_INTEGRITY }
-    Result := SetTokenLabel(Token, 25, LabelInfo, SizeOf(LabelInfo) + GetLengthSid(LabelInfo.Sid));
-  finally
-    LocalFree(LabelInfo.Sid);
-  end;
-end;
-
-{ 禁用管理员组和额外特权，不添加限制 SID，以保留用户本人的 TEMP、HKCU 和程序目录访问权。 }
-function FilterDesktopToken(var Token: THandle): Boolean;
-var
-  Source: THandle;
-  AdminGroup: TSidLabel;
-begin
-  Result := False;
-  { 新令牌句柄继承访问掩码，降低完整性及创建进程也需要 ADJUST_DEFAULT 和 ASSIGN_PRIMARY。 }
-  if not OpenProcessToken(CurrentProcess(), $008B, Source) then Exit;
-  try
-    if not ConvertStringSidToSid('S-1-5-32-544', AdminGroup.Sid) then Exit;
-    try
-      AdminGroup.Attributes := 0;
-      Result := CreateRestrictedToken(Source, 1, 1, AdminGroup, 0, 0, 0, 0, Token); { DISABLE_MAX_PRIVILEGE }
-    finally
-      LocalFree(AdminGroup.Sid);
-    end;
-  finally
-    CloseHandle(Source);
-  end;
-end;
-
-function RunFiltered(const App, Params: String): Integer;
-var
-  Token: THandle;
-  Handles: TProcessHandles;
-  Startup: TStartupBuffer;
-  Code: DWORD;
-begin
-  Result := 41;
-  if not FilterDesktopToken(Token) then Exit;
-  try
-    if not LimitIntegrityToMedium(Token) then Exit;
-    if SizeOf(Token) = 4 then Startup.Size := 68 else Startup.Size := 104;
-    if not CreateProcessAsUser(Token, App, '"' + App + '" ' + Params, 0, 0, False,
-         $08000000, 0, ExpandConstant('{sys}'), Startup, Handles) then Exit;
-    CloseHandle(Handles.Thread);
-    try
-      if WaitForSingleObject(Handles.Process, $FFFFFFFF) = 0 then
-        if GetExitCodeProcess(Handles.Process, Code) then Result := Integer(Code);
-    finally
-      CloseHandle(Handles.Process);
-    end;
-  finally
-    CloseHandle(Token);
-  end;
-end;
-
 function RunAsDesktopUser(const Body: String): Integer;
 var
   Params, App: String;
@@ -301,18 +198,12 @@ begin
   App := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
   Params := '-NoLogo -NoProfile -NonInteractive -Command "' +
     '$ErrorActionPreference=''Stop''; try { ' +
-    '$id=[Security.Principal.WindowsIdentity]::GetCurrent(); ' +
-    '$who=New-Object Security.Principal.WindowsPrincipal($id); ' +
-    'if ($who.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {exit 47}; ' +
     '$hkcu=[Microsoft.Win32.Registry]::CurrentUser; ' +
     '$run=' + PSString(AutostartRunKey) + '; $name=' + PSString(AutostartValueName) + '; ' +
     Body + '; exit 0 } catch {exit 41}"';
   Result := 41;
-  if ExecAsOriginalUser(App, Params, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code) then begin
+  if ExecAsOriginalUser(App, Params, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code) then
     Result := Code;
-    { UAC 没有提供普通令牌时，首个进程在读取 HKCU 之前即返回 47。 }
-    if Code = 47 then Result := RunFiltered(App, Params);
-  end;
   Log(Format('原用户操作退出码：%d', [Result]));
 end;
 
@@ -396,9 +287,14 @@ begin
         '$end=$exe.IndexOf([char]34,1); if ($end -lt 2) {exit 42}; $exe=$exe.Substring(1,$end-1) }; ' +
       'if (![IO.Path]::IsPathRooted($exe) -or [IO.Path]::GetFileName($exe) -notmatch ''^unins[0-9]+\.exe$'' ' +
         '-or [IO.Path]::GetDirectoryName($exe) -ine $path.TrimEnd([char]92)) {exit 42}; ' +
-      '$standard=$path.TrimEnd([char]92) -ieq $dir; CheckAncestors $path; ' +
+      '$standard=$path.TrimEnd([char]92) -ieq $dir; ' +
+      { 内置 Administrator 可能仍有管理员权限，此时只清理已知目录，不执行用户注册的卸载器。 }
+      '$id=[Security.Principal.WindowsIdentity]::GetCurrent(); ' +
+      '$who=New-Object Security.Principal.WindowsPrincipal($id); ' +
+      '$admin=$who.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); ' +
+      'if ($admin -and !$standard) {exit 43}; CheckAncestors $path; ' +
       '$oldApp=[IO.Path]::Combine($path,''FPCInspect.exe''); ' +
-      'if ([IO.File]::Exists($exe)) { ' +
+      'if (!$admin -and [IO.File]::Exists($exe)) { ' +
         'if ([IO.File]::GetAttributes($exe) -band [IO.FileAttributes]::ReparsePoint) {exit 44}; ' +
         '$info=New-Object Diagnostics.ProcessStartInfo; $info.FileName=$exe; ' +
         '$info.Arguments=''/VERYSILENT /NORESTART /SUPPRESSMSGBOXES''; $info.UseShellExecute=$false; ' +
