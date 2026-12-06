@@ -135,6 +135,7 @@ Item {
 
         /* 只读展示文字 + 整块点击展开 */
         Text {
+            id: triggerText
             visible: !root.editable
             anchors { fill: parent; leftMargin: 12; rightMargin: 30 }
             text: root.resolvedText() || root.placeholderText
@@ -153,7 +154,15 @@ Item {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: root.togglePopup()
+            onClicked: {
+                hoverTip.hide()
+                root.togglePopup()
+            }
+            onEntered: {
+                if (!dropPopup.visible && triggerText.truncated && triggerText.text !== "")
+                    root.showHoverTip(triggerBox, triggerText.text)
+            }
+            onExited: hoverTip.hide()
         }
 
         /* 可编辑输入框 */
@@ -199,6 +208,53 @@ Item {
         }
     }
 
+    function showHoverTip(targetItem, fullText) {
+        if (!targetItem || !fullText) {
+            hoverTip.hide()
+            return
+        }
+        hoverTip.text = fullText
+        var pt = targetItem.mapToItem(root, 0, 0)
+        var tipW = Math.min(436, tipMetrics.width + 20)
+        var win = root.hostWindow()
+        var globalPt = targetItem.mapToItem(null, 0, 0)
+        var xPos = pt.x
+        if (win && globalPt.x + tipW + 12 > win.width)
+            xPos = pt.x - (globalPt.x + tipW + 12 - win.width)
+        hoverTip.x = xPos
+        hoverTip.y = (win && globalPt.y < Math.max(44, hoverTip.implicitHeight + 12)) ? (pt.y + targetItem.height + 6) : (pt.y - Math.max(32, hoverTip.implicitHeight) - 6)
+        hoverTip.open()
+    }
+
+    TextMetrics {
+        id: tipMetrics
+        font.family: root.th ? root.th.fontFamily : "Microsoft YaHei UI"
+        font.pixelSize: root.th ? root.th.fsCaption : 12
+        text: hoverTip.text
+    }
+
+    /* 独立高层级悬停全文提示（固定挂在 root 下，避免 ListView 回收影响，z 高于弹出列表） */
+    ToolTip {
+        id: hoverTip
+        z: 2000
+        timeout: -1
+        padding: 8
+        width: Math.min(436, tipMetrics.width + 20)
+        contentItem: Text {
+            text: hoverTip.text
+            color: root.th ? root.th.surface : "#FFFFFF"
+            font.family: root.th ? root.th.fontFamily : "Microsoft YaHei UI"
+            font.pixelSize: root.th ? root.th.fsCaption : 12
+            wrapMode: Text.Wrap
+        }
+        background: Rectangle {
+            radius: 6
+            color: root.th ? root.th.brandStrong : "#2B2A24"
+            border.width: 1
+            border.color: root.th ? root.th.borderStrong : "#444444"
+        }
+    }
+
     /* ---- 弹出列表 ---- */
     Popup {
         id: dropPopup
@@ -212,6 +268,7 @@ Item {
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
         onAboutToShow: {
+            hoverTip.hide()
             var win = root.hostWindow()
             if (win) {
                 var pt = root.mapToItem(null, 0, 0)
@@ -219,10 +276,17 @@ Item {
                     dropPopup.y = -estHeight - 4
                 else
                     dropPopup.y = root.height + 4
+                if (pt.x + dropPopup.width + 12 > win.width)
+                    dropPopup.x = Math.max(-pt.x + 8, win.width - pt.x - dropPopup.width - 12)
+                else
+                    dropPopup.x = 0
             } else {
+                dropPopup.x = 0
                 dropPopup.y = root.height + 4
             }
         }
+
+        onClosed: hoverTip.hide()
 
         onOpened: {
             optionList.contentY = 0
@@ -305,6 +369,7 @@ Item {
                             anchors { fill: parent; leftMargin: 10; rightMargin: 10 }
                             spacing: 6
                             Text {
+                                id: rowLabelText
                                 Layout.fillWidth: true
                                 text: modelData.label
                                 color: rowBox.isPicked
@@ -328,7 +393,15 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
+                            onEntered: {
+                                if (rowLabelText.truncated && rowLabelText.text !== "")
+                                    root.showHoverTip(rowBox, rowLabelText.text)
+                                else
+                                    hoverTip.hide()
+                            }
+                            onExited: hoverTip.hide()
                             onClicked: {
+                                hoverTip.hide()
                                 var idx = modelData.origIndex
                                 var raw = modelData.rawItem
                                 var val = modelData.val

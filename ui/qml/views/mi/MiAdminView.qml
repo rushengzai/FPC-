@@ -67,10 +67,10 @@ Item {
     property var newBindFallbacks: [] // [{ anchor_key, placement }]
 
     readonly property var placementOptions: [
-        { key: "first:after",  label: "放在首个该工序后面" },
-        { key: "first:before", label: "放在首个该工序前面" },
-        { key: "last:before",  label: "放在最后一个该工序前面" },
-        { key: "last:after",   label: "放在最后一个该工序后面" }
+        { key: "first:after",  label: "放在首个后面" },
+        { key: "first:before", label: "放在首个前面" },
+        { key: "last:before",  label: "放在最后一个前面" },
+        { key: "last:after",   label: "放在最后一个后面" }
     ]
 
     function parsePlacement(key) {
@@ -853,6 +853,7 @@ Item {
                                                 label: modelData.board_type ? ("仅 " + modelData.board_type) : "全部模板"
                                             }
                                             Text {
+                                                id: bindRuleMainText
                                                 Layout.fillWidth: true
                                                 text: "自动加入「" + root.moduleName(modelData.module_id) + "」    " +
                                                       root.formatAnchorPlacement(
@@ -863,6 +864,14 @@ Item {
                                                       )
                                                 color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall
                                                 elide: Text.ElideRight
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    acceptedButtons: Qt.NoButton
+                                                    ToolTip.visible: containsMouse && bindRuleMainText.truncated
+                                                    ToolTip.delay: 200
+                                                    ToolTip.text: bindRuleMainText.text
+                                                }
                                             }
                                             AppButton {
                                                 th: root.th; implicitWidth: 46; implicitHeight: 26; text: "改"
@@ -881,6 +890,7 @@ Item {
                                             }
                                         }
                                         Text {
+                                            id: bindRuleFbText
                                             visible: bindRuleCard.fbSummary !== ""
                                             Layout.fillWidth: true
                                             text: bindRuleCard.fbSummary + "（模板无首选工序时按顺位匹配）"
@@ -888,6 +898,14 @@ Item {
                                             font.family: root.th.fontFamily
                                             font.pixelSize: root.th.fsMicro
                                             elide: Text.ElideRight
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                acceptedButtons: Qt.NoButton
+                                                ToolTip.visible: containsMouse && bindRuleFbText.truncated
+                                                ToolTip.delay: 200
+                                                ToolTip.text: bindRuleFbText.text
+                                            }
                                         }
                                     }
                                 }
@@ -931,8 +949,8 @@ Item {
                                 MiSelect {
                                     th: root.th
                                     visible: root.newBindAnchorKey !== ""
-                                    Layout.preferredWidth: 174
-                                    popupMinWidth: 196
+                                    Layout.preferredWidth: 168
+                                    popupMinWidth: 210
                                     model: root.placementOptions
                                     textRole: "label"
                                     valueRole: "key"
@@ -1037,8 +1055,8 @@ Item {
                                         }
                                         MiSelect {
                                             th: root.th
-                                            Layout.preferredWidth: 174
-                                            popupMinWidth: 196
+                                            Layout.preferredWidth: 168
+                                            popupMinWidth: 210
                                             implicitHeight: 30
                                             model: root.placementOptions
                                             textRole: "label"
