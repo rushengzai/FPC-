@@ -395,21 +395,49 @@ def _module(row, scope):
     }
 
 
+def _fallback_anchors(value, primary):
+    candidates = array([] if value is None else value, "备选参照工序")
+    seen = {primary}
+    anchors = []
+    for item in candidates:
+        row = mapping(item, "备选参照工序")
+        key = string(row.get("anchor_key", ""), "备选参照工序").strip()
+        if not key:
+            continue
+        position = one_of(string(row.get("insert_position", ""), "备选插入位置").strip() or "before",
+                          ("before", "after"), "备选插入位置")
+        occurrence = one_of(string(row.get("anchor_occurrence", ""), "备选锚点命中顺序").strip() or "first",
+                            ("first", "last"), "备选锚点命中顺序")
+        anchor = (key, position, occurrence)
+        if anchor not in seen:
+            seen.add(anchor)
+            anchors.append({"anchor_key": key, "insert_position": position, "anchor_occurrence": occurrence})
+            if len(anchors) > 5:
+                raise MiError("备选参照工序最多支持 5 个")
+    return anchors
+
+
 def _binding(row):
     scope = string(row.get("scope_type", ""), "工序绑定范围").strip() or "type"
     scope = one_of(scope, ("type", "group", "material"), "工序绑定范围")
     target = string(row.get("target_id", ""), "绑定目标标识").strip()
     if scope != "type":
         required(target, "绑定目标标识")
+    position = one_of(row.get("insert_position", "after"), ("before", "after"), "物料插入位置")
+    anchor_key = string(row.get("anchor_key", ""), "物料插入锚点")
+    occurrence = one_of(string(row.get("anchor_occurrence", ""), "锚点命中顺序").strip() or "first",
+                        ("first", "last"), "锚点命中顺序")
     return {
         "id": identifier(row),
         "material_type_key": required(row.get("material_type_key", ""), "物料类型键"),
         "module_id": required(row.get("module_id", ""), "工艺模块标识"),
         "scope_type": scope,
         "target_id": "" if scope == "type" else target,
-        "insert_position": one_of(row.get("insert_position", "after"),
-                                  ("before", "after"), "物料插入位置"),
-        "anchor_key": string(row.get("anchor_key", ""), "物料插入锚点"),
+        "board_type": string(row.get("board_type", ""), "适用板类").strip(),
+        "insert_position": position,
+        "anchor_key": anchor_key,
+        "anchor_occurrence": occurrence,
+        "fallback_anchors": _fallback_anchors(row.get("fallback_anchors"), (anchor_key, position, occurrence)),
         **_sorted_record(row),
     }
 
@@ -510,7 +538,11 @@ def validate_library(library):
         if group_id and groups.get(group_id, {}).get("material_type_key") != row["material_type_key"]:
             raise MiError("材料所属分组不存在或不属于当前材料类型")
     targets = {"group": (groups, "分组"), "material": (materials, "型号")}
+    board_types = {row["board_type"] for row in library["board_frameworks"]}
     for row in library["material_bindings"]:
+        board_type = row.get("board_type", "")
+        if board_type and board_type not in board_types:
+            raise MiError(f"绑定指定的板类模板不存在：{board_type}")
         target = targets.get(row.get("scope_type", "type"))
         if target is not None:
             records, label = target

@@ -64,11 +64,124 @@ class TestMiSynthesizer(unittest.TestCase):
             "material_id": selected_id, "display_name": f"PI补强{index}", **changes,
         })
 
-    def _steps_for(self, bom, code=""):
-        return synthesize_process(self.library, "双面板", {}, code, bom_items=bom)["process_steps"]
+    def _steps_for(self, bom, code="", board="双面板"):
+        return synthesize_process(self.library, board, {}, code, bom_items=bom)["process_steps"]
 
     def _injected(self, steps):
         return [step for step in steps if step["source_binding_origin"] == "material"]
+
+    def _set_template_anchors(self, board, anchors):
+        module = self.storage.save_record("official_modules", {
+            "id": "template-anchor-test", "name": "锚点测试流程",
+            "steps": [{"anchor_key": key, "name": f"{key}-{index}"} for index, key in enumerate(anchors)],
+        })
+        framework = next(row for row in self.library["board_frameworks"] if row["board_type"] == board)
+        self.storage.save_record("board_frameworks", {**framework, "module_ids": [module["id"]]})
+        self.library = self.storage.library_snapshot()
+
+    def test_repeated_anchors_use_requested_occurrence_and_keep_binding_sort_order(self):
+        self._set_template_anchors("双面板", ["fqc", "etest", "fqc", "fqa", "fqc"])
+        counts = {"double_sided_tape": 1, "high_temp_tape": 1}
+        tape_keys = ("double_sided_tape", "high_temp_tape")
+        # 将原流程节点与自动加入的模块映射为可直接比较的完整顺序。
+        def order():
+            steps = self._preview("双面板", counts)["process_steps"]
+            return [step["anchor_key"] if step["source_binding_origin"] == "material" else step["name"]
+                    for step in steps]
+
+        self.library["material_bindings"].reverse()
+        self.assertEqual(order(), ["fqc-0", "etest-1", "fqc-2", "fqa-3", *tape_keys, "fqc-4"])
+        for occurrence, expected in (
+            ("first", ["fqc-0", *tape_keys, "etest-1", "fqc-2", "fqa-3", "fqc-4"]),
+            ("last", ["fqc-0", "etest-1", "fqc-2", "fqa-3", "fqc-4", *tape_keys]),
+        ):
+            with self.subTest(occurrence=occurrence):
+                for row in self.library["material_bindings"]:
+                    if row["material_type_key"] in tape_keys:
+                        self.storage.save_record("material_bindings", {
+                            **row, "insert_position": "after", "anchor_occurrence": occurrence,
+                        })
+                self.library = self.storage.library_snapshot()
+                self.library["material_bindings"].reverse()
+                self.assertEqual(order(), expected)
+
+    def test_missing_primary_uses_ordered_alternatives_and_final_chain(self):
+        for anchors, expected_index in (
+            (["pack", "fqa", "etest", "fqa", "pack"], 3),
+            (["pack", "etest", "pack"], 2),
+            (["etest"], 1),
+        ):
+            with self.subTest(anchors=anchors):
+                self._set_template_anchors("双面板", anchors)
+                result = self._preview("双面板", {"double_sided_tape": 1})
+                self.assertEqual(result["process_steps"][expected_index]["anchor_key"], "double_sided_tape")
+                self.assertTrue(any("已使用备用插入位置" in line for line in result["applied_rules"]))
+
+        row = next(row for row in self.library["material_bindings"] if row["id"] == "bind-double_sided_tape")
+        self.storage.save_record("material_bindings", {
+            **row, "anchor_key": "missing", "fallback_anchors": [{"anchor_key": "also_missing"}],
+        })
+        for anchors, expected_index in (
+            (["fqa", "fqc", "fqc", "pack"], 2),
+            (["pack", "fqa", "fqa", "pack"], 2),
+            (["pack", "etest", "pack"], 2),
+            (["etest"], 1),
+        ):
+            with self.subTest(system_fallback=anchors):
+                self._set_template_anchors("双面板", anchors)
+                result = self._preview("双面板", {"double_sided_tape": 1})
+                self.assertEqual(result["process_steps"][expected_index]["anchor_key"], "double_sided_tape")
+
+    def test_board_binding_precedence_compares_material_scope_before_board(self):
+        self._install_scoped_bindings()
+        for scope, target in (("type", ""), ("group", "group-a"), ("material", "special")):
+            module = self.storage.save_record("official_modules", {
+                "id": f"battery-{scope}", "name": f"电池板 {scope} 工序", "steps": [{}],
+            })
+            self.storage.save_record("material_bindings", {
+                "material_type_key": "pi_stiffener", "scope_type": scope, "target_id": target,
+                "module_id": module["id"], "board_type": "电池板", "anchor_key": "etest",
+            })
+        self.library = self.storage.library_snapshot()
+        for board, part, expected in (
+            ("双面板", "ungrouped", ["mod_pi_stiffener"] * 4),
+            ("电池板", "ungrouped", ["battery-type"]),
+            ("电池板", "different", ["mod_group_b"]),
+            ("电池板", "ordinary", ["battery-group"]),
+            ("双面板", "special", ["mod_item_a", "mod_item_b"]),
+            ("电池板", "special", ["battery-material"]),
+        ):
+            with self.subTest(board=board, part=part):
+                steps = self._injected(self._steps_for([self._part(part)], board=board))
+                self.assertEqual([step["source_module_id"] for step in steps], expected)
+        battery_material = next(row for row in self.library["material_bindings"]
+                                if row["module_id"] == "battery-material")
+        self.storage.delete_record("material_bindings", battery_material["id"])
+        self.library = self.storage.library_snapshot()
+        steps = self._injected(self._steps_for([self._part("special")], board="电池板"))
+        self.assertEqual([step["source_module_id"] for step in steps], ["mod_item_a", "mod_item_b"])
+
+    def test_swap_uses_effective_board_and_last_alternative_anchor(self):
+        self._install_scoped_bindings()
+        self._set_template_anchors("通用基础", ["fqa", "etest", "fqa", "pack"])
+        for target, module_id in (("ungrouped", "mod_item_a"), ("ordinary", "mod_group_b")):
+            self.storage.save_record("material_bindings", {
+                "material_type_key": "pi_stiffener", "scope_type": "material", "target_id": target,
+                "module_id": module_id, "board_type": "通用基础", "anchor_key": "fqc", "anchor_occurrence": "last",
+                "fallback_anchors": [{"anchor_key": "fqa", "insert_position": "after", "anchor_occurrence": "last"}],
+            })
+        self.library = self.storage.library_snapshot()
+        old_bom = [self._part("ungrouped")]
+        new_bom = [self._part("ordinary")]
+        board = "未知板类"
+        original = self._steps_for(old_bom, board=board)
+        doc = {"header": {"board_type": board}, "process_steps": original}
+        plan = plan_material_process_sync(self.library, doc, old_bom, new_bom)
+        self.assertEqual([row["id"] for row in plan["removed_modules"]], ["mod_item_a"])
+        self.assertEqual([row["id"] for row in plan["added_modules"]], ["mod_group_b"])
+        expected = ["fqa-0", "etest-1", "fqa-2", "乙组工序", "pack-3"]
+        self.assertEqual([step["name"] for step in plan["process_steps"]], expected)
+        self.assertEqual([step["name"] for step in self._steps_for(new_bom, board=board)], expected)
 
     def test_binding_scope_uses_only_most_specific_matching_level(self):
         self._install_scoped_bindings()

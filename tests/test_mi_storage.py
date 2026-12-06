@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from core.mi import MiError, MiStorage
 from core.mi import storage as mi_storage
-from core.mi.models import normalize_document, normalize_step
+from core.mi.models import normalize_document, normalize_step, validate_library
 from core.mi.synthesizer import generate_draft
 
 
@@ -240,6 +240,61 @@ class TestMiStorage(unittest.TestCase):
         for catalog in ("material_groups", "official_materials", "material_bindings"):
             self.assertFalse(any(row["material_type_key"] == "pi_stiffener" for row in snapshot[catalog]))
 
+    def test_binding_anchor_fields_normalize_and_enforce_limit(self):
+        binding = {
+            "id": "anchor-test", "material_type_key": "pi_stiffener", "module_id": "mod_pi_stiffener",
+            "board_type": " 电池板 ", "insert_position": "before", "anchor_key": "fqc", "anchor_occurrence": " last ",
+        }
+        saved = self.storage.save_record("material_bindings", {
+            **binding, "fallback_anchors": [
+                {"anchor_key": " fqc ", "anchor_occurrence": "last"},
+                {"anchor_key": "  ", "insert_position": "ignored"},
+                {"anchor_key": " fqa "}, {"anchor_key": "fqa", "insert_position": "before"},
+                {"anchor_key": "fqa", "insert_position": "after"},
+                {"anchor_key": "fqa", "anchor_occurrence": "last"},
+                {"anchor_key": "pack"}, {"anchor_key": "etest"},
+            ],
+        })
+        self.assertEqual((saved["board_type"], saved["anchor_occurrence"]), ("电池板", "last"))
+        self.assertEqual(saved["fallback_anchors"], [
+            {"anchor_key": "fqa", "insert_position": "before", "anchor_occurrence": "first"},
+            {"anchor_key": "fqa", "insert_position": "after", "anchor_occurrence": "first"},
+            {"anchor_key": "fqa", "insert_position": "before", "anchor_occurrence": "last"},
+            {"anchor_key": "pack", "insert_position": "before", "anchor_occurrence": "first"},
+            {"anchor_key": "etest", "insert_position": "before", "anchor_occurrence": "first"},
+        ])
+        for changes, message in (
+            ({"board_type": "未知模板"}, "绑定指定的板类模板不存在：未知模板"),
+            ({"anchor_occurrence": "middle"}, "锚点命中顺序"),
+            ({"fallback_anchors": {}}, "备选参照工序必须为列表"),
+            ({"fallback_anchors": ["fqa"]}, "备选参照工序必须为对象"),
+            ({"fallback_anchors": [{"anchor_key": "fqa", "insert_position": "middle"}]}, "备选插入位置"),
+            ({"fallback_anchors": [{"anchor_key": "fqa", "anchor_occurrence": "middle"}]}, "备选锚点命中顺序"),
+            ({"fallback_anchors": saved["fallback_anchors"] + [{"anchor_key": "laser"}]}, "备选参照工序最多支持 5 个"),
+        ):
+            with self.subTest(changes=changes), self.assertRaisesRegex(MiError, message):
+                self.storage.save_record("material_bindings", {**binding, **changes})
+        self.assertIn(saved, self.storage.official_snapshot()["material_bindings"])
+        defaults = self.storage.save_record("material_bindings", {
+            **binding, "board_type": "", "anchor_occurrence": "", "fallback_anchors": None,
+        })
+        self.assertEqual((defaults["board_type"], defaults["anchor_occurrence"], defaults["fallback_anchors"]),
+                         ("", "first", []))
+
+    def test_deleting_board_framework_removes_only_its_bindings(self):
+        base = {"material_type_key": "pi_stiffener", "module_id": "mod_pi_stiffener"}
+        battery = self.storage.save_record("material_bindings", {**base, "board_type": "电池板"})
+        default = self.storage.save_record("material_bindings", {**base, "board_type": "通用基础"})
+        generic = self.storage.save_record("material_bindings", base)
+        with self.assertRaisesRegex(MiError, "不能删除默认板类框架"):
+            self.storage.delete_record("board_frameworks", "通用基础")
+        self.storage.delete_record("board_frameworks", "电池板")
+        library = self.storage.official_snapshot()
+        self.assertNotIn(battery, library["material_bindings"])
+        self.assertIn(default, library["material_bindings"])
+        self.assertIn(generic, library["material_bindings"])
+        validate_library(library)
+
     def test_pack_remark_seed_and_existing_module_migration(self):
         module = next(row for row in self.storage.official_snapshot()["official_modules"]
                       if row["id"] == "mod_pack")
@@ -265,21 +320,23 @@ class TestMiStorage(unittest.TestCase):
     def test_reopen_legacy_db_without_group_table_or_scope_fields(self):
         snapshot = self.storage.library_snapshot()
         material = dict(snapshot["official_materials"][0])
-        binding = dict(snapshot["material_bindings"][0])
+        binding = next(row for row in snapshot["material_bindings"] if row["id"] == "bind-double_sided_tape")
         module = snapshot["process_modules"][0]
         old_module = {**module, "steps": [
             {key: value for key, value in step.items() if key != "source_binding_origin"}
             for step in module["steps"]
         ]}
         material.pop("group_id")
-        binding.pop("scope_type")
-        binding.pop("target_id")
+        missing = {"scope_type", "target_id", "board_type", "anchor_occurrence", "fallback_anchors"}
+        old_binding = {key: value for key, value in binding.items() if key not in missing}
+        old_binding.update(anchor_key="etest", insert_position="after")
+        binding.update(anchor_key="etest", insert_position="after", anchor_occurrence="first", fallback_anchors=[])
         with closing(sqlite3.connect(str(self.db_path))) as connection, connection:
             connection.execute("DROP TABLE official_material_groups")
             connection.execute("UPDATE official_materials SET record_json = ? WHERE record_key = ?",
                                (json.dumps(material), material["id"]))
             connection.execute("UPDATE official_material_bindings SET record_json = ? WHERE record_key = ?",
-                               (json.dumps(binding), binding["id"]))
+                               (json.dumps(old_binding), binding["id"]))
             connection.execute("UPDATE official_process_modules SET record_json = ? WHERE record_key = ?",
                                (json.dumps(old_module), module["id"]))
         with closing(MiStorage(self.db_path)) as reopened:

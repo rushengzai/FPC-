@@ -397,6 +397,8 @@ class MiStorage:
                 self._delete_dependents("material_groups", "material_type_key", key)
                 self._delete_dependents("official_materials", "material_type_key", key)
                 self._delete_dependents("material_bindings", "material_type_key", key)
+            elif catalog == "board_frameworks":
+                self._delete_dependents("material_bindings", "board_type", key)
             elif catalog == "param_dict_categories":
                 self._delete_dependents("param_dict_items", "dict_key", key)
             elif catalog == "material_groups":

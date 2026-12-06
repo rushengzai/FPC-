@@ -570,10 +570,18 @@ OFFICIAL_MODULES = [
     for order, (key, name, category, steps) in enumerate(_MODULES, 1)
 ]
 
+_TAPE_BINDING_ANCHORS = {
+    "anchor_occurrence": "last",
+    "fallback_anchors": [
+        {"anchor_key": anchor, "insert_position": "before", "anchor_occurrence": "last"}
+        for anchor in ("fqa", "pack")
+    ],
+}
 MATERIAL_BINDINGS = [
     normalize_record("material_bindings", {
         "id": f"bind-{key}", "material_type_key": key, "module_id": f"mod_{module}",
         "insert_position": position, "anchor_key": anchor, "sort_order": order * 10,
+        **(_TAPE_BINDING_ANCHORS if key in ("double_sided_tape", "high_temp_tape") else {}),
     })
     for order, (key, module, position, anchor) in enumerate((
         ("top_coverlay", "coverlay", "before", "chemical_clean"),

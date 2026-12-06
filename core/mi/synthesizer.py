@@ -104,10 +104,13 @@ def _module_steps(module, highlight=False, *, binding_origin=""):
     return steps
 
 
-def _anchor_index(steps, key):
-    if key:
-        return next((index for index, step in enumerate(steps) if step["anchor_key"] == key), None)
-    return None
+def _anchor_index(steps, key, occurrence="first"):
+    if not key:
+        return None
+    indices = range(len(steps))
+    if occurrence == "last":
+        indices = reversed(indices)
+    return next((index for index in indices if steps[index]["anchor_key"] == key), None)
 
 
 def _insert(steps, new_steps, index, position, tails):
@@ -147,15 +150,17 @@ def resolve_official_material(bom_item, material_index):
     return mats_by_type_name.get((type_key, bom_item["material_name"].strip()))
 
 
-def _resolve_bom_bindings(library, material_types, bom_items):
+def _resolve_bom_bindings(library, material_types, bom_items, board_type=""):
     by_scope = defaultdict(list)
     binding_order = {}
     for index, binding in enumerate(library["material_bindings"]):
         scope = binding.get("scope_type") or "type"
         target = binding.get("target_id", "") if scope != "type" else ""
-        by_scope[binding["material_type_key"], scope, target].append(binding)
-        binding_order[binding["id"]] = index
+        by_scope[binding["material_type_key"], scope, target, binding.get("board_type", "")].append(binding)
+        binding_order[binding["id"]] = binding.get("sort_order", 0), index
 
+    board_key = (board_type or "").strip()
+    board_choices = (board_key, "") if board_key else ("",)
     material_index = index_official_materials(library)
     groups = {group["id"]: group["name"] for group in library.get("material_groups", [])}
     resolved = {}
@@ -166,16 +171,20 @@ def _resolve_bom_bindings(library, material_types, bom_items):
         type_name = material_types[type_key]["name"]
         material = resolve_official_material(item, material_index)
         group_id = material.get("group_id", "") if material is not None else ""
-        choices = []
+        scopes = []
         if material is not None:
-            choices.append(("material", material["id"], f"{type_name}·{material['name']}"))
+            scopes.append(("material", material["id"], f"{type_name}·{material['name']}"))
         if group_id:
-            choices.append(("group", group_id, f"{type_name}·{groups[group_id]}组"))
-        choices.append(("type", "", type_name))
-        # 每项 BOM 只取型号、分组、种类中首个命中层级；多项命中同一模块只插一次，并合写“涉及”备注。
-        for scope, target, label in choices:
-            bindings = by_scope.get((type_key, scope, target))
+            scopes.append(("group", group_id, f"{type_name}·{groups[group_id]}组"))
+        scopes.append(("type", "", type_name))
+        # 先比较材料层级，再在同一层级内优先匹配当前板类。
+        choices = ((scope, target, board, label)
+                   for scope, target, label in scopes for board in board_choices)
+        for scope, target, board, label in choices:
+            bindings = by_scope.get((type_key, scope, target, board))
             if bindings:
+                if board:
+                    label = f"{label}（{board}）"
                 for binding in bindings:
                     entry = resolved.setdefault(binding["module_id"], {
                         "binding": binding, "scope_type": scope, "source_label": label, "bom_display_names": [],
@@ -190,14 +199,19 @@ def _resolve_bom_bindings(library, material_types, bom_items):
 
 def _insert_material_module(steps, module, binding, tails):
     new_steps = _module_steps(module, binding_origin="material")
-    index = _anchor_index(steps, binding["anchor_key"])
-    if index is None:
-        fallback = _anchor_index(steps, "fqc")
-        index = fallback if fallback is not None else len(steps)
-        steps[index:index] = new_steps
-        return new_steps[0], True
-    _insert(steps, new_steps, index, binding["insert_position"], tails)
-    return new_steps[0], False
+    candidates = [
+        (binding["anchor_key"], binding["insert_position"], binding.get("anchor_occurrence", "first"), False),
+    ]
+    candidates.extend((row["anchor_key"], row["insert_position"], row.get("anchor_occurrence", "first"), True)
+                      for row in binding.get("fallback_anchors", []))
+    candidates.extend((key, "before", "last", True) for key in ("fqc", "fqa", "pack"))
+    for key, position, occurrence, used_fallback in candidates:
+        index = _anchor_index(steps, key, occurrence)
+        if index is not None:
+            _insert(steps, new_steps, index, position, tails)
+            return new_steps[0], used_fallback
+    steps.extend(new_steps)
+    return new_steps[0], True
 
 
 def _set_material_note(step, names):
@@ -297,7 +311,7 @@ def _synthesize(library, board_type, material_types, customer_code, bom_items):
            else f"使用板类默认流程：{board_name}"]
     modules = _official_modules(library)
     steps = [step for key in framework["module_ids"] for step in _module_steps(modules[key])]
-    _inject_materials(_resolve_bom_bindings(library, material_types, bom_items), modules, steps, log)
+    _inject_materials(_resolve_bom_bindings(library, material_types, bom_items, board_name), modules, steps, log)
     _apply_customer(library, customer_code, modules, steps, log)
     return {"process_steps": resequence_steps(steps), "applied_rules": log, "used_fallback": fallback}
 
@@ -350,8 +364,9 @@ def plan_material_process_sync(library, doc, old_bom_items, new_bom_items):
     board_type = normalize_header(doc.get("header", {}))["board_type"]
     framework, _ = _board_framework(library, board_type)
     framework_ids = set(framework["module_ids"])
-    old_resolved = _resolve_bom_bindings(library, material_types, old_bom)
-    new_resolved = _resolve_bom_bindings(library, material_types, new_bom)
+    board_name = framework["board_type"]
+    old_resolved = _resolve_bom_bindings(library, material_types, old_bom, board_name)
+    new_resolved = _resolve_bom_bindings(library, material_types, new_bom, board_name)
     removable = old_resolved.keys() - new_resolved.keys()
     updated_steps, removed_ids = [], {}
     for raw in raw_steps:
