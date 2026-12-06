@@ -57,15 +57,138 @@ Item {
     property string pendingLeaveAction: "" // "back" | "logout"
     property string pendingDeleteParamCatLabel: ""
 
-    // 新绑定行的下拉选定值
+    // 新建/编辑绑定行的状态
+    property string editingBindId: ""
+    property int editingBindSortOrder: 0
+    property string newBindBoardType: "" // "" 表示全部板类模板
     property string newBindModuleId: ""
     property string newBindAnchorKey: ""
-    property string newBindPosition: "after"
+    property string newBindPlacement: "first:after" // "<occurrence>:<position>"
+    property var newBindFallbacks: [] // [{ anchor_key, placement }]
 
-    readonly property var positionOptions: [
-        { key: "after", label: "放在该工序后面" },
-        { key: "before", label: "放在该工序前面" }
+    readonly property var placementOptions: [
+        { key: "first:after",  label: "放在首个该工序后面" },
+        { key: "first:before", label: "放在首个该工序前面" },
+        { key: "last:before",  label: "放在最后一个该工序前面" },
+        { key: "last:after",   label: "放在最后一个该工序后面" }
     ]
+
+    function parsePlacement(key) {
+        var s = String(key || "first:after")
+        var parts = s.split(":")
+        var occ = (parts[0] === "last") ? "last" : "first"
+        var pos = (parts[1] === "before") ? "before" : "after"
+        return { occ: occ, pos: pos }
+    }
+
+    function encodePlacement(occ, pos) {
+        return (occ === "last" ? "last" : "first") + ":" + (pos === "before" ? "before" : "after")
+    }
+
+    function formatAnchorPlacement(anchorKey, pos, occ, compact) {
+        if (!anchorKey)
+            return compact ? "最后 FQC 前" : "自动放到流程末尾（最后一个 FQC 前）"
+        var occWord = (occ === "last") ? (compact ? "最后 " : "最后一个 ") : (compact ? "首个 " : "首个 ")
+        var dirWord = (pos === "before") ? (compact ? "前" : "前面") : (compact ? "后" : "后面")
+        if (compact)
+            return occWord + anchorLabel(anchorKey) + " " + dirWord
+        return "放在「" + occWord + anchorLabel(anchorKey) + "」" + dirWord
+    }
+
+    function formatFallbackSummary(fallbacks) {
+        if (!Array.isArray(fallbacks) || fallbacks.length === 0)
+            return ""
+        var parts = []
+        for (var i = 0; i < fallbacks.length; i++) {
+            var fb = fallbacks[i]
+            if (!fb || !fb.anchor_key) continue
+            parts.push(formatAnchorPlacement(fb.anchor_key, fb.insert_position || "before", fb.anchor_occurrence || "first", true))
+        }
+        return parts.length > 0 ? ("备选顺位：" + parts.join(" → ")) : ""
+    }
+
+    function boardScopeOptions() {
+        var out = [{ key: "", label: "全部板类模板" }]
+        var list = (libraryData && Array.isArray(libraryData.board_frameworks)) ? libraryData.board_frameworks : []
+        for (var i = 0; i < list.length; i++) {
+            var bt = list[i].board_type || ""
+            if (bt) out.push({ key: bt, label: "仅「" + bt + "」" })
+        }
+        return out
+    }
+
+    function anchorOptionsOnly() {
+        return (libraryCache && Array.isArray(libraryCache.anchorOptions)) ? libraryCache.anchorOptions : []
+    }
+
+    function resetBindEditor() {
+        editingBindId = ""
+        editingBindSortOrder = 0
+        newBindBoardType = ""
+        newBindFallbacks = []
+    }
+
+    function startEditBinding(bindObj) {
+        if (!bindObj) return
+        editingBindId = bindObj.id || ""
+        editingBindSortOrder = Number(bindObj.sort_order || 0)
+        newBindBoardType = bindObj.board_type || ""
+        newBindModuleId = bindObj.module_id || ""
+        newBindAnchorKey = bindObj.anchor_key || ""
+        newBindPlacement = encodePlacement(bindObj.anchor_occurrence || "first", bindObj.insert_position || "after")
+        var fbs = Array.isArray(bindObj.fallback_anchors) ? bindObj.fallback_anchors : []
+        var list = []
+        for (var i = 0; i < fbs.length; i++) {
+            if (!fbs[i] || !fbs[i].anchor_key) continue
+            list.push({
+                anchor_key: fbs[i].anchor_key,
+                placement: encodePlacement(fbs[i].anchor_occurrence || "first", fbs[i].insert_position || "before")
+            })
+        }
+        newBindFallbacks = list
+    }
+
+    function addFallbackSlot() {
+        var arr = deepClone(newBindFallbacks || [])
+        if (arr.length >= 5) {
+            toastRequested("备选参照工序最多支持 5 个")
+            return
+        }
+        var opts = anchorOptionsOnly()
+        var defaultKey = ""
+        var preferKeys = ["fqa", "pack", "fqc"]
+        for (var p = 0; p < preferKeys.length && !defaultKey; p++) {
+            for (var k = 0; k < opts.length; k++) {
+                if (opts[k].key === preferKeys[p] && opts[k].key !== newBindAnchorKey) {
+                    var used = false
+                    for (var u = 0; u < arr.length; u++)
+                        if (arr[u].anchor_key === opts[k].key) { used = true; break }
+                    if (!used) { defaultKey = opts[k].key; break }
+                }
+            }
+        }
+        if (!defaultKey && opts.length > 0)
+            defaultKey = opts[0].key
+        arr.push({ anchor_key: defaultKey, placement: "last:before" })
+        newBindFallbacks = arr
+    }
+
+    function updateFallbackSlot(idx, field, val) {
+        var arr = deepClone(newBindFallbacks || [])
+        if (idx < 0 || idx >= arr.length) return
+        arr[idx][field] = val
+        newBindFallbacks = arr
+    }
+
+    function removeFallbackSlot(idx) {
+        var arr = deepClone(newBindFallbacks || [])
+        if (idx < 0 || idx >= arr.length) return
+        arr.splice(idx, 1)
+        newBindFallbacks = arr
+    }
+
+    onSelectedGroupFilterChanged: resetBindEditor()
+    onFocusedMaterialIdChanged: resetBindEditor()
 
     function deepClone(obj) { return MiShared.deepClone(obj) }
 
@@ -225,6 +348,7 @@ Item {
         focusedMaterialId = ""
         materialSearchText = ""
         matSearchInput.text = ""
+        resetBindEditor()
     }
 
     function openCreateGroupDialog() {
@@ -443,6 +567,14 @@ Item {
         var mods = officialModules()
         if (!newBindModuleId && mods.length > 0)
             newBindModuleId = mods[0].id
+        if (newBindBoardType) {
+            var bOpts = boardScopeOptions()
+            var exists = false
+            for (var bi = 0; bi < bOpts.length; bi++) {
+                if (bOpts[bi].key === newBindBoardType) { exists = true; break }
+            }
+            if (!exists) newBindBoardType = ""
+        }
         if (selectedGroupFilter !== "__all__" && selectedGroupFilter !== "__ungrouped__") {
             var gmap = (libraryCache && libraryCache.groupById) ? libraryCache.groupById : null
             if (!gmap || !gmap[selectedGroupFilter])
@@ -699,38 +831,86 @@ Item {
                             Repeater {
                                 model: autoBindCard.scopeBindings
                                 delegate: Rectangle {
-                                    Layout.fillWidth: true; implicitHeight: 40; radius: 8
-                                    color: root.th.brandSoft; border.width: 1; border.color: root.th.brand
-                                    RowLayout {
-                                        anchors { fill: parent; leftMargin: 12; rightMargin: 8 }
-                                        Text {
+                                    id: bindRuleCard
+                                    property string fbSummary: root.formatFallbackSummary(modelData.fallback_anchors)
+                                    property bool isEditingThis: root.editingBindId !== "" && root.editingBindId === modelData.id
+                                    Layout.fillWidth: true
+                                    implicitHeight: bindRuleCol.implicitHeight + 14
+                                    radius: 8
+                                    color: bindRuleCard.isEditingThis ? root.th.infoBg : root.th.brandSoft
+                                    border.width: bindRuleCard.isEditingThis ? 1.5 : 1
+                                    border.color: bindRuleCard.isEditingThis ? root.th.infoFg : root.th.brand
+                                    ColumnLayout {
+                                        id: bindRuleCol
+                                        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 12; rightMargin: 8 }
+                                        spacing: 3
+                                        RowLayout {
                                             Layout.fillWidth: true
-                                            text: "自动加入「" + root.moduleName(modelData.module_id) + "」    位置：" +
-                                                  (modelData.anchor_key
-                                                   ? ("放在「" + root.anchorLabel(modelData.anchor_key) + "」" + (modelData.insert_position === "before" ? "前面" : "后面"))
-                                                   : "自动放到流程末尾（FQC之前）")
-                                            color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall
-                                            elide: Text.ElideRight
-                                        }
-                                        AppButton {
-                                            th: root.th; implicitWidth: 56; implicitHeight: 26; text: "移除"
-                                            onClicked: {
-                                                if (!root.miApi) return
-                                                var res = root.callApi(root.miApi.deleteMaterialBinding(modelData.id))
-                                                if (res.ok) root.toastRequested("已取消该自动加工序")
+                                            spacing: 8
+                                            Pill {
+                                                th: root.th
+                                                kind: modelData.board_type ? "info" : "na"
+                                                label: modelData.board_type ? ("仅 " + modelData.board_type) : "全部模板"
                                             }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: "自动加入「" + root.moduleName(modelData.module_id) + "」    " +
+                                                      root.formatAnchorPlacement(
+                                                          modelData.anchor_key || "",
+                                                          modelData.insert_position || "after",
+                                                          modelData.anchor_occurrence || "first",
+                                                          false
+                                                      )
+                                                color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall
+                                                elide: Text.ElideRight
+                                            }
+                                            AppButton {
+                                                th: root.th; implicitWidth: 46; implicitHeight: 26; text: "改"
+                                                onClicked: root.startEditBinding(modelData)
+                                            }
+                                            AppButton {
+                                                th: root.th; implicitWidth: 54; implicitHeight: 26; text: "移除"
+                                                onClicked: {
+                                                    if (!root.miApi) return
+                                                    var res = root.callApi(root.miApi.deleteMaterialBinding(modelData.id))
+                                                    if (res.ok) {
+                                                        if (root.editingBindId === modelData.id) root.resetBindEditor()
+                                                        root.toastRequested("已取消该自动加工序")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            visible: bindRuleCard.fbSummary !== ""
+                                            Layout.fillWidth: true
+                                            text: bindRuleCard.fbSummary + "（模板无首选工序时按顺位匹配）"
+                                            color: root.th.textSecondary
+                                            font.family: root.th.fontFamily
+                                            font.pixelSize: root.th.fsMicro
+                                            elide: Text.ElideRight
                                         }
                                     }
                                 }
                             }
 
-                            /* 一行极简新增绑定 */
+                            /* 新增 / 修改绑定主行（适用板类 + 加入工序 + 参照工序 + 首/末位前后） */
                             RowLayout {
                                 Layout.fillWidth: true; spacing: root.th.gapS
                                 MiSelect {
                                     th: root.th
+                                    Layout.preferredWidth: 132
+                                    popupMinWidth: 168
+                                    model: root.boardScopeOptions()
+                                    textRole: "label"
+                                    valueRole: "key"
+                                    currentValue: root.newBindBoardType
+                                    onSelected: root.newBindBoardType = value
+                                }
+                                MiSelect {
+                                    th: root.th
                                     Layout.fillWidth: true
-                                    popupMinWidth: 240
+                                    Layout.minimumWidth: 140
+                                    popupMinWidth: 220
                                     placeholderText: "选择自动加入的工序"
                                     model: root.officialModules()
                                     textRole: "name"
@@ -740,7 +920,7 @@ Item {
                                 }
                                 MiSelect {
                                     th: root.th
-                                    Layout.preferredWidth: 210
+                                    Layout.preferredWidth: 180
                                     popupMinWidth: 240
                                     model: root.anchorOptionsWithEnd()
                                     textRole: "label"
@@ -751,29 +931,126 @@ Item {
                                 MiSelect {
                                     th: root.th
                                     visible: root.newBindAnchorKey !== ""
-                                    Layout.preferredWidth: 152
-                                    model: root.positionOptions
+                                    Layout.preferredWidth: 174
+                                    popupMinWidth: 196
+                                    model: root.placementOptions
                                     textRole: "label"
                                     valueRole: "key"
-                                    currentValue: root.newBindPosition
-                                    onSelected: root.newBindPosition = value
+                                    currentValue: root.newBindPlacement
+                                    onSelected: root.newBindPlacement = value
                                 }
                                 AppButton {
-                                    th: root.th; primary: true; implicitWidth: 108; implicitHeight: 36; text: "+ 绑定工序"
+                                    th: root.th; primary: true; implicitWidth: root.editingBindId ? 92 : 104; implicitHeight: 36
+                                    text: root.editingBindId ? "保存修改" : "+ 绑定工序"
                                     onClicked: {
                                         if (!root.miApi || !root.newBindModuleId) { root.toastRequested("请先选择要加入的工序"); return }
                                         var sc = root.activeScopeInfo()
+                                        var pl = root.parsePlacement(root.newBindPlacement)
+                                        var fallbacksPayload = []
+                                        var fbList = Array.isArray(root.newBindFallbacks) ? root.newBindFallbacks : []
+                                        for (var fi = 0; fi < fbList.length; fi++) {
+                                            if (!fbList[fi] || !fbList[fi].anchor_key) continue
+                                            var fpl = root.parsePlacement(fbList[fi].placement)
+                                            fallbacksPayload.push({
+                                                anchor_key: fbList[fi].anchor_key,
+                                                insert_position: fpl.pos,
+                                                anchor_occurrence: fpl.occ
+                                            })
+                                        }
+                                        var wasEdit = root.editingBindId !== ""
                                         var res = root.callApi(root.miApi.saveMaterialBinding(JSON.stringify({
-                                            id: "",
+                                            id: root.editingBindId,
                                             material_type_key: root.selectedTypeKey,
                                             scope_type: sc.scopeType,
                                             target_id: sc.targetId,
+                                            board_type: root.newBindBoardType || "",
                                             module_id: root.newBindModuleId,
-                                            insert_position: root.newBindPosition || "after",
+                                            insert_position: pl.pos,
                                             anchor_key: root.newBindAnchorKey || "",
-                                            sort_order: (autoBindCard.scopeBindings.length + 1) * 10
+                                            anchor_occurrence: pl.occ,
+                                            fallback_anchors: fallbacksPayload,
+                                            sort_order: wasEdit ? root.editingBindSortOrder : (autoBindCard.scopeBindings.length + 1) * 10
                                         })))
-                                        if (res.ok) root.toastRequested("已绑定自动加入工序")
+                                        if (res.ok) {
+                                            root.resetBindEditor()
+                                            root.toastRequested(wasEdit ? "已更新自动加工序规则" : "已绑定自动加入工序")
+                                        }
+                                    }
+                                }
+                                AppButton {
+                                    visible: root.editingBindId !== ""
+                                    th: root.th; implicitWidth: 56; implicitHeight: 36; text: "取消"
+                                    onClicked: root.resetBindEditor()
+                                }
+                            }
+
+                            /* 可选备选参照顺位条（解决不同板类模板缺少首选工序时的兜底顺序） */
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: root.newBindFallbacks.length > 0
+                                              ? "备选参照顺位（当前模板没有首选工序时，按下列顺序自动查找）："
+                                              : "提示：可按「首个 / 最后一个」精准定位重复工序；若部分模板无该工序，可添加备选顺位"
+                                        color: root.th.textTertiary
+                                        font.family: root.th.fontFamily
+                                        font.pixelSize: root.th.fsMicro
+                                        elide: Text.ElideRight
+                                    }
+                                    AppButton {
+                                        visible: root.newBindFallbacks.length < 5
+                                        th: root.th; implicitWidth: 112; implicitHeight: 26
+                                        text: root.newBindFallbacks.length > 0 ? "+ 再加备选" : "+ 备选位置"
+                                        onClicked: root.addFallbackSlot()
+                                    }
+                                }
+
+                                Repeater {
+                                    model: root.newBindFallbacks
+                                    delegate: RowLayout {
+                                        id: fbRow
+                                        property int fbIdx: index
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Text {
+                                            text: "备选 " + (fbRow.fbIdx + 1) + "："
+                                            color: root.th.textSecondary
+                                            font.family: root.th.fontFamily
+                                            font.pixelSize: root.th.fsCaption
+                                        }
+                                        MiSelect {
+                                            th: root.th
+                                            Layout.preferredWidth: 190
+                                            popupMinWidth: 220
+                                            implicitHeight: 30
+                                            placeholderText: "选择备选参照工序"
+                                            model: root.anchorOptionsOnly()
+                                            textRole: "label"
+                                            valueRole: "key"
+                                            currentValue: modelData.anchor_key || ""
+                                            onSelected: root.updateFallbackSlot(fbRow.fbIdx, "anchor_key", value)
+                                        }
+                                        MiSelect {
+                                            th: root.th
+                                            Layout.preferredWidth: 174
+                                            popupMinWidth: 196
+                                            implicitHeight: 30
+                                            model: root.placementOptions
+                                            textRole: "label"
+                                            valueRole: "key"
+                                            currentValue: modelData.placement || "last:before"
+                                            onSelected: root.updateFallbackSlot(fbRow.fbIdx, "placement", value)
+                                        }
+                                        AppButton {
+                                            th: root.th; implicitWidth: 42; implicitHeight: 28; text: "删"
+                                            onClicked: root.removeFallbackSlot(fbRow.fbIdx)
+                                        }
+                                        Item { Layout.fillWidth: true }
                                     }
                                 }
                             }
