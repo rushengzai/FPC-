@@ -4,13 +4,12 @@ import QtQuick.Layouts 1.15
 import "../../components"
 import "MiAlignUtil.js" as AlignUtil
 
-/* 客户端与管理端共用的工艺说明大框 / 全屏编辑器：支持选中文字左对齐 / 右对齐（未选中默认居中）与实时 Excel 并排预览 */
+/* 客户端与管理端共用的工艺说明大框编辑器：支持选中文字左对齐 / 右对齐（未选中默认居中）与实时 Excel 并排预览 */
 Popup {
     id: root
     property QtObject th
     property real hostWidth: 1360
     property real hostHeight: 860
-    property bool isFullScreen: false
     property string dialogTitle: "编辑工艺说明"
     property var matchedCategories: []
     property bool modelPlaceholderMode: false
@@ -32,18 +31,18 @@ Popup {
     dim: true
     focus: true
     closePolicy: Popup.CloseOnEscape
-    width: isFullScreen ? Math.max(720, hostWidth - 28) : Math.min(820, Math.max(600, hostWidth - 80))
-    height: isFullScreen ? Math.max(520, hostHeight - 28) : Math.min(580, Math.max(460, hostHeight - 100))
+    width: Math.min(860, Math.max(640, hostWidth - 80))
+    height: Math.min(600, Math.max(480, hostHeight - 100))
     x: Math.round(((parent ? parent.width : hostWidth) - width) / 2)
     y: Math.round(((parent ? parent.height : hostHeight) - height) / 2)
-    padding: 0
+    padding: root.th ? root.th.gapL : 16
 
     Overlay.modal: Rectangle {
         color: root.th ? Qt.rgba(root.th.overlay.r, root.th.overlay.g, root.th.overlay.b, root.th.dark ? 0.56 : 0.36) : "#5C000000"
     }
 
     background: Rectangle {
-        radius: root.isFullScreen ? 8 : (root.th ? root.th.radiusCard : 16)
+        radius: root.th ? root.th.radiusCard : 16
         color: root.th ? root.th.surface : "#FFFFFF"
         border.width: 1
         border.color: root.th ? root.th.borderStrong : "#D0D7DE"
@@ -97,10 +96,9 @@ Popup {
         editorArea.forceActiveFocus()
     }
 
-    function openEditor(title, initialText, initialSegments, matchedCats, startFullScreen, isModelPlaceholder) {
+    function openEditor(title, initialText, initialSegments, matchedCats, _unusedFullScreen, isModelPlaceholder) {
         root.dialogTitle = title || "编辑工艺说明"
         root.matchedCategories = Array.isArray(matchedCats) ? matchedCats : []
-        root.isFullScreen = !!startFullScreen
         root.modelPlaceholderMode = !!isModelPlaceholder
 
         var validSegs = AlignUtil.parseSegments(initialSegments)
@@ -137,11 +135,9 @@ Popup {
     }
 
     contentItem: ColumnLayout {
-        anchors.fill: parent
-        anchors.margins: root.th ? root.th.gapL : 16
         spacing: root.th ? root.th.gapM : 12
 
-        /* ---- 顶栏：标题 + 全屏切换 + 关闭 ---- */
+        /* ---- 顶栏：标题 + 关闭 ---- */
         RowLayout {
             Layout.fillWidth: true
             spacing: root.th.gapS
@@ -154,14 +150,6 @@ Popup {
                 font.pixelSize: root.th.fsSection
                 font.bold: true
                 elide: Text.ElideRight
-            }
-
-            AppButton {
-                th: root.th
-                implicitWidth: 96
-                implicitHeight: 30
-                text: root.isFullScreen ? "退出全屏" : "全屏编辑"
-                onClicked: root.isFullScreen = !root.isFullScreen
             }
 
             AppButton {
@@ -314,6 +302,8 @@ Popup {
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.minimumHeight: 240
+            implicitHeight: 260
             radius: root.th.radiusControl
             color: root.th.surface
             border.width: editorArea.activeFocus ? 2 : 1
