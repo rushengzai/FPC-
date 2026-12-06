@@ -29,6 +29,17 @@ Item {
 
     property string _searchText: ""
     property var _displayRows: []
+    property real _autoPopupWidth: 0
+    property var _pendingTipTarget: null
+    property string _pendingTipText: ""
+
+    function estimateTextWidth(str) {
+        var s = String(str || "")
+        var w = 0
+        for (var i = 0; i < s.length; i++)
+            w += (s.charCodeAt(i) > 255) ? 14.5 : 8.2
+        return w
+    }
 
     function itemText(item) {
         if (item === undefined || item === null)
@@ -79,10 +90,13 @@ Item {
         var list = Array.isArray(model) ? model : []
         var kw = (_searchText || "").trim().toLowerCase()
         var out = []
+        var maxEst = 0
         for (var i = 0; i < list.length; i++) {
             var label = itemText(list[i])
             if (kw && label.toLowerCase().indexOf(kw) === -1)
                 continue
+            var est = estimateTextWidth(label)
+            if (est > maxEst) maxEst = est
             out.push({
                 origIndex: i,
                 rawItem: list[i],
@@ -90,6 +104,7 @@ Item {
                 val: itemValue(list[i])
             })
         }
+        _autoPopupWidth = Math.min(520, Math.ceil(maxEst + 64))
         _displayRows = out
     }
 
@@ -155,14 +170,14 @@ Item {
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: {
-                hoverTip.hide()
+                root.hideHoverTip()
                 root.togglePopup()
             }
             onEntered: {
                 if (!dropPopup.visible && triggerText.truncated && triggerText.text !== "")
-                    root.showHoverTip(triggerBox, triggerText.text)
+                    root.scheduleHoverTip(triggerBox, triggerText.text)
             }
-            onExited: hoverTip.hide()
+            onExited: root.hideHoverTip()
         }
 
         /* 可编辑输入框 */
@@ -208,22 +223,50 @@ Item {
         }
     }
 
-    function showHoverTip(targetItem, fullText) {
+    function scheduleHoverTip(targetItem, fullText) {
+        tipDelayTimer.stop()
+        hoverTip.close()
         if (!targetItem || !fullText) {
-            hoverTip.hide()
+            _pendingTipTarget = null
+            _pendingTipText = ""
             return
         }
+        _pendingTipTarget = targetItem
+        _pendingTipText = fullText
+        tipDelayTimer.restart()
+    }
+
+    function hideHoverTip() {
+        tipDelayTimer.stop()
+        _pendingTipTarget = null
+        _pendingTipText = ""
+        hoverTip.close()
+    }
+
+    function showHoverTipNow() {
+        var targetItem = _pendingTipTarget
+        var fullText = _pendingTipText
+        if (!targetItem || !fullText)
+            return
         hoverTip.text = fullText
         var pt = targetItem.mapToItem(root, 0, 0)
-        var tipW = Math.min(436, tipMetrics.width + 20)
+        var tipW = Math.min(440, tipMetrics.width + 24)
         var win = root.hostWindow()
         var globalPt = targetItem.mapToItem(null, 0, 0)
         var xPos = pt.x
         if (win && globalPt.x + tipW + 12 > win.width)
             xPos = pt.x - (globalPt.x + tipW + 12 - win.width)
+        var estH = Math.max(30, hoverTip.implicitHeight)
         hoverTip.x = xPos
-        hoverTip.y = (win && globalPt.y < Math.max(44, hoverTip.implicitHeight + 12)) ? (pt.y + targetItem.height + 6) : (pt.y - Math.max(32, hoverTip.implicitHeight) - 6)
+        hoverTip.y = (win && globalPt.y < estH + 14) ? (pt.y + targetItem.height + 6) : (pt.y - estH - 6)
         hoverTip.open()
+    }
+
+    Timer {
+        id: tipDelayTimer
+        interval: 420
+        repeat: false
+        onTriggered: root.showHoverTipNow()
     }
 
     TextMetrics {
@@ -233,25 +276,30 @@ Item {
         text: hoverTip.text
     }
 
-    /* 独立高层级悬停全文提示（固定挂在 root 下，避免 ListView 回收影响，z 高于弹出列表） */
+    /* 柔和轻卡片全文提示（固定挂在 root 下，420ms 停顿防抖，风格与全局浅色/深色工作面一致） */
     ToolTip {
         id: hoverTip
         z: 2000
         timeout: -1
-        padding: 8
-        width: Math.min(436, tipMetrics.width + 20)
+        leftPadding: 10
+        rightPadding: 10
+        topPadding: 6
+        bottomPadding: 6
+        width: Math.min(440, tipMetrics.width + 24)
+        enter: Transition { NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 120 } }
+        exit: Transition { NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 90 } }
         contentItem: Text {
             text: hoverTip.text
-            color: root.th ? root.th.surface : "#FFFFFF"
+            color: root.th ? root.th.textPrimary : "#151515"
             font.family: root.th ? root.th.fontFamily : "Microsoft YaHei UI"
             font.pixelSize: root.th ? root.th.fsCaption : 12
             wrapMode: Text.Wrap
         }
         background: Rectangle {
-            radius: 6
-            color: root.th ? root.th.brandStrong : "#2B2A24"
+            radius: 8
+            color: root.th ? root.th.surface : "#FFFFFF"
             border.width: 1
-            border.color: root.th ? root.th.borderStrong : "#444444"
+            border.color: root.th ? root.th.borderStrong : "#C9CDD1"
         }
     }
 
@@ -261,14 +309,18 @@ Item {
         property bool showSearch: Array.isArray(root.model) && root.model.length > 8
         property real estHeight: Math.min(260, Math.max(38, root._displayRows.length * 36)) + (showSearch ? 50 : 14)
         y: root.height + 4
-        width: Math.max(root.width, root.popupMinWidth, 160)
+        width: {
+            var win = root.hostWindow()
+            var maxAllowed = win ? Math.max(240, win.width - 24) : 520
+            return Math.min(maxAllowed, Math.max(root.width, root.popupMinWidth, root._autoPopupWidth, 160))
+        }
         padding: 6
         z: 1000
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
         onAboutToShow: {
-            hoverTip.hide()
+            root.hideHoverTip()
             var win = root.hostWindow()
             if (win) {
                 var pt = root.mapToItem(null, 0, 0)
@@ -286,7 +338,7 @@ Item {
             }
         }
 
-        onClosed: hoverTip.hide()
+        onClosed: root.hideHoverTip()
 
         onOpened: {
             optionList.contentY = 0
@@ -346,6 +398,7 @@ Item {
                     flickDeceleration: 3500
                     maximumFlickVelocity: 2000
                     model: root._displayRows
+                    onContentYChanged: root.hideHoverTip()
                     ScrollBar.vertical: ScrollBar {
                         id: vBar
                         policy: root._displayRows.length > 7 ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded
@@ -395,13 +448,13 @@ Item {
                             cursorShape: Qt.PointingHandCursor
                             onEntered: {
                                 if (rowLabelText.truncated && rowLabelText.text !== "")
-                                    root.showHoverTip(rowBox, rowLabelText.text)
+                                    root.scheduleHoverTip(rowBox, rowLabelText.text)
                                 else
-                                    hoverTip.hide()
+                                    root.hideHoverTip()
                             }
-                            onExited: hoverTip.hide()
+                            onExited: root.hideHoverTip()
                             onClicked: {
-                                hoverTip.hide()
+                                root.hideHoverTip()
                                 var idx = modelData.origIndex
                                 var raw = modelData.rawItem
                                 var val = modelData.val
