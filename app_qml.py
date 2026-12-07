@@ -147,6 +147,16 @@ class QmlSystemShell(QObject):
         self.window.removeEventFilter(self)
 
 
+def configure_high_dpi() -> None:
+    """在创建 QApplication 前启用高 DPI 缩放与非整数倍率直通。"""
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+
+    policy_enum = getattr(Qt, "HighDpiScaleFactorRoundingPolicy", None)
+    if policy_enum is not None and hasattr(QApplication, "setHighDpiScaleFactorRoundingPolicy"):
+        QApplication.setHighDpiScaleFactorRoundingPolicy(policy_enum.PassThrough)
+
+
 def main() -> int:
     logger = setup_logging()
     logger.info(
@@ -166,8 +176,7 @@ def main() -> int:
     except Exception:
         logger.debug("设置 AppUserModelID 失败", exc_info=True)
 
-    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    configure_high_dpi()
     qapp = QApplication(sys.argv)
     qapp.setApplicationName(APP_NAME)
     qapp.setApplicationVersion(fpc_app_version())

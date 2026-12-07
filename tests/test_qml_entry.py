@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import inspect
 import logging
 import os
 import unittest
@@ -11,16 +13,44 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from PySide2.QtCore import QEvent, QObject, Signal
+    from PySide2.QtCore import QEvent, QObject, Qt, Signal
     from PySide2.QtGui import QWindow
     from PySide2.QtWidgets import QApplication, QSystemTrayIcon
-    from app_qml import QmlSystemShell
+    from app_qml import QmlSystemShell, configure_high_dpi, main
 except Exception as exc:  # pragma: no cover - 环境缺少 Qt 时跳过
     QApplication = None
     QmlSystemShell = None
     IMPORT_ERROR = exc
 else:
     IMPORT_ERROR = None
+
+
+@unittest.skipUnless(QmlSystemShell is not None, "QML 入口不可用：%s" % IMPORT_ERROR)
+class TestHighDpiStartup(unittest.TestCase):
+    def test_configure_high_dpi_enables_fractional_scaling(self):
+        attribute_patch = mock.patch.object(QApplication, "setAttribute")
+        policy_patch = mock.patch.object(QApplication, "setHighDpiScaleFactorRoundingPolicy")
+        with attribute_patch as set_attribute, policy_patch as set_policy:
+            configure_high_dpi()
+
+        set_attribute.assert_any_call(Qt.AA_EnableHighDpiScaling, True)
+        set_attribute.assert_any_call(Qt.AA_UseHighDpiPixmaps, True)
+        set_policy.assert_called_once_with(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+
+    def test_main_configures_high_dpi_before_creating_application(self):
+        main_body = ast.parse(inspect.getsource(main)).body[0].body
+        calls = [
+            ast.dump(statement.value)
+            for statement in main_body
+            if isinstance(statement, (ast.Expr, ast.Assign, ast.AnnAssign))
+            and isinstance(statement.value, ast.Call)
+        ]
+        configure_call = ast.dump(ast.parse("configure_high_dpi()", mode="eval").body)
+        create_call = ast.dump(ast.parse("QApplication(sys.argv)", mode="eval").body)
+
+        self.assertIn(configure_call, calls)
+        self.assertIn(create_call, calls)
+        self.assertLess(calls.index(configure_call), calls.index(create_call))
 
 
 @unittest.skipUnless(QmlSystemShell is not None, "QML 入口不可用：%s" % IMPORT_ERROR)
