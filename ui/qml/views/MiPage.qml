@@ -533,7 +533,9 @@ Item {
             }
             Text {
                 Layout.fillWidth: true
-                text: "输入管理员账号与密码进入工艺库管理端（默认账号 admin，初始密码 xytd1234）。"
+                text: (root.miApi && root.miApi.isGenericEdition)
+                      ? "输入管理员账号与密码进入工艺库管理端（默认账号 admin，初始密码 admin1234）。"
+                      : "输入管理员账号与密码进入工艺库管理端（默认账号 admin，初始密码 xytd1234）。"
                 color: root.th.textSecondary
                 font.family: root.th.fontFamily
                 font.pixelSize: root.th.fsCaption

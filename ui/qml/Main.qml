@@ -17,7 +17,7 @@ ApplicationWindow {
     minimumWidth: Math.min(1120, Math.max(880, availScreenW - 32))
     minimumHeight: Math.min(720, Math.max(560, availScreenH - 64))
     visible: true
-    title: "鑫盈通达 FPC 工程自检工具"
+    title: (miApi && miApi.isGenericEdition) ? "FPC 工程自检工具 · 通用 MI 版" : "鑫盈通达 FPC 工程自检工具"
     color: th.bg
 
     // 启动时按当前屏幕逻辑可用区（已折算系统 DPI 缩放）钳位初始尺寸并居中，
@@ -146,7 +146,7 @@ ApplicationWindow {
                                 font.bold: true
                             }
                             Text {
-                                text: "鑫盈通达"
+                                text: (win.miApi && win.miApi.isGenericEdition) ? "通用 MI 工艺版" : "鑫盈通达"
                                 color: th.textTertiary
                                 font.family: th.fontFamily
                                 font.pixelSize: th.fsCaption
