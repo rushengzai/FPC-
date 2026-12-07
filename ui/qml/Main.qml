@@ -9,13 +9,29 @@ import "views"
 /* 主窗口壳：通过 bridge、fileModel、filteredFileModel 与 checkModel 协调文件复核、自动拼版、预览抽屉与全局弹窗。 */
 ApplicationWindow {
     id: win
+    readonly property int availScreenW: Screen.desktopAvailableWidth > 0 ? Screen.desktopAvailableWidth : 1360
+    readonly property int availScreenH: Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight : 860
+
     width: 1360
     height: 860
-    minimumWidth: 1120
-    minimumHeight: 720
+    minimumWidth: Math.min(1120, Math.max(880, availScreenW - 32))
+    minimumHeight: Math.min(720, Math.max(560, availScreenH - 64))
     visible: true
     title: "鑫盈通达 FPC 工程自检工具"
     color: th.bg
+
+    // 启动时按当前屏幕逻辑可用区（已折算系统 DPI 缩放）钳位初始尺寸并居中，
+    // 仅执行一次，避免拖动到副屏或手动调整窗口大小时被绑定强行覆盖。
+    Component.onCompleted: {
+        if (Screen.desktopAvailableWidth <= 0 || Screen.desktopAvailableHeight <= 0)
+            return
+        var targetW = Math.max(minimumWidth, Math.min(1360, availScreenW - 48))
+        var targetH = Math.max(minimumHeight, Math.min(860, availScreenH - 64))
+        win.width = targetW
+        win.height = targetH
+        win.x = Math.max(0, Math.round((availScreenW - targetW) / 2))
+        win.y = Math.max(0, Math.round((availScreenH - targetH - 32) / 2))
+    }
 
     Settings {
         id: userSettings
