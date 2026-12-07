@@ -39,11 +39,27 @@ Item {
     property string moduleSearch: ""
     property var filteredOfficialModules: []
 
+    // 默认流程拖拽状态："" | "reorder" | "module"
+    property string fwDragMode: ""
+    property var fwDragPayload: null
+    property int fwDragSourceIndex: -1
+    property int fwDropInsertIndex: -1
+    property string fwDragGhostTitle: ""
+    property real fwDragGhostX: 0
+    property real fwDragGhostY: 0
+    property real _fwDragLastGlobalX: 0
+    property real _fwDragLastGlobalY: 0
+
     property string selectedCustomerCode: ""
     property var editingCustomer: null
     property bool customerDirty: false
     property string pendingSwitchKind: "" // "framework" | "customer"
     property var pendingSwitchTarget: null
+
+    /* 原生 ListModel 驱动默认流程：拖拽/上移/下移/增删 0 重建、0 跳顶，并支持平滑补位动画 */
+    ListModel {
+        id: fwStepModel
+    }
 
     function deepClone(obj) { return MiShared.deepClone(obj) }
 
@@ -97,10 +113,153 @@ Item {
         filteredOfficialModules = out
     }
 
+    function rebuildFwStepModel(keepScrollY) {
+        fwStepModel.clear()
+        var ids = (root.editingFramework && Array.isArray(root.editingFramework.module_ids))
+                  ? root.editingFramework.module_ids : []
+        for (var i = 0; i < ids.length; i++)
+            fwStepModel.append({ modId: String(ids[i]) })
+        if (keepScrollY !== undefined && keepScrollY > 0) {
+            var maxY = Math.max(0, fwModListView.contentHeight - fwModListView.height)
+            fwModListView.contentY = Math.min(keepScrollY, maxY)
+        }
+    }
+
+    function moveFrameworkStep(fromIdx, toIdx) {
+        if (!root.editingFramework || !Array.isArray(root.editingFramework.module_ids))
+            return
+        var ids = root.editingFramework.module_ids
+        if (fromIdx < 0 || fromIdx >= ids.length)
+            return
+        var target = Math.max(0, Math.min(ids.length, toIdx))
+        if (target === fromIdx || target === fromIdx + 1)
+            return
+        var moved = ids.splice(fromIdx, 1)[0]
+        var finalIdx = target > fromIdx ? target - 1 : target
+        ids.splice(finalIdx, 0, moved)
+        fwStepModel.move(fromIdx, finalIdx, 1)
+        root.frameworkDirty = true
+    }
+
+    function insertFrameworkModule(modId, insertIdx) {
+        if (!root.editingFramework || !modId)
+            return
+        if (!Array.isArray(root.editingFramework.module_ids))
+            root.editingFramework.module_ids = []
+        var ids = root.editingFramework.module_ids
+        var pos = (insertIdx >= 0 && insertIdx <= ids.length) ? insertIdx : ids.length
+        ids.splice(pos, 0, modId)
+        fwStepModel.insert(pos, { modId: String(modId) })
+        root.frameworkDirty = true
+    }
+
+    function removeFrameworkStep(idx) {
+        if (!root.editingFramework || !Array.isArray(root.editingFramework.module_ids))
+            return
+        var ids = root.editingFramework.module_ids
+        if (idx < 0 || idx >= ids.length)
+            return
+        ids.splice(idx, 1)
+        fwStepModel.remove(idx, 1)
+        root.frameworkDirty = true
+    }
+
+    function isNoOpFwDrop(insertIdx) {
+        return root.fwDragMode === "reorder" &&
+               (insertIdx === root.fwDragSourceIndex || insertIdx === root.fwDragSourceIndex + 1)
+    }
+
+    function updateFwDragTarget(globalX, globalY) {
+        root._fwDragLastGlobalX = globalX
+        root._fwDragLastGlobalY = globalY
+        root.fwDragGhostX = globalX + 14
+        root.fwDragGhostY = globalY - 16
+        var pt = fwModListView.mapFromItem(root, globalX, globalY)
+        if (pt.x < 0 || pt.x > fwModListView.width || pt.y < 0 || pt.y > fwModListView.height) {
+            root.fwDropInsertIndex = -1
+            return
+        }
+        if (fwStepModel.count === 0) {
+            root.fwDropInsertIndex = 0
+            return
+        }
+        var probeX = Math.max(12, Math.min(pt.x, fwModListView.width - 20))
+        var contentY = pt.y + fwModListView.contentY
+        var idx = fwModListView.indexAt(probeX, contentY)
+        if (idx === -1) {
+            var nextIdx = fwModListView.indexAt(probeX, contentY + fwModListView.spacing + 2)
+            if (nextIdx !== -1)
+                root.fwDropInsertIndex = nextIdx
+            else
+                root.fwDropInsertIndex = (contentY <= 8) ? 0 : fwStepModel.count
+        } else {
+            var item = fwModListView.itemAtIndex(idx)
+            if (item && contentY > item.y + item.height * 0.5)
+                root.fwDropInsertIndex = idx + 1
+            else
+                root.fwDropInsertIndex = idx
+        }
+    }
+
+    function finishFwDrag() {
+        fwEdgeScrollTimer.stop()
+        var dragKind = root.fwDragMode
+        var insertAt = root.fwDropInsertIndex
+        var payload = root.fwDragPayload
+        var srcIdx = root.fwDragSourceIndex
+        root.fwDragMode = ""
+        root.fwDragPayload = null
+        root.fwDragSourceIndex = -1
+        root.fwDropInsertIndex = -1
+        if (insertAt < 0)
+            return
+        if (dragKind === "reorder" && srcIdx >= 0) {
+            moveFrameworkStep(srcIdx, insertAt)
+        } else if (dragKind === "module" && payload) {
+            insertFrameworkModule(payload, insertAt)
+        }
+    }
+
+    function cancelFwDrag() {
+        fwEdgeScrollTimer.stop()
+        root.fwDragMode = ""
+        root.fwDragPayload = null
+        root.fwDragSourceIndex = -1
+        root.fwDropInsertIndex = -1
+    }
+
+    Timer {
+        id: fwEdgeScrollTimer
+        interval: 25
+        repeat: true
+        running: root.fwDragMode !== ""
+        onTriggered: {
+            var pt = fwModListView.mapFromItem(root, root._fwDragLastGlobalX, root._fwDragLastGlobalY)
+            if (pt.x < 0 || pt.x > fwModListView.width)
+                return
+            var maxY = Math.max(0, fwModListView.contentHeight - fwModListView.height)
+            if (maxY <= 0)
+                return
+            var delta = 0
+            if (pt.y >= 0 && pt.y < 44)
+                delta = -Math.max(6, Math.round((44 - pt.y) * 0.45))
+            else if (pt.y > fwModListView.height - 44 && pt.y <= fwModListView.height)
+                delta = Math.max(6, Math.round((pt.y - (fwModListView.height - 44)) * 0.45))
+            if (delta !== 0) {
+                fwModListView.contentY = Math.max(0, Math.min(maxY, fwModListView.contentY + delta))
+                root.updateFwDragTarget(root._fwDragLastGlobalX, root._fwDragLastGlobalY)
+            }
+        }
+    }
+
     function selectFramework(fw) {
+        cancelFwDrag()
+        var sameBoard = !!(fw && fw.board_type === selectedBoardType)
+        var keepY = sameBoard ? fwModListView.contentY : 0
         selectedBoardType = fw ? fw.board_type : ""
         editingFramework = fw ? deepClone(fw) : null
         frameworkDirty = false
+        rebuildFwStepModel(keepY)
     }
 
     function requestSelectFramework(fw) {
@@ -184,6 +343,7 @@ Item {
         }
     }
 
+    onModeChanged: if (mode !== 0) cancelFwDrag()
     onLibraryCacheChanged: syncSelections()
     onLibraryDataChanged: syncSelections()
     Component.onCompleted: syncSelections()
@@ -271,7 +431,7 @@ Item {
                         Text {
                             Layout.fillWidth: true
                             text: "「" + (root.editingFramework ? root.editingFramework.board_type : "") + "」默认流程（" +
-                                  (root.editingFramework && root.editingFramework.module_ids ? root.editingFramework.module_ids.length : 0) + " 步）"
+                                  fwStepModel.count + " 步）"
                             color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: true
                             elide: Text.ElideRight
                         }
@@ -282,7 +442,7 @@ Item {
                             onClicked: {
                                 if (!root.miApi || !root.editingFramework) return
                                 var res = root.callApi(root.miApi.deleteBoardFramework(root.editingFramework.board_type))
-                                if (res.ok) { root.selectedBoardType = ""; root.editingFramework = null; root.frameworkDirty = false; root.toastRequested("已删除该产品模板") }
+                                if (res.ok) { root.cancelFwDrag(); root.selectedBoardType = ""; root.editingFramework = null; root.frameworkDirty = false; fwStepModel.clear(); root.toastRequested("已删除该产品模板") }
                             }
                         }
                         AppButton {
@@ -297,53 +457,163 @@ Item {
 
                     Text {
                         Layout.fillWidth: true
-                        text: "点右侧工序库里的「+ 加入」即可排进这里，调整完点「保存流程」生效"
+                        text: "拖动工序条可调顺序，也可从右侧工序库直接拖入指定位置，改完点「保存流程」生效"
                         color: root.th.textTertiary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption
                     }
 
-                    ListView {
-                        id: fwModListView
-                        Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 6
-                        boundsBehavior: Flickable.StopAtBounds
-                        model: root.editingFramework ? root.editingFramework.module_ids : []
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                        delegate: Rectangle {
-                            property int mIdx: index
-                            width: fwModListView.width - 10; implicitHeight: 42; radius: 8
-                            color: root.th.surfaceSubtle; border.width: 1; border.color: root.th.border
-                            RowLayout {
-                                anchors { fill: parent; leftMargin: 12; rightMargin: 8 }
-                                spacing: 6
-                                Text { text: (mIdx + 1) + "."; color: root.th.brand; font.pixelSize: root.th.fsBody; font.bold: true; Layout.preferredWidth: 30 }
-                                Text { Layout.fillWidth: true; text: root.moduleName(modelData); color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; elide: Text.ElideRight }
-                                AppButton {
-                                    th: root.th; implicitWidth: 48; implicitHeight: 28; text: "上移"; enabled: mIdx > 0
-                                    onClicked: {
-                                        var next = root.deepClone(root.editingFramework)
-                                        var it = next.module_ids.splice(mIdx, 1)[0]
-                                        next.module_ids.splice(mIdx - 1, 0, it)
-                                        root.editingFramework = next
-                                        root.frameworkDirty = true
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+
+                        ListView {
+                            id: fwModListView
+                            anchors.fill: parent
+                            clip: true
+                            spacing: 2
+                            cacheBuffer: 3000
+                            interactive: root.fwDragMode === ""
+                            boundsBehavior: Flickable.StopAtBounds
+                            model: fwStepModel
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                            moveDisplaced: Transition {
+                                NumberAnimation { properties: "y"; duration: 120; easing.type: Easing.OutCubic }
+                            }
+                            removeDisplaced: Transition {
+                                NumberAnimation { properties: "y"; duration: 120; easing.type: Easing.OutCubic }
+                            }
+                            addDisplaced: Transition {
+                                NumberAnimation { properties: "y"; duration: 120; easing.type: Easing.OutCubic }
+                            }
+
+                            delegate: Item {
+                                id: fwRowWrap
+                                property int mIdx: index
+                                property bool isDraggingSelf: root.fwDragMode === "reorder" && root.fwDragSourceIndex === mIdx
+                                width: fwModListView.width - 10
+                                height: 48
+
+                                /* 顶部插入指示线 */
+                                Rectangle {
+                                    visible: root.fwDragMode !== "" && root.fwDropInsertIndex === fwRowWrap.mIdx && !root.isNoOpFwDrop(root.fwDropInsertIndex)
+                                    anchors { left: parent.left; right: parent.right; top: parent.top }
+                                    height: 3
+                                    radius: 2
+                                    color: root.th.brand
+                                    z: 10
+                                }
+
+                                /* 底部插入指示线（仅最后一项） */
+                                Rectangle {
+                                    visible: root.fwDragMode !== "" && fwRowWrap.mIdx === fwStepModel.count - 1 && root.fwDropInsertIndex === fwStepModel.count && !root.isNoOpFwDrop(root.fwDropInsertIndex)
+                                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                                    height: 3
+                                    radius: 2
+                                    color: root.th.brand
+                                    z: 10
+                                }
+
+                                Rectangle {
+                                    id: fwRowCard
+                                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter }
+                                    height: 42
+                                    radius: 8
+                                    opacity: fwRowWrap.isDraggingSelf ? 0.42 : 1.0
+                                    color: (rowDragArea.containsMouse && root.fwDragMode === "") ? root.th.surfaceHover : root.th.surfaceSubtle
+                                    border.width: 1
+                                    border.color: (rowDragArea.containsMouse && root.fwDragMode === "") ? root.th.brandLine : root.th.border
+
+                                    /* 整行抓手拖拽（按钮区位于上层，点击按钮不受影响） */
+                                    MouseArea {
+                                        id: rowDragArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        preventStealing: true
+                                        cursorShape: dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                        property point pressPt: Qt.point(0, 0)
+                                        property bool dragging: false
+                                        onPressed: {
+                                            pressPt = Qt.point(mouse.x, mouse.y)
+                                            dragging = false
+                                        }
+                                        onPositionChanged: {
+                                            if (!pressed) return
+                                            if (!dragging && (Math.abs(mouse.y - pressPt.y) > 5 || Math.abs(mouse.x - pressPt.x) > 5)) {
+                                                dragging = true
+                                                root.fwDragMode = "reorder"
+                                                root.fwDragSourceIndex = fwRowWrap.mIdx
+                                                root.fwDragGhostTitle = "移动 #" + (fwRowWrap.mIdx + 1) + " " + root.moduleName(model.modId)
+                                            }
+                                            if (dragging) {
+                                                var g = rowDragArea.mapToItem(root, mouse.x, mouse.y)
+                                                root.updateFwDragTarget(g.x, g.y)
+                                            }
+                                        }
+                                        onReleased: {
+                                            if (dragging) {
+                                                dragging = false
+                                                root.finishFwDrag()
+                                            }
+                                        }
+                                        onCanceled: {
+                                            if (dragging) {
+                                                dragging = false
+                                                root.cancelFwDrag()
+                                            }
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        anchors { fill: parent; leftMargin: 10; rightMargin: 8 }
+                                        spacing: 6
+                                        Text {
+                                            text: "⋮⋮"
+                                            color: rowDragArea.containsMouse ? root.th.brand : root.th.textTertiary
+                                            font.pixelSize: 13
+                                            Layout.preferredWidth: 16
+                                            horizontalAlignment: Text.AlignHCenter
+                                        }
+                                        Text { text: (fwRowWrap.mIdx + 1) + "."; color: root.th.brand; font.pixelSize: root.th.fsBody; font.bold: true; Layout.preferredWidth: 30 }
+                                        Text { Layout.fillWidth: true; text: root.moduleName(model.modId); color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; elide: Text.ElideRight }
+                                        AppButton {
+                                            th: root.th; implicitWidth: 48; implicitHeight: 28; text: "上移"; enabled: fwRowWrap.mIdx > 0
+                                            onClicked: root.moveFrameworkStep(fwRowWrap.mIdx, fwRowWrap.mIdx - 1)
+                                        }
+                                        AppButton {
+                                            th: root.th; implicitWidth: 48; implicitHeight: 28; text: "下移"; enabled: fwRowWrap.mIdx < fwStepModel.count - 1
+                                            onClicked: root.moveFrameworkStep(fwRowWrap.mIdx, fwRowWrap.mIdx + 2)
+                                        }
+                                        AppButton {
+                                            th: root.th; implicitWidth: 48; implicitHeight: 28; text: "移除"
+                                            onClicked: root.removeFrameworkStep(fwRowWrap.mIdx)
+                                        }
                                     }
                                 }
-                                AppButton {
-                                    th: root.th; implicitWidth: 48; implicitHeight: 28; text: "下移"; enabled: root.editingFramework && mIdx < root.editingFramework.module_ids.length - 1
-                                    onClicked: {
-                                        var next = root.deepClone(root.editingFramework)
-                                        var it = next.module_ids.splice(mIdx, 1)[0]
-                                        next.module_ids.splice(mIdx + 1, 0, it)
-                                        root.editingFramework = next
-                                        root.frameworkDirty = true
-                                    }
+                            }
+                        }
+
+                        /* 空流程拖放引导 */
+                        Rectangle {
+                            visible: fwStepModel.count === 0
+                            anchors.centerIn: parent
+                            width: Math.min(parent.width - 24, 340)
+                            height: 96
+                            radius: root.th.radiusControl
+                            color: root.fwDragMode === "module" ? root.th.brandSoft : root.th.surfaceSubtle
+                            border.width: root.fwDragMode === "module" ? 2 : 1
+                            border.color: root.fwDragMode === "module" ? root.th.brand : root.th.border
+                            ColumnLayout {
+                                anchors.centerIn: parent
+                                spacing: 4
+                                Text {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: root.fwDragMode === "module" ? "松手加入默认流程" : "当前默认流程为空"
+                                    color: root.th.textPrimary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBody; font.bold: true
                                 }
-                                AppButton {
-                                    th: root.th; implicitWidth: 48; implicitHeight: 28; text: "移除"
-                                    onClicked: {
-                                        var next = root.deepClone(root.editingFramework)
-                                        next.module_ids.splice(mIdx, 1)
-                                        root.editingFramework = next
-                                        root.frameworkDirty = true
-                                    }
+                                Text {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: "从右侧标准工序库拖入，或点击「+ 加入流程」"
+                                    color: root.th.textTertiary; font.family: root.th.fontFamily; font.pixelSize: root.th.fsCaption
                                 }
                             }
                         }
@@ -378,6 +648,7 @@ Item {
                     ListView {
                         id: modLibListView
                         Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 6
+                        interactive: root.fwDragMode === ""
                         boundsBehavior: Flickable.StopAtBounds
                         model: root.filteredOfficialModules
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -389,7 +660,44 @@ Item {
                             border.width: 1
                             border.color: modRowHover.containsMouse ? root.th.brand : root.th.border
 
-                            MouseArea { id: modRowHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                            MouseArea {
+                                id: modRowHover
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                preventStealing: true
+                                cursorShape: root.editingFramework ? (dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor) : Qt.ArrowCursor
+                                property point pressPt: Qt.point(0, 0)
+                                property bool dragging: false
+                                onPressed: {
+                                    pressPt = Qt.point(mouse.x, mouse.y)
+                                    dragging = false
+                                }
+                                onPositionChanged: {
+                                    if (!pressed || !root.editingFramework) return
+                                    if (!dragging && (Math.abs(mouse.x - pressPt.x) > 5 || Math.abs(mouse.y - pressPt.y) > 5)) {
+                                        dragging = true
+                                        root.fwDragMode = "module"
+                                        root.fwDragPayload = modelData.id
+                                        root.fwDragGhostTitle = "拖入：" + (modelData.name || "工序")
+                                    }
+                                    if (dragging) {
+                                        var g = modRowHover.mapToItem(root, mouse.x, mouse.y)
+                                        root.updateFwDragTarget(g.x, g.y)
+                                    }
+                                }
+                                onReleased: {
+                                    if (dragging) {
+                                        dragging = false
+                                        root.finishFwDrag()
+                                    }
+                                }
+                                onCanceled: {
+                                    if (dragging) {
+                                        dragging = false
+                                        root.cancelFwDrag()
+                                    }
+                                }
+                            }
 
                             ColumnLayout {
                                 id: modItemCol
@@ -411,11 +719,8 @@ Item {
                                         th: root.th; primary: true; implicitWidth: 74; implicitHeight: 26; text: "+ 加入流程"
                                         enabled: !!root.editingFramework
                                         onClicked: {
-                                            if (!root.editingFramework) return
-                                            var next = root.deepClone(root.editingFramework)
-                                            next.module_ids.push(modelData.id)
-                                            root.editingFramework = next
-                                            root.frameworkDirty = true
+                                            root.insertFrameworkModule(modelData.id, fwStepModel.count)
+                                            fwModListView.positionViewAtEnd()
                                         }
                                     }
                                     Item { Layout.fillWidth: true }
@@ -704,6 +1009,28 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    /* ---- 拖拽跟手悬浮预览 ---- */
+    Rectangle {
+        visible: root.fwDragMode !== ""
+        x: Math.max(0, Math.min(root.width - width, root.fwDragGhostX))
+        y: Math.max(0, Math.min(root.height - height, root.fwDragGhostY))
+        width: fwGhostText.implicitWidth + 28
+        height: 34
+        radius: root.th.radiusControl
+        color: root.th.brandStrong
+        opacity: 0.92
+        z: 999
+        Text {
+            id: fwGhostText
+            anchors.centerIn: parent
+            text: root.fwDragGhostTitle
+            color: root.th.surface
+            font.family: root.th.fontFamily
+            font.pixelSize: root.th.fsBodySmall
+            font.bold: true
         }
     }
 
