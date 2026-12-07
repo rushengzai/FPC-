@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -11,6 +12,10 @@ APP_NAME = "FPCInspect"
 LOG_FILENAME = "app.log"
 LOG_MAX_BYTES = 1024 * 1024      # 单个日志文件 1 MB
 LOG_BACKUP_COUNT = 5             # 保留 5 个历史文件（app.log.1 ~ app.log.5）
+
+MI_EDITION_XYTD = "xytd"
+MI_EDITION_GENERIC = "generic"
+MI_EDITIONS = (MI_EDITION_XYTD, MI_EDITION_GENERIC)
 
 _logger = None
 
@@ -52,14 +57,67 @@ def fpc_log_path() -> Path:
     return fpc_log_dir() / LOG_FILENAME
 
 
-def fpc_app_version() -> str:
-    """版本号：打包后读程序目录的 version.json，源码运行读 build/version.py。"""
-    candidates = []
+def _packaged_dirs():
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        candidates.append(Path(meipass) / "version.json")
+        yield Path(meipass)
     if getattr(sys, "frozen", False):
-        candidates.append(Path(sys.executable).resolve().parent / "version.json")
+        yield Path(sys.executable).resolve().parent
+
+
+def _edition_candidate(value, source):
+    if value in MI_EDITIONS:
+        return value
+    logging.getLogger(APP_NAME).warning("忽略 %s 中无效的 MI 版本：%r", source, value)
+    return None
+
+
+def resolve_mi_edition(argv=None) -> str:
+    """按命令行、环境变量和配置文件的顺序选择 MI 版本。"""
+    args = list(sys.argv[1:] if argv is None else argv)
+    option = "--mi-edition"
+    for index, arg in enumerate(args):
+        if arg == "--":
+            break
+        if arg == option:
+            value = args[index + 1] if index + 1 < len(args) else ""
+            if value.startswith("--"):
+                value = ""
+        elif arg.startswith(option + "="):
+            value = arg.partition("=")[2]
+        else:
+            continue
+        edition = _edition_candidate(value, option)
+        if edition is not None:
+            return edition
+
+    env_value = os.environ.get("FPC_MI_EDITION")
+    if env_value is not None:
+        edition = _edition_candidate(env_value, "FPC_MI_EDITION")
+        if edition is not None:
+            return edition
+
+    for directory in dict.fromkeys((*_packaged_dirs(), Path(__file__).resolve().parent)):
+        path = directory / "mi_edition.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, RecursionError) as exc:
+            logging.getLogger(APP_NAME).warning("无法读取 MI 版本配置 %s：%s", path, exc)
+            continue
+        if not isinstance(data, dict):
+            logging.getLogger(APP_NAME).warning("MI 版本配置必须为 JSON 对象：%s", path)
+            continue
+        edition = _edition_candidate(data.get("edition"), path)
+        if edition is not None:
+            return edition
+    return MI_EDITION_XYTD
+
+
+def fpc_app_version() -> str:
+    """版本号：打包后读程序目录的 version.json，源码运行读 build/version.py。"""
+    candidates = [directory / "version.json" for directory in _packaged_dirs()]
     candidates.append(Path(__file__).resolve().parent / "build" / "version.py")
     for path in candidates:
         try:

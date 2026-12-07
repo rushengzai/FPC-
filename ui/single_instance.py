@@ -19,9 +19,9 @@ class SingleInstanceGuard(QObject):
 
     activated = Signal()
 
-    def __init__(self, key: str = DEFAULT_KEY, parent: QObject | None = None):
+    def __init__(self, key: str = DEFAULT_KEY, parent: QObject | None = None, *, server_name=None):
         super().__init__(parent)
-        self._key = key
+        self._key = key if server_name is None else server_name
         self._server: QLocalServer | None = None
 
     # ------------------------------------------------------------ public

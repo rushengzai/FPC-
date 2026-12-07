@@ -6,6 +6,7 @@ import ast
 import inspect
 import logging
 import os
+import sys
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -13,6 +14,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
+    import app_qml
     from PySide2.QtCore import QEvent, QObject, Qt, Signal
     from PySide2.QtGui import QWindow
     from PySide2.QtWidgets import QApplication, QSystemTrayIcon
@@ -51,6 +53,34 @@ class TestHighDpiStartup(unittest.TestCase):
         self.assertIn(configure_call, calls)
         self.assertIn(create_call, calls)
         self.assertLess(calls.index(configure_call), calls.index(create_call))
+
+
+@unittest.skipUnless(QmlSystemShell is not None, "QML 入口不可用：%s" % IMPORT_ERROR)
+class TestMiEditionStartup(unittest.TestCase):
+    def test_main_passes_edition_and_only_generic_uses_a_separate_instance_name(self):
+        for edition in ("xytd", "generic"):
+            with self.subTest(edition=edition):
+                make_guard = mock.Mock()
+                make_bridge = mock.Mock()
+                app = mock.Mock()
+                app.exec_.return_value = 0
+                engine = mock.Mock()
+                engine.rootObjects.return_value = [mock.Mock()]
+                with mock.patch.multiple(
+                    app_qml, setup_logging=mock.Mock(), fpc_log_path=mock.Mock(),
+                    _install_excepthook=mock.Mock(), create_install_mutex=mock.Mock(),
+                    resolve_mi_edition=mock.Mock(return_value=edition),
+                    configure_high_dpi=mock.Mock(), QApplication=mock.Mock(return_value=app),
+                    SingleInstanceGuard=make_guard, AppBridge=make_bridge,
+                    create_engine=mock.Mock(return_value=engine), QmlSystemShell=mock.Mock(),
+                ), mock.patch.dict(sys.modules, {"ctypes": mock.Mock()}):
+                    self.assertEqual(main(), 0)
+
+                make_bridge.assert_called_once_with(mi_edition=edition)
+                if edition == "generic":
+                    make_guard.assert_called_once_with(server_name="FPCInspectSingleInstance_Generic")
+                else:
+                    make_guard.assert_called_once_with()
 
 
 @unittest.skipUnless(QmlSystemShell is not None, "QML 入口不可用：%s" % IMPORT_ERROR)

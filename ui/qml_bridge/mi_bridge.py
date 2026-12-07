@@ -8,11 +8,12 @@ from functools import wraps
 from PySide2.QtCore import QObject, Property, Signal, Slot
 from PySide2.QtWidgets import QFileDialog
 
+from app_common import MI_EDITION_GENERIC, MI_EDITION_XYTD
 from config import APP_NAME
 from core.mi import MiError, MiStorage, doc_io, pack_io, synthesizer
 from core.mi.models import (
     array, header_models, json_text, mapping, normalize_aux, normalize_bom_items, normalize_document,
-    parse_json, required, rows,
+    normalize_mi_edition, parse_json, required, rows,
 )
 
 
@@ -76,8 +77,9 @@ class MiBridge(QObject):
     errorOccurred = Signal(str)
     noticeOccurred = Signal(str)
 
-    def __init__(self, parent=None, *, db_path=None):
+    def __init__(self, parent=None, *, db_path=None, edition=MI_EDITION_XYTD):
         super().__init__(parent)
+        self._edition = normalize_mi_edition(edition)
         self._db_path = db_path
         self._storage = None
         self._closed = False
@@ -110,7 +112,7 @@ class MiBridge(QObject):
         if self._closed:
             raise MiError("MI 数据库已关闭")
         if self._storage is None:
-            storage = MiStorage(self._db_path)
+            storage = MiStorage(self._db_path, edition=self._edition)
             try:
                 library = storage.library_snapshot()
                 library_json = json_text(library)
@@ -141,6 +143,19 @@ class MiBridge(QObject):
                 self._report_error(exc)
             finally:
                 self._storage = None
+
+    miEdition = Property(str, lambda self: self._edition, constant=True)
+    isGenericEdition = Property(bool, lambda self: self._edition == MI_EDITION_GENERIC, constant=True)
+
+    def _excel_template_json(self):
+        if not self._closed:
+            try:
+                return json_text(self._database().get_excel_template())
+            except Exception as exc:
+                self._report_error(exc)
+        return "{}"
+
+    excelTemplateJson = Property(str, _excel_template_json, notify=libraryChanged)
 
     @Property(bool, notify=adminStateChanged)
     def isAdmin(self):
@@ -219,6 +234,14 @@ class MiBridge(QObject):
         self.noticeOccurred.emit("管理员密码已更新")
         return {}
 
+    @Slot(str, result=str)
+    @_action
+    def saveExcelTemplateSchema(self, schema_json):
+        self._require_admin()
+        template = self._database().save_excel_template(parse_json(schema_json, "Excel 模板契约"))
+        self._refresh_library()
+        return template
+
     @Slot(result=str)
     @Slot(str, result=str)
     @Slot(str, str, result=str)
@@ -256,7 +279,9 @@ class MiBridge(QObject):
     @Slot(str, result=str)
     @_action
     def generateDraft(self, wizard_json):
-        return synthesizer.generate_draft(self._current_library(), parse_json(wizard_json, "新建向导"))
+        return synthesizer.generate_draft(
+            self._current_library(), parse_json(wizard_json, "新建向导"), edition=self._edition
+        )
 
     @Slot(str, result=str)
     @_action

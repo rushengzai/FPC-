@@ -10,20 +10,23 @@ import stat
 from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile, gettempdir
+from typing import Optional, Tuple
 
 import config
+from app_common import MI_EDITION_GENERIC, MI_EDITION_XYTD
 
 from . import seed_data
 from .models import (
     CATALOGS, OFFICIAL_CATALOGS, MiError, array, format_customers_inline, format_models_inline,
-    header_models, json_text, new_id, normalize_document, normalize_record, parse_json, record_key, required,
-    string, timestamp, validate_library,
+    header_models, json_text, mapping, new_id, normalize_document, normalize_mi_edition, normalize_record,
+    normalize_template_schema, parse_json, record_key, required, string, timestamp, validate_library,
 )
 
 
 _ADMIN_USER = "admin"
 _PASSWORD_ITERATIONS = 100_000
 _DB_NAME = "mi_data.db"
+_GENERIC_DB_NAME = "mi_generic.db"
 _BUSY_TIMEOUT_MS = 5000
 logger = logging.getLogger(f"{config.APP_NAME}.{__name__}")
 _SUMMARY_FIELDS = (
@@ -73,17 +76,17 @@ def _can_write_sqlite(db_file):
     return True
 
 
-def _fallback_db_paths():
+def _fallback_db_paths(db_name=_DB_NAME):
     local = os.environ.get("LOCALAPPDATA")
     if local:
-        yield Path(local) / config.APP_NAME / _DB_NAME
+        yield Path(local) / config.APP_NAME / db_name
     try:
-        yield Path.home() / "Documents" / config.APP_NAME / _DB_NAME
+        yield Path.home() / "Documents" / config.APP_NAME / db_name
     except RuntimeError as exc:
         logger.warning("无法定位 MI 数据库的用户文档目录：%s", exc)
-    yield Path(__file__).resolve().parents[2] / "mi_data" / _DB_NAME
+    yield Path(__file__).resolve().parents[2] / "mi_data" / db_name
     try:
-        yield Path(gettempdir()) / config.APP_NAME / _DB_NAME
+        yield Path(gettempdir()) / config.APP_NAME / db_name
     except OSError as exc:
         logger.warning("无法定位 MI 数据库的临时备用目录：%s", exc)
 
@@ -114,19 +117,19 @@ def _migrate_db(source, target):
         staged.unlink(missing_ok=True)
 
 
-def _resolve_default_db_path():
+def _resolve_default_db_path(db_name=_DB_NAME):
     try:
-        preferred = config.config_dir() / _DB_NAME
+        preferred = config.config_dir() / db_name
     except OSError as exc:
         base = os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming"
-        preferred = Path(base) / config.APP_NAME / _DB_NAME
+        preferred = Path(base) / config.APP_NAME / db_name
         logger.warning("MI 数据库默认目录无法使用：%s，%s", preferred, exc)
     else:
         if _can_write_sqlite(preferred):
             return preferred
 
     migration_failed = False
-    candidates = tuple(_fallback_db_paths())
+    candidates = tuple(_fallback_db_paths(db_name))
     for candidate in candidates:
         if candidate == preferred or not _can_write_sqlite(candidate):
             continue
@@ -150,8 +153,10 @@ def _resolve_default_db_path():
 
 
 class MiStorage:
-    def __init__(self, db_path=None):
-        self.db_path = Path(db_path) if db_path is not None else _resolve_default_db_path()
+    def __init__(self, db_path=None, *, edition=MI_EDITION_XYTD):
+        self._edition = normalize_mi_edition(edition)
+        db_name = _GENERIC_DB_NAME if self.edition == MI_EDITION_GENERIC else _DB_NAME
+        self.db_path = Path(db_path) if db_path is not None else _resolve_default_db_path(db_name)
         self.using_temp_fallback = False
         if db_path is None:
             try:
@@ -168,6 +173,10 @@ class MiStorage:
             self.close()
             raise
 
+    @property
+    def edition(self) -> str:
+        return self._edition
+
     def close(self):
         self._db.close()
 
@@ -183,6 +192,22 @@ class MiStorage:
 
     def _initialize(self):
         with self._transaction(write=True):
+            has_tables = self._db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone()
+            self._db.execute("""
+                CREATE TABLE IF NOT EXISTS mi_settings (
+                    key TEXT PRIMARY KEY NOT NULL,
+                    value TEXT NOT NULL
+                )
+            """)
+            stored_edition = self._setting("edition", None)
+            database_edition = stored_edition
+            if database_edition is None:
+                database_edition = MI_EDITION_XYTD if has_tables else self.edition
+            if database_edition != self.edition:
+                raise MiError(f"MI 数据库版本为 {database_edition}，不能以 {self.edition} 模式打开：{self.db_path}")
+            if stored_edition is None:
+                self._set_setting("edition", database_edition)
+
             for table, _, _ in CATALOGS.values():
                 self._db.execute(f"""
                     CREATE TABLE IF NOT EXISTS {table} (
@@ -192,9 +217,12 @@ class MiStorage:
                     )
                 """)
             self._db.execute("""
-                CREATE TABLE IF NOT EXISTS mi_settings (
-                    key TEXT PRIMARY KEY NOT NULL,
-                    value TEXT NOT NULL
+                CREATE TABLE IF NOT EXISTS mi_excel_template (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    file_name TEXT NOT NULL,
+                    schema_json TEXT NOT NULL,
+                    workbook_blob BLOB,
+                    updated_at TEXT NOT NULL
                 )
             """)
             self._db.execute("""
@@ -221,21 +249,29 @@ class MiStorage:
                 ON mi_documents (updated_at DESC, id)
             """)
             if not self._setting("initialized"):
-                validate_library(seed_data.OFFICIAL_LIBRARY)
-                for catalog in OFFICIAL_CATALOGS:
-                    for row in seed_data.OFFICIAL_LIBRARY.get(catalog, []):
-                        self._put_record(catalog, row)
-                self._write_password("xytd1234")
-                self._set_setting("library_version", seed_data.LIBRARY_VERSION)
-                self._set_setting("initialized", "1")
-                self._set_setting("param_categories_seeded", "1")
-            else:
+                self._initialize_seed()
+            elif self.edition == MI_EDITION_XYTD:
                 if self._setting("param_categories_seeded") != "1":
                     if not self._db.execute("SELECT 1 FROM official_param_dict_categories LIMIT 1").fetchone():
                         for row in seed_data.legacy_param_categories(self._records("param_dict_items")):
                             self._put_record("param_dict_categories", row)
                     self._set_setting("param_categories_seeded", "1")
                 self._migrate_pack_remark()
+
+    def _initialize_seed(self):
+        if self.edition == MI_EDITION_GENERIC:
+            library, version, password = seed_data.GENERIC_EMPTY_LIBRARY, seed_data.GENERIC_LIBRARY_VERSION, "admin1234"
+            self._put_excel_template(seed_data.default_generic_template_schema(), "", None)
+        else:
+            library, version, password = seed_data.OFFICIAL_LIBRARY, seed_data.LIBRARY_VERSION, "xytd1234"
+        validate_library(library)
+        for catalog in OFFICIAL_CATALOGS:
+            for row in library.get(catalog, []):
+                self._put_record(catalog, row)
+        self._write_password(password)
+        self._set_setting("library_version", version)
+        self._set_setting("initialized", "1")
+        self._set_setting("param_categories_seeded", "1")
 
     def _migrate_pack_remark(self):
         # 这里只迁移官方包装模板，未重存的历史单据由 Excel 导出时兼容。
@@ -253,9 +289,9 @@ class MiStorage:
                 self._db.execute("UPDATE official_process_modules SET record_json = ? WHERE record_key = 'mod_pack'",
                                  (json_text(module),))
 
-    def _setting(self, key):
+    def _setting(self, key, default=""):
         row = self._db.execute("SELECT value FROM mi_settings WHERE key = ?", (key,)).fetchone()
-        return row["value"] if row else ""
+        return row["value"] if row else default
 
     def _set_setting(self, key, value):
         self._db.execute("""
@@ -307,9 +343,60 @@ class MiStorage:
         with self._transaction():
             return self._setting("library_version")
 
-    def official_snapshot(self):
+    def official_snapshot(self, *, include_excel_template=False):
         with self._transaction():
-            return self._official_records()
+            official = self._official_records()
+            if include_excel_template and self.edition == MI_EDITION_GENERIC:
+                template = self.get_excel_template()
+                _, workbook = self.get_excel_template_workbook()
+                official["excel_template"] = {
+                    "schema": template["schema"], "file_name": template["file_name"], "workbook": workbook,
+                }
+            return official
+
+    def get_excel_template(self) -> dict:
+        row = self._db.execute("""
+            SELECT file_name, schema_json, workbook_blob IS NOT NULL AS has_workbook, updated_at
+            FROM mi_excel_template WHERE id = 'active'
+        """).fetchone()
+        if row is None:
+            return {"schema": seed_data.default_generic_template_schema(), "file_name": "",
+                    "has_workbook": False, "updated_at": ""}
+        return {
+            "schema": normalize_template_schema(parse_json(row["schema_json"], "数据库 Excel 模板契约")),
+            "file_name": row["file_name"],
+            "has_workbook": bool(row["has_workbook"]),
+            "updated_at": row["updated_at"],
+        }
+
+    def get_excel_template_workbook(self) -> Tuple[str, Optional[bytes]]:
+        row = self._db.execute("SELECT file_name, workbook_blob FROM mi_excel_template WHERE id = 'active'").fetchone()
+        return (row["file_name"], row["workbook_blob"]) if row is not None else ("", None)
+
+    def _put_excel_template(self, schema, file_name, workbook, *, keep_workbook=False):
+        if workbook is not None and (not isinstance(workbook, bytes) or not workbook):
+            raise MiError("Excel 工作簿必须为非空二进制内容")
+        self._db.execute("""
+            INSERT INTO mi_excel_template (id, file_name, schema_json, workbook_blob, updated_at)
+            VALUES ('active', :file_name, :schema, :workbook, :updated_at)
+            ON CONFLICT(id) DO UPDATE SET
+                file_name = CASE WHEN :keep_workbook THEN mi_excel_template.file_name ELSE excluded.file_name END,
+                schema_json = excluded.schema_json,
+                workbook_blob = CASE WHEN :keep_workbook THEN mi_excel_template.workbook_blob
+                                     ELSE excluded.workbook_blob END,
+                updated_at = excluded.updated_at
+        """, {"file_name": file_name, "schema": json_text(schema), "workbook": workbook,
+              "updated_at": timestamp(), "keep_workbook": keep_workbook})
+
+    def save_excel_template(self, schema, *, file_name=None, workbook_bytes=None) -> dict:
+        schema = normalize_template_schema(schema)
+        keep_workbook = workbook_bytes is None
+        name = "" if keep_workbook else string(
+            schema["source_file_name"] if file_name is None else file_name, "Excel 工作簿文件名"
+        )
+        with self._transaction(write=True):
+            self._put_excel_template(schema, name, workbook_bytes, keep_workbook=keep_workbook)
+            return self.get_excel_template()
 
     def library_snapshot(self):
         with self._transaction():
@@ -385,7 +472,7 @@ class MiStorage:
         if catalog == "customer_rules":
             key = key.casefold()
         with self._transaction(write=True):
-            if catalog == "material_types" and key == "soft_board":
+            if self.edition == MI_EDITION_XYTD and catalog == "material_types" and key == "soft_board":
                 raise MiError("「软板」是基础主材料种类，不能删除")
             if catalog == "board_frameworks":
                 if any(row["is_default"] and row["board_type"] == key
@@ -446,8 +533,14 @@ class MiStorage:
         finally:
             temp.unlink(missing_ok=True)
 
-    def replace_official_library(self, library, version):
+    def replace_official_library(self, library, version, *, excel_template=None):
         validate_library(library)
+        if excel_template is not None:
+            if self.edition != MI_EDITION_GENERIC:
+                raise MiError("专版工艺库不能导入通用 Excel 模板")
+            template = mapping(excel_template, "Excel 模板")
+            schema = normalize_template_schema(template.get("schema"))
+            file_name = string(template.get("file_name", ""), "Excel 工作簿文件名")
         with self._transaction(write=True):
             try:
                 self._backup()
@@ -460,6 +553,8 @@ class MiStorage:
                 records = library.get(catalog, []) if catalog == "material_groups" else library[catalog]
                 for row in records:
                     self._put_record(catalog, row)
+            if excel_template is not None:
+                self._put_excel_template(schema, file_name, template.get("workbook"))
             self._set_setting("library_version", version)
             self._set_setting("imported_at", timestamp())
             self._set_setting("param_categories_seeded", "1")
@@ -501,7 +596,7 @@ class MiStorage:
         if row is None:
             raise MiError("找不到该 MI 单据")
         doc = parse_json(row["doc_json"], "数据库 MI 单据")
-        return normalize_document(doc, preserve_legacy_origin=True)
+        return normalize_document(doc, preserve_legacy_origin=True, edition=self.edition)
 
     def _write_document(self, doc):
         header = doc["header"]
@@ -522,11 +617,11 @@ class MiStorage:
               doc["updated_at"].replace("T", " "), json_text(doc)))
 
     def save_document(self, value):
-        doc = normalize_document(value, preserve_legacy_origin=True)
+        doc = normalize_document(value, preserve_legacy_origin=True, edition=self.edition)
         return self._save_document(doc)
 
     def import_document(self, value, overwrite_doc_id=""):
-        doc = normalize_document(value, preserve_legacy_origin=True)
+        doc = normalize_document(value, preserve_legacy_origin=True, edition=self.edition)
         doc["id"] = overwrite_doc_id.strip()
         return self._save_document(doc, require_model_match=True)
 

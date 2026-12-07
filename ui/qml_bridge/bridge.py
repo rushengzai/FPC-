@@ -20,7 +20,7 @@ from PySide2.QtGui import QDesktopServices
 from PySide2.QtWidgets import QApplication, QFileDialog
 
 import config
-from app_common import fpc_app_version
+from app_common import MI_EDITION_XYTD, fpc_app_version
 from core.lru import LRUCache
 from core import nesting, service, vector_scene
 from ui import status
@@ -98,9 +98,9 @@ class AppBridge(QObject):
     introAvailableChanged = Signal()
     scanProgressChanged = Signal()
 
-    def __init__(self, parent=None, *, mi_db_path=None):
+    def __init__(self, parent=None, *, mi_db_path=None, mi_edition=MI_EDITION_XYTD):
         super().__init__(parent)
-        self.mi = MiBridge(self, db_path=mi_db_path)
+        self.mi = MiBridge(self, db_path=mi_db_path, edition=mi_edition)
         self._scan_dir = ""
         self._shipping = "panel"
         self._board_width = float(config.BOARD_WIDTH)

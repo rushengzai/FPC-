@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from .models import normalize_record
+from .models import OFFICIAL_CATALOGS, TemplateSchema, normalize_record
 
 
 LIBRARY_VERSION = "seed-1.0"
+GENERIC_LIBRARY_VERSION = "generic-seed-1.0"
 PACK_LABEL_REMARK = "合格标签可手写"
 
 
@@ -630,3 +631,50 @@ OFFICIAL_LIBRARY = {
     "board_frameworks": BOARD_FRAMEWORKS,
     "customer_rules": CUSTOMER_RULES,
 }
+
+
+GENERIC_EMPTY_LIBRARY = {
+    **{catalog: [] for catalog in OFFICIAL_CATALOGS},
+    "board_frameworks": [{
+        "board_type": "默认流程", "display_name": "默认流程", "is_default": True, "module_ids": [],
+    }],
+}
+
+
+def _template_column(key, label, col, role="custom", input_type="text"):
+    return {"key": key, "label": label, "col": col, "role": role, "input_type": input_type, "dict_key": ""}
+
+
+def default_generic_template_schema() -> TemplateSchema:
+    return {
+        "version": 1,
+        "name": "通用空白示例模板",
+        "source_file_name": "",
+        "header_fields": [
+            {"key": key, "label": label, "sheet": "MI", "cell": cell,
+             "role": key, "input_type": "text", "dict_key": ""}
+            for key, label, cell in (
+                ("model_no", "产品型号", "C3"),
+                ("customer_code", "客户编码", "F3"),
+                ("board_type", "产品类型", "C4"),
+            )
+        ],
+        "bom_table": {
+            "enabled": True, "sheet": "MI", "start_row": 8, "template_rows": 4,
+            "columns": [
+                _template_column("seq_no", "序号", 1, "seq_no", "auto_seq"),
+                _template_column("material_name", "物料名称", 2, "material_name"),
+                _template_column("spec_type", "规格型号", 3),
+                _template_column("remark", "备注", 4),
+            ],
+        },
+        "flow_table": {
+            "enabled": True, "sheet": "MI", "start_row": 15, "template_rows": 6,
+            "columns": [
+                _template_column("seq_no", "序号", 1, "seq_no", "auto_seq"),
+                _template_column("step_name", "工序名称", 2, "step_name"),
+                _template_column("work_desc", "作业说明", 3, input_type="multiline"),
+                _template_column("remark", "备注", 4),
+            ],
+        },
+    }

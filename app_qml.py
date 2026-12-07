@@ -13,11 +13,13 @@ from PySide2.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 import config
 from app_common import (
     APP_NAME,
+    MI_EDITION_GENERIC,
     _install_excepthook,
     _notify_startup_failure,
     create_install_mutex,
     fpc_app_version,
     fpc_log_path,
+    resolve_mi_edition,
     setup_logging,
 )
 from ui.qml_bridge import AppBridge, register_qml_types
@@ -159,6 +161,7 @@ def configure_high_dpi() -> None:
 
 def main() -> int:
     logger = setup_logging()
+    mi_edition = resolve_mi_edition()
     logger.info(
         "启动 %s %s（Python %s，frozen=%s，入口=QML）",
         APP_NAME,
@@ -184,7 +187,8 @@ def main() -> int:
     if icon.exists():
         qapp.setWindowIcon(QIcon(str(icon)))
 
-    guard = SingleInstanceGuard()
+    guard = (SingleInstanceGuard(server_name="FPCInspectSingleInstance_Generic")
+             if mi_edition == MI_EDITION_GENERIC else SingleInstanceGuard())
     if not guard.try_acquire():
         logger.info("已有实例，已发送激活请求")
         return 0
@@ -192,7 +196,7 @@ def main() -> int:
     bridge = None
     shell = None
     try:
-        bridge = AppBridge()
+        bridge = AppBridge(mi_edition=mi_edition)
         engine = create_engine(bridge)
         roots = engine.rootObjects()
         if not roots:

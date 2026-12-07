@@ -4,11 +4,23 @@ import json
 import re
 from datetime import datetime
 from string import Formatter
+from typing import TypedDict
 from uuid import uuid4
+
+from app_common import MI_EDITION_GENERIC, MI_EDITION_XYTD, MI_EDITIONS
 
 
 class MiError(ValueError):
     """可直接显示在界面上的 MI 业务错误。"""
+
+
+class TemplateSchema(TypedDict):
+    version: int
+    name: str
+    source_file_name: str
+    header_fields: list
+    bom_table: dict
+    flow_table: dict
 
 
 HEADER_DEFAULTS = {
@@ -20,6 +32,7 @@ HEADER_DEFAULTS = {
     "delivery_date": "", "author": "", "author_date": "", "reviewer": "",
     "approver": "", "doc_code": "XYTD-QW-BD-68",
 }
+_GENERIC_HEADER_DEFAULTS = dict.fromkeys(HEADER_DEFAULTS, "")
 FEEDBACK_PROCESSES = ("钻孔", "电镀", "曝光+蚀刻", "贴合+压合", "丝印",
                       "冲切", "装配", "电测", "品检")
 FEEDBACK_FIELDS = (
@@ -31,6 +44,11 @@ STEP_FIELDS = ("description", "file_suffix", "extra_param", "remark")
 _DESC_ALIGNS = ("left", "center", "right")
 THIRD_STEP_FIELDS = ("op_type", "file_or_mold", "orientation")
 RULE_FIELDS = {"description", "extra_param", "remark"}
+_TEMPLATE_INPUT_TYPES = ("text", "multiline", "auto_seq", "dict")
+_HEADER_ROLES = ("custom", "model_no", "customer_code", "board_type")
+_BOM_ROLES = ("custom", "seq_no", "material_name", "material_type")
+_FLOW_ROLES = ("custom", "seq_no", "step_name")
+_CELL_ADDRESS = re.compile(r"[A-Za-z]{1,3}[1-9][0-9]*")
 
 
 def new_id():
@@ -104,10 +122,22 @@ def identifier(row, key="id"):
     return value or new_id()
 
 
-def normalize_header(value):
+def normalize_custom_fields(value, label="自定义字段") -> dict:
+    if value is None:
+        return {}
+    fields = {}
+    for raw_key, raw_value in mapping(value, label).items():
+        key = required(raw_key, f"{label}键")
+        if key in fields:
+            raise MiError(f"{label}键重复：{key}")
+        fields[key] = string(raw_value, f"{label}「{key}」的值")
+    return fields
+
+
+def normalize_header(value, *, edition=MI_EDITION_XYTD):
     row = mapping(value, "单据表头")
-    result = {key: string(row.get(key, default), key)
-              for key, default in HEADER_DEFAULTS.items()}
+    defaults = _GENERIC_HEADER_DEFAULTS if edition == MI_EDITION_GENERIC else HEADER_DEFAULTS
+    result = {key: string(row.get(key, default), key) for key, default in defaults.items()}
     result["model_no"] = result["model_no"].strip()
     result["customer_code"] = result["customer_code"].strip()
     result["board_type"] = result["board_type"].strip()
@@ -125,6 +155,7 @@ def normalize_header(value):
             shared_models.append({"model_no": model, "customer_name": customer})
             seen.add(model)
     result["shared_models"] = shared_models
+    result["custom_fields"] = normalize_custom_fields(row.get("custom_fields"))
     return result
 
 
@@ -167,6 +198,7 @@ def normalize_bom(value):
     if index < 1:
         raise MiError("物料份数序号必须大于零")
     result["instance_index"] = index
+    result["custom_fields"] = normalize_custom_fields(row.get("custom_fields"))
     return result
 
 
@@ -209,6 +241,7 @@ def _step_fields(value):
         **text_fields(row, STEP_FIELDS),
         "desc_segments": normalize_desc_segments(row.get("desc_segments")),
         "model_placeholder": boolean(row.get("model_placeholder", False), "型号占位"),
+        "custom_fields": normalize_custom_fields(row.get("custom_fields")),
     }
     segments = result["desc_segments"]
     if segments:
@@ -276,9 +309,9 @@ def resequence_steps(value, preserve_legacy_origin=True):
     return result
 
 
-def normalize_document(value, preserve_legacy_origin=False):
+def normalize_document(value, preserve_legacy_origin=False, *, edition=MI_EDITION_XYTD):
     row = mapping(value, "MI 单据")
-    header = normalize_header(row.get("header", {}))
+    header = normalize_header(row.get("header", {}), edition=edition)
     required(header["model_no"], "生产型号")
     return {
         **text_fields(row, ("id", "created_at", "updated_at")),
@@ -298,6 +331,77 @@ def one_of(value, choices, label):
     if value not in choices:
         raise MiError(f"{label}无效")
     return value
+
+
+def normalize_mi_edition(value):
+    return one_of(value, MI_EDITIONS, "MI 版本")
+
+
+def _positive_integer(value, label):
+    value = integer(value, label)
+    if value < 1:
+        raise MiError(f"{label}必须大于零")
+    return value
+
+
+def _template_fields(value, label, roles, *, header=False):
+    keys, seen_roles = set(), set()
+    result = []
+    for item in array(value, label):
+        row = mapping(item, label)
+        key = string(row.get("key", ""), f"{label}键").strip()
+        if not key:
+            prefix = "hdr" if header else "col"
+            key = f"{prefix}_{new_id()[:8]}"
+        role = one_of(row.get("role"), roles, f"{label}角色")
+        if key in keys:
+            raise MiError(f"{label}键重复：{key}")
+        if role != "custom" and role in seen_roles:
+            raise MiError(f"{label}角色重复：{role}")
+        keys.add(key)
+        seen_roles.add(role)
+        field = {
+            "key": key,
+            "label": required(row.get("label", ""), f"{label}名称"),
+            "role": role,
+            "input_type": one_of(row.get("input_type"), _TEMPLATE_INPUT_TYPES, f"{label}输入类型"),
+            "dict_key": string(row.get("dict_key", ""), f"{label}词典键"),
+        }
+        if header:
+            cell = string(row.get("cell"), "表头单元格")
+            if not _CELL_ADDRESS.fullmatch(cell):
+                raise MiError(f"无效的表头单元格坐标：{cell}")
+            field.update(sheet=string(row.get("sheet", ""), "表头工作表"), cell=cell.upper())
+        else:
+            field["col"] = _positive_integer(row.get("col"), f"{label}列号")
+        result.append(field)
+    return result
+
+
+def _template_table(value, label, roles):
+    row = mapping(value, label)
+    return {
+        "enabled": boolean(row.get("enabled"), f"{label}是否启用"),
+        "sheet": string(row.get("sheet", ""), f"{label}工作表"),
+        "start_row": _positive_integer(row.get("start_row"), f"{label}起始行"),
+        "template_rows": _positive_integer(row.get("template_rows"), f"{label}模板行数"),
+        "columns": _template_fields(row.get("columns", []), f"{label}列", roles),
+    }
+
+
+def normalize_template_schema(value) -> TemplateSchema:
+    row = mapping(value, "Excel 模板契约")
+    flow_table = _template_table(row.get("flow_table"), "流程表", _FLOW_ROLES)
+    if flow_table["enabled"] and not any(col["role"] == "step_name" for col in flow_table["columns"]):
+        raise MiError("启用的流程表必须包含 step_name（工序名称）列")
+    return {
+        "version": _positive_integer(row.get("version", 1), "模板契约版本"),
+        "name": required(row.get("name", ""), "模板名称"),
+        "source_file_name": string(row.get("source_file_name", ""), "模板源文件名"),
+        "header_fields": _template_fields(row.get("header_fields", []), "表头字段", _HEADER_ROLES, header=True),
+        "bom_table": _template_table(row.get("bom_table"), "BOM 表", _BOM_ROLES),
+        "flow_table": flow_table,
+    }
 
 
 def _sorted_record(row):
@@ -351,6 +455,7 @@ def _material(row):
         "group_id": string(row.get("group_id", ""), "材料分组标识").strip(),
         **text_fields(row, ("default_spec", "default_thickness")),
         **_sorted_record(row),
+        "custom_fields": normalize_custom_fields(row.get("custom_fields")),
     }
 
 
@@ -466,6 +571,9 @@ def _rule_action(value):
     }
     if action == "insert_module":
         required(result["module_id"], "工艺模块标识")
+    elif result["target_field"].startswith("custom:"):
+        col_key = required(result["target_field"].partition(":")[2], "客户规则自定义列键")
+        result["target_field"] = f"custom:{col_key}"
     else:
         one_of(result["target_field"], RULE_FIELDS, "客户规则目标字段")
     return result

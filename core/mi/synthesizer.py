@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 
+from app_common import MI_EDITION_XYTD
+
 from .models import (
     MiError, array, integer, mapping, new_id, normalize_aux, normalize_bom, normalize_bom_items,
     normalize_document, normalize_header, normalize_step, required, resequence_steps, timestamp,
@@ -11,7 +13,7 @@ from .models import (
 _RULE_FIELD_NAMES = {"description": "工艺说明栏", "extra_param": "附加参数栏", "remark": "备注栏"}
 
 
-def _material_counts(value, material_types):
+def _material_counts(value, material_types, *, edition=MI_EDITION_XYTD):
     selected = mapping(value, "物料份数")
     for key in selected:
         if key not in material_types:
@@ -19,7 +21,7 @@ def _material_counts(value, material_types):
     counts = {}
     for key, material in material_types.items():
         count = integer(selected.get(key, material["default_count"]), f"{material['name']}份数")
-        if key == "soft_board":
+        if edition == MI_EDITION_XYTD and key == "soft_board":
             count = max(count, 1)
         if count > 1 and not material["allow_multiple"]:
             raise MiError(f"{material['name']}仅允许选择一份")
@@ -53,6 +55,7 @@ def _make_bom(library, material_types, counts):
                 "unit_usage": material["default_unit_usage"],
                 "has_lot_card": material["has_lot_card"],
                 "instance_index": index,
+                "custom_fields": default.get("custom_fields"),
             }))
     return parts
 
@@ -123,12 +126,12 @@ def _insert(steps, new_steps, index, position, tails):
     steps[index:index] = new_steps
 
 
-def _append_note(step, field, text):
-    current = step[field]
+def _append_note(fields, field, text):
+    current = fields.get(field, "")
     if text and text not in current:
-        step[field] = "\n".join(value for value in (current, text) if value)
-        if field == "description" and step["desc_segments"]:
-            step["desc_segments"].append({"text": text, "align": "center"})
+        fields[field] = "\n".join(value for value in (current, text) if value)
+        return True
+    return False
 
 
 def index_official_materials(library):
@@ -279,13 +282,22 @@ def _apply_customer(library, customer_code, modules, steps, log):
             step = steps[index]
             field = rule["target_field"]
             name = step["name"] or "指定工序"
-            field_name = _RULE_FIELD_NAMES[field]
+            if field.startswith("custom:"):
+                field = field.partition(":")[2]
+                target = step["custom_fields"]
+                field_name = f"自定义字段「{field}」"
+            else:
+                target = step
+                field_name = _RULE_FIELD_NAMES[field]
+            is_description = target is step and field == "description"
             if action == "append_note":
-                _append_note(step, field, rule["text_payload"])
+                text = rule["text_payload"]
+                if _append_note(target, field, text) and is_description and step["desc_segments"]:
+                    step["desc_segments"].append({"text": text, "align": "center"})
                 log.append(f"{label} 在「{name}」{field_name}追加提醒")
             else:
-                step[field] = rule["text_payload"]
-                if field == "description":
+                target[field] = rule["text_payload"]
+                if is_description:
                     step["desc_segments"] = []
                 log.append(f"{label} 更新了「{name}」的{field_name}")
             step["is_customer_highlight"] = True
@@ -326,12 +338,12 @@ def synthesize_process(library, board_type, material_counts, customer_code, bom_
     return _synthesize(library, board_type, material_types, customer_code, bom)
 
 
-def generate_draft(library, wizard):
+def generate_draft(library, wizard, *, edition=MI_EDITION_XYTD):
     wizard = mapping(wizard, "新建向导")
-    header = normalize_header(wizard.get("header", {}))
+    header = normalize_header(wizard.get("header", {}), edition=edition)
     required(header["model_no"], "生产型号")
     material_types = {row["key"]: row for row in library["material_types"]}
-    counts = _material_counts(wizard.get("material_counts", {}), material_types)
+    counts = _material_counts(wizard.get("material_counts", {}), material_types, edition=edition)
     bom = _make_bom(library, material_types, counts)
     result = _synthesize(library, header["board_type"], material_types, header["customer_code"], bom)
     now = timestamp()
@@ -340,7 +352,7 @@ def generate_draft(library, wizard):
         "aux_cards": sync_aux_cards(bom, [], material_types),
         "revisions": [{"version": "A0", "content": "首次样品"}],
         "created_at": now, "updated_at": now,
-    })
+    }, edition=edition)
 
 
 def _is_removable_step(step, removable_module_ids, framework_module_ids, legacy):
