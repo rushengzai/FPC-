@@ -71,7 +71,7 @@ class TestMiEditionResolution(unittest.TestCase):
             result = app_common.resolve_mi_edition(["--mi-edition=unsupported", "--mi-edition"])
         self.assertEqual(result, "generic")
         self.assertEqual(len(logs.output), 5)
-        for source in ("--mi-edition", "FPC_MI_EDITION", str(self.bundled), str(self.program)):
+        for source in ("--mi-edition", "FPC_MI_EDITION", str(self.bundled), str(self.program.resolve())):
             self.assertIn(source, "\n".join(logs.output))
 
 

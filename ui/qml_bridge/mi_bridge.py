@@ -10,7 +10,7 @@ from PySide2.QtWidgets import QFileDialog
 
 from app_common import MI_EDITION_GENERIC, MI_EDITION_XYTD
 from config import APP_NAME
-from core.mi import MiError, MiStorage, doc_io, pack_io, synthesizer
+from core.mi import MiError, MiStorage, doc_io, pack_io, synthesizer, template_excel
 from core.mi.models import (
     array, header_models, json_text, mapping, normalize_aux, normalize_bom_items, normalize_document,
     normalize_mi_edition, parse_json, required, rows,
@@ -20,6 +20,7 @@ from core.mi.models import (
 logger = logging.getLogger(f"{APP_NAME}.{__name__}")
 _CANCELLED = {"ok": False, "error": "", "data": {"cancelled": True}}
 _DOC_FILTER = "MI 流程卡文件 (*.midoc.json)"
+_EXCEL_FILTER = "Excel 工作簿 (*.xlsx)"
 
 
 def _default_doc_stem(doc):
@@ -242,6 +243,67 @@ class MiBridge(QObject):
         self._refresh_library()
         return template
 
+    def _active_excel_template(self):
+        storage = self._database()
+        _, workbook = storage.get_excel_template_workbook()
+        return storage.get_excel_template(), workbook
+
+    @Slot(result=str)
+    @_action
+    def inspectActiveExcelTemplate(self):
+        template, workbook = self._active_excel_template()
+        if workbook is None:
+            workbook = template_excel.build_default_template_workbook(template["schema"])
+        preview = template_excel.inspect_excel_template(workbook, file_name=template["file_name"])
+        return {"template": template, "preview": preview}
+
+    def _upload_excel_template(self, file_path):
+        storage = self._database()
+        schema = storage.get_excel_template()["schema"]
+        workbook, schema, preview = template_excel.prepare_excel_template_upload(
+            required(file_path, "Excel 模板路径"), schema,
+        )
+        saved = storage.save_excel_template(schema, file_name=preview["file_name"], workbook_bytes=workbook)
+        self._refresh_library()
+        return {"template": saved, "preview": preview}
+
+    @Slot(str, result=str)
+    @_action
+    def uploadExcelTemplateFromPath(self, file_path):
+        self._require_admin()
+        return self._upload_excel_template(file_path)
+
+    @Slot(result=str)
+    @_action
+    def chooseAndUploadExcelTemplate(self):
+        self._require_admin()
+        path, _ = QFileDialog.getOpenFileName(None, "选择 Excel 模板文件", "", "Excel 模板 (*.xlsx)")
+        return self._upload_excel_template(path) if path else _CANCELLED
+
+    def _export_template_sample(self, file_path):
+        template, workbook = self._active_excel_template()
+        schema = template["schema"]
+        sample = template_excel.build_sample_document(schema)
+        path = template_excel.export_generic_excel(sample, schema, workbook, required(file_path, "Excel 文件路径"))
+        return {"file_path": path}
+
+    @Slot(str, result=str)
+    @_action
+    def exportTemplateSampleToPath(self, file_path):
+        self._require_admin()
+        return self._export_template_sample(file_path)
+
+    @Slot(result=str)
+    @_action
+    def chooseAndExportTemplateSample(self):
+        self._require_admin()
+        path, _ = QFileDialog.getSaveFileName(None, "导出模板测试样例", "MI模板测试样例.xlsx", _EXCEL_FILTER)
+        if not path:
+            return _CANCELLED
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        return self._export_template_sample(path)
+
     @Slot(result=str)
     @Slot(str, result=str)
     @Slot(str, str, result=str)
@@ -449,9 +511,14 @@ class MiBridge(QObject):
         return result
 
     def _export_excel(self, doc, file_path):
-        from core.mi.exporter import export_excel
+        file_path = required(file_path, "Excel 文件路径")
+        if self._edition == MI_EDITION_GENERIC:
+            template, workbook = self._active_excel_template()
+            path = template_excel.export_generic_excel(doc, template["schema"], workbook, file_path)
+        else:
+            from core.mi.exporter import export_excel
 
-        path = export_excel(doc, required(file_path, "Excel 文件路径"))
+            path = export_excel(doc, file_path)
         self.noticeOccurred.emit("MI 流程卡已导出")
         return {"file_path": path}
 
@@ -463,10 +530,10 @@ class MiBridge(QObject):
     @Slot(str, result=str)
     @_action
     def chooseAndExportExcel(self, doc_json):
-        doc = normalize_document(parse_json(doc_json, "MI 单据"))
+        doc = normalize_document(parse_json(doc_json, "MI 单据"), edition=self._edition)
         name = _default_doc_stem(doc)
         path, _ = QFileDialog.getSaveFileName(
-            None, "导出 MI 流程卡", f"{name}_MI流程卡.xlsx", "Excel 工作簿 (*.xlsx)"
+            None, "导出 MI 流程卡", f"{name}_MI流程卡.xlsx", _EXCEL_FILTER
         )
         if not path:
             return _CANCELLED
