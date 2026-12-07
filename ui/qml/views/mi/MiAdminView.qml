@@ -23,7 +23,8 @@ Item {
     signal requestLogout()
     signal toastRequested(string message)
 
-    property int activeTab: 0 // 0=材料与自动加工序, 1=流程模板与工序库, 2=客户特殊要求
+    readonly property bool isGenericEdition: !!(miApi && miApi.isGenericEdition)
+    property int activeTab: isGenericEdition ? 3 : 0 // 0=材料与自动加工序, 1=流程模板与工序库, 2=客户特殊要求, 3=导出模板配置(通用版)
     property string selectedDictMode: "material" // "material" | "param"
     property string selectedTypeKey: "soft_board"
     property string selectedParamKey: "inks"
@@ -529,7 +530,7 @@ Item {
     }
 
     function requestLeaveAdmin(actionName) {
-        if (adminRulesPane.hasUnsavedChanges()) {
+        if (adminRulesPane.hasUnsavedChanges() || (root.isGenericEdition && adminTemplatePane.hasUnsavedChanges())) {
             root.pendingLeaveAction = actionName
             adminUnsavedLeaveDialog.open()
             return
@@ -642,11 +643,18 @@ Item {
             Layout.fillWidth: true
             spacing: root.th.gapS
             Repeater {
-                model: [
-                    { idx: 0, label: "1. 材料与自动加工序" },
-                    { idx: 1, label: "2. 流程模板与工序库" },
-                    { idx: 2, label: "3. 客户特殊要求" }
-                ]
+                model: root.isGenericEdition
+                       ? [
+                           { idx: 3, label: "0. 导出模板配置" },
+                           { idx: 0, label: "1. 材料与自动加工序" },
+                           { idx: 1, label: "2. 流程模板与工序库" },
+                           { idx: 2, label: "3. 客户特殊要求" }
+                         ]
+                       : [
+                           { idx: 0, label: "1. 材料与自动加工序" },
+                           { idx: 1, label: "2. 流程模板与工序库" },
+                           { idx: 2, label: "3. 客户特殊要求" }
+                         ]
                 delegate: AppButton {
                     th: root.th
                     primary: root.activeTab === modelData.idx
@@ -657,11 +665,11 @@ Item {
             Item { Layout.fillWidth: true }
         }
 
-        /* ================= 内容区（activeTab 0 -> index 0；activeTab 1/2 复用 index 1 的 MiAdminRulesPane） ================= */
+        /* ================= 内容区（activeTab 0 -> index 0；activeTab 1/2 -> index 1；activeTab 3 -> index 2） ================= */
         StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            currentIndex: root.activeTab === 0 ? 0 : 1
+            currentIndex: root.activeTab === 3 ? 2 : (root.activeTab === 0 ? 0 : 1)
 
             /* ---------- 页签 1：材料与自动加工序 ---------- */
             RowLayout {
@@ -1392,8 +1400,19 @@ Item {
                 miApi: root.miApi
                 libraryData: root.libraryData
                 libraryCache: root.libraryCache
-                mode: Math.max(0, root.activeTab - 1)
+                mode: Math.max(0, Math.min(1, root.activeTab - 1))
                 onRequestEditModule: root.openOfficialModuleEditor(modObj)
+                onToastRequested: root.toastRequested(message)
+            }
+
+            /* ---------- 页签 0（仅通用版可见）：可视化 Excel 导出模板设计器 ---------- */
+            MiAdminTemplatePane {
+                id: adminTemplatePane
+                Layout.fillWidth: true; Layout.fillHeight: true
+                th: root.th
+                miApi: root.miApi
+                libraryData: root.libraryData
+                libraryCache: root.libraryCache
                 onToastRequested: root.toastRequested(message)
             }
         }
@@ -1876,6 +1895,7 @@ Item {
                     onClicked: {
                         var act = root.pendingLeaveAction
                         adminRulesPane.discardUnsavedChanges()
+                        if (root.isGenericEdition) adminTemplatePane.discardUnsavedChanges()
                         adminUnsavedLeaveDialog.close()
                         if (act === "logout") root.requestLogout()
                         else root.requestBackToClient()
@@ -1885,6 +1905,7 @@ Item {
                     th: root.th; primary: true; text: "保存并离开"
                     onClicked: {
                         if (!adminRulesPane.saveUnsavedChanges()) return
+                        if (root.isGenericEdition && !adminTemplatePane.saveUnsavedChanges()) return
                         var act = root.pendingLeaveAction
                         adminUnsavedLeaveDialog.close()
                         root.toastRequested("已保存管理端修改")
