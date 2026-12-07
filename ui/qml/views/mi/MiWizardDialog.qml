@@ -50,7 +50,8 @@ ModalDialog {
         customerNameField.text = ""
         authorField.text = wizardSettings.lastAuthor || ""
         reviewerField.text = wizardSettings.lastReviewer || ""
-        var btList = dictList("board_types", ["双面板", "单面板", "通用基础"])
+        var isGeneric = !!(miApi && miApi.isGenericEdition)
+        var btList = dictList("board_types", isGeneric ? ["默认流程"] : ["双面板", "单面板", "通用基础"])
         var doubleIdx = btList.indexOf("双面板")
         boardTypeCombo.currentIndex = doubleIdx >= 0 ? doubleIdx : 0
         levelCombo.currentIndex = 0
@@ -108,16 +109,17 @@ ModalDialog {
         }
         var now = new Date()
         var dateStr = now.getFullYear() + "." + (now.getMonth() + 1) + "." + now.getDate()
+        var isGeneric = !!(miApi && miApi.isGenericEdition)
         var payload = {
             header: {
                 model_no: modelNo,
-                board_type: boardTypeCombo.resolvedText() || "通用基础",
+                board_type: boardTypeCombo.resolvedText() || (isGeneric ? "默认流程" : "通用基础"),
                 customer_code: customerCodeField.text.trim(),
                 customer_name: customerNameField.text.trim(),
                 shared_models: cleanedShared,
-                customer_level: levelCombo.resolvedText() || "A类客户",
-                stage: stageCombo.resolvedText() || "样  品",
-                batch_type: batchCombo.resolvedText() || "首批",
+                customer_level: isGeneric ? "" : (levelCombo.resolvedText() || "A类客户"),
+                stage: isGeneric ? "" : (stageCombo.resolvedText() || "样  品"),
+                batch_type: isGeneric ? "" : (batchCombo.resolvedText() || "首批"),
                 author: authorField.text.trim(),
                 author_date: dateStr,
                 reviewer: reviewerField.text.trim()

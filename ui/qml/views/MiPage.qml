@@ -19,6 +19,7 @@ Item {
     // viewMode: "list" | "editor" | "admin"
     property string viewMode: "list"
     property var libraryData: ({})
+    property var templateSchema: null
     property var libraryCache: ({
         officialModules: [],
         moduleNameMap: {},
@@ -215,6 +216,12 @@ Item {
         } catch (e) {
             root.libraryData = {}
             root.libraryCache = buildLibraryCache({})
+        }
+        try {
+            var tplWrap = JSON.parse(miApi.excelTemplateJson || "{}")
+            root.templateSchema = (tplWrap && tplWrap.schema) ? tplWrap.schema : null
+        } catch (e2) {
+            root.templateSchema = null
         }
     }
 
@@ -452,6 +459,7 @@ Item {
             darkMode: root.darkMode
             libraryData: root.libraryData
             libraryCache: root.libraryCache
+            templateSchema: root.templateSchema
             doc: root.currentDoc
             dirty: root.docDirty
             onToggleDarkMode: root.toggleDarkMode(nextDark, originItem)
@@ -485,6 +493,7 @@ Item {
             darkMode: root.darkMode
             libraryData: root.libraryData
             libraryCache: root.libraryCache
+            templateSchema: root.templateSchema
             onToggleDarkMode: root.toggleDarkMode(nextDark, originItem)
             onRequestBackToClient: root.viewMode = "list"
             onRequestLogout: {

@@ -10,8 +10,11 @@ ModalDialog {
     id: root
     property var miApi
     property real hostHeight: 860
+    property var libraryData: ({})
     property var libraryCache: ({})
+    property var templateSchema: null
     property string scopeMode: "official" // "official" | "local"
+    readonly property bool isGenericEdition: !!(miApi && miApi.isGenericEdition)
 
     signal toastRequested(string message)
 
@@ -26,8 +29,38 @@ ModalDialog {
     function blankStep() {
         return {
             name: "", anchor_key: "", description: "", desc_segments: [],
-            model_placeholder: false, file_suffix: "", extra_param: "", remark: "", sub_rows: []
+            model_placeholder: false, file_suffix: "", extra_param: "", remark: "",
+            custom_fields: {}, sub_rows: []
         }
+    }
+
+    function genericFlowCustomCols() {
+        if (!templateSchema || !templateSchema.flow_table || !Array.isArray(templateSchema.flow_table.columns))
+            return []
+        var cols = templateSchema.flow_table.columns
+        var out = []
+        for (var i = 0; i < cols.length; i++) {
+            if (cols[i].role === "custom" && cols[i].input_type !== "auto_seq")
+                out.push(cols[i])
+        }
+        return out
+    }
+
+    function stepCustomVal(stepObj, colKey) {
+        if (!stepObj || !stepObj.custom_fields) return ""
+        var v = stepObj.custom_fields[colKey]
+        return (v !== undefined && v !== null) ? String(v) : ""
+    }
+
+    function setStepCustomVal(sIdx, colKey, val) {
+        if (!Array.isArray(editingModSteps) || sIdx < 0 || sIdx >= editingModSteps.length) return
+        if (!editingModSteps[sIdx].custom_fields || typeof editingModSteps[sIdx].custom_fields !== "object")
+            editingModSteps[sIdx].custom_fields = {}
+        editingModSteps[sIdx].custom_fields[colKey] = String(val || "")
+    }
+
+    function dictListFor(dictKey) {
+        return dictKey ? MiShared.dictOptions(libraryData, dictKey, []) : []
     }
 
     function blankSubRow() {
@@ -179,7 +212,9 @@ ModalDialog {
             Layout.fillWidth: true
             Text {
                 Layout.fillWidth: true
-                text: "包含的工序列表（支持多行直接输入、选中文字设左/右对齐，或点「全屏」大屏专注编写）"
+                text: root.isGenericEdition
+                      ? "包含的工序列表（字段按当前 Excel 导出模板的工艺流程列动态生成，改模板自动同步）"
+                      : "包含的工序列表（支持多行直接输入、选中文字设左/右对齐，或点「全屏」大屏专注编写）"
                 color: root.th.textSecondary
                 font.family: root.th.fontFamily
                 font.pixelSize: root.th.fsCaption
@@ -233,11 +268,14 @@ ModalDialog {
                                     Text { anchors.centerIn: parent; text: String(stepCard.sIdx + 1); color: root.th.brand; font.family: root.th.fontFamily; font.pixelSize: root.th.fsBodySmall; font.bold: true }
                                 }
                                 InputField {
-                                    Layout.preferredWidth: 140; implicitHeight: 34; th: root.th
-                                    text: modelData.name || ""; placeholderText: "工序名称（如 贴钢片补强）"
+                                    Layout.preferredWidth: root.isGenericEdition ? 220 : 140
+                                    Layout.fillWidth: root.isGenericEdition
+                                    implicitHeight: 34; th: root.th
+                                    text: modelData.name || ""; placeholderText: "工序名称（如 开料 / 钻孔 / 曝光）"
                                     onTextChanged: if (activeFocus && root.editingModSteps[stepCard.sIdx]) root.editingModSteps[stepCard.sIdx].name = text
                                 }
                                 ToggleField {
+                                    visible: !root.isGenericEdition
                                     th: root.th
                                     checked: !!modelData.model_placeholder; valueText: "带型号"
                                     onToggled: {
@@ -247,19 +285,19 @@ ModalDialog {
                                     }
                                 }
                                 InputField {
-                                    visible: !modelData.model_placeholder
+                                    visible: !root.isGenericEdition && !modelData.model_placeholder
                                     Layout.preferredWidth: 112; implicitHeight: 34; th: root.th
                                     text: modelData.file_suffix || ""; placeholderText: "文件/层别"
                                     onTextChanged: if (activeFocus && root.editingModSteps[stepCard.sIdx]) root.editingModSteps[stepCard.sIdx].file_suffix = text
                                 }
                                 InputField {
-                                    visible: !modelData.model_placeholder
+                                    visible: !root.isGenericEdition && !modelData.model_placeholder
                                     Layout.fillWidth: true; implicitHeight: 34; th: root.th
                                     text: modelData.extra_param || ""; placeholderText: "关键参数/规格（如 最小孔径）"
                                     onTextChanged: if (activeFocus && root.editingModSteps[stepCard.sIdx]) root.editingModSteps[stepCard.sIdx].extra_param = text
                                 }
                                 Text {
-                                    visible: !!modelData.model_placeholder
+                                    visible: !root.isGenericEdition && !!modelData.model_placeholder
                                     Layout.fillWidth: true
                                     text: "表格顺序：步骤/动作 → 生产型号 → 文件/层别 → 参数/规格"
                                     color: root.th.textTertiary
@@ -287,9 +325,73 @@ ModalDialog {
                                 }
                             }
 
+                            /* 通用版动态流程列（按当前 Excel 模板自动生成） */
+                            ColumnLayout {
+                                visible: root.isGenericEdition
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Repeater {
+                                    model: root.isGenericEdition ? root.genericFlowCustomCols() : []
+                                    delegate: ColumnLayout {
+                                        property var colDef: modelData
+                                        Layout.fillWidth: true
+                                        spacing: 3
+                                        Text {
+                                            text: colDef.label || colDef.key
+                                            color: root.th.textSecondary
+                                            font.family: root.th.fontFamily
+                                            font.pixelSize: root.th.fsCaption
+                                        }
+                                        InputField {
+                                            visible: colDef.input_type !== "multiline" && colDef.input_type !== "dict"
+                                            Layout.fillWidth: true; implicitHeight: 32; th: root.th
+                                            text: root.stepCustomVal(root.editingModSteps[stepCard.sIdx], colDef.key)
+                                            placeholderText: "填写" + (colDef.label || "")
+                                            onTextChanged: if (activeFocus) root.setStepCustomVal(stepCard.sIdx, colDef.key, text)
+                                        }
+                                        MiSelect {
+                                            visible: colDef.input_type === "dict"
+                                            th: root.th; Layout.fillWidth: true; implicitHeight: 32; editable: true
+                                            model: root.dictListFor(colDef.dict_key)
+                                            editText: root.stepCustomVal(root.editingModSteps[stepCard.sIdx], colDef.key)
+                                            onCommitted: root.setStepCustomVal(stepCard.sIdx, colDef.key, value)
+                                        }
+                                        Rectangle {
+                                            visible: colDef.input_type === "multiline"
+                                            Layout.fillWidth: true
+                                            implicitHeight: Math.max(58, Math.min(140, modDynArea.contentHeight + 16))
+                                            radius: root.th.radiusControl
+                                            color: root.th.surface
+                                            border.width: 1
+                                            border.color: modDynArea.activeFocus ? root.th.brand : root.th.border
+                                            Flickable {
+                                                anchors.fill: parent; anchors.margins: 6; clip: true
+                                                contentWidth: width; contentHeight: modDynArea.implicitHeight
+                                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                                TextArea {
+                                                    id: modDynArea
+                                                    width: parent.width
+                                                    wrapMode: TextArea.Wrap
+                                                    selectByMouse: true
+                                                    color: root.th.textPrimary
+                                                    font.family: root.th.fontFamily
+                                                    font.pixelSize: root.th.fsBodySmall
+                                                    background: null
+                                                    placeholderText: "填写" + (colDef.label || "") + "（支持多行）"
+                                                    placeholderTextColor: root.th.textTertiary
+                                                    Component.onCompleted: text = root.stepCustomVal(root.editingModSteps[stepCard.sIdx], colDef.key)
+                                                    onTextChanged: if (activeFocus) root.setStepCustomVal(stepCard.sIdx, colDef.key, text)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             /* 开启「带型号」时按 Excel 表格顺序排布 4 格：步骤/说明 → 型号 → 文件/层别 → 参数/规格 */
                             RowLayout {
-                                visible: !!modelData.model_placeholder
+                                visible: !root.isGenericEdition && !!modelData.model_placeholder
                                 Layout.fillWidth: true
                                 spacing: 6
 
@@ -352,7 +454,7 @@ ModalDialog {
                             }
 
                             MiStepDescField {
-                                visible: !modelData.model_placeholder
+                                visible: !root.isGenericEdition && !modelData.model_placeholder
                                 Layout.fillWidth: true
                                 th: root.th
                                 textValue: modelData.description || ""
@@ -376,6 +478,7 @@ ModalDialog {
                             }
 
                             RowLayout {
+                                visible: !root.isGenericEdition
                                 Layout.fillWidth: true
                                 spacing: 6
                                 InputField {
@@ -394,7 +497,7 @@ ModalDialog {
 
                             /* 同序号连体子行列表（如印油墨第二行写油墨型号、印字符第二行写反面字符） */
                             ColumnLayout {
-                                visible: Array.isArray(modelData.sub_rows) && modelData.sub_rows.length > 0
+                                visible: !root.isGenericEdition && Array.isArray(modelData.sub_rows) && modelData.sub_rows.length > 0
                                 Layout.fillWidth: true
                                 spacing: 6
 

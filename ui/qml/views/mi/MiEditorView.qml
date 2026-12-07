@@ -15,8 +15,10 @@ Item {
     property bool darkMode: false
     property var libraryData: ({})
     property var libraryCache: ({})
+    property var templateSchema: null
     property var doc: null
     property bool dirty: false
+    readonly property bool isGenericEdition: !!(miApi && miApi.isGenericEdition)
 
     signal toggleDarkMode(bool nextDark, var originItem)
     signal docModified(var updatedDoc)
@@ -90,7 +92,7 @@ Item {
                     Pill {
                         th: root.th
                         kind: "ok"
-                        label: (root.doc && root.doc.header && root.doc.header.board_type) ? root.doc.header.board_type : "通用基础"
+                        label: (root.doc && root.doc.header && root.doc.header.board_type) ? root.doc.header.board_type : (root.isGenericEdition ? "默认流程" : "通用基础")
                     }
                     Pill {
                         th: root.th
@@ -151,12 +153,17 @@ Item {
             spacing: root.th.gapS
 
             Repeater {
-                model: [
-                    { idx: 0, label: "1. 表头与 BOM (" + ((root.doc && root.doc.bom_items) ? root.doc.bom_items.length : 0) + ")" },
-                    { idx: 1, label: "2. 主件流程 (" + (root.stepCountVersion >= 0 && root.doc && root.doc.process_steps ? root.doc.process_steps.length : 0) + " 序)" },
-                    { idx: 2, label: "3. 辅料 LOT 卡 (" + ((root.doc && root.doc.aux_cards) ? root.doc.aux_cards.length : 0) + " 张)" },
-                    { idx: 3, label: "4. 变更履历与异常反馈单" }
-                ]
+                model: root.isGenericEdition
+                       ? [
+                           { idx: 0, label: "1. 表头与 BOM (" + ((root.doc && root.doc.bom_items) ? root.doc.bom_items.length : 0) + ")" },
+                           { idx: 1, label: "2. 工艺流程 (" + (root.stepCountVersion >= 0 && root.doc && root.doc.process_steps ? root.doc.process_steps.length : 0) + " 序)" }
+                         ]
+                       : [
+                           { idx: 0, label: "1. 表头与 BOM (" + ((root.doc && root.doc.bom_items) ? root.doc.bom_items.length : 0) + ")" },
+                           { idx: 1, label: "2. 主件流程 (" + (root.stepCountVersion >= 0 && root.doc && root.doc.process_steps ? root.doc.process_steps.length : 0) + " 序)" },
+                           { idx: 2, label: "3. 辅料 LOT 卡 (" + ((root.doc && root.doc.aux_cards) ? root.doc.aux_cards.length : 0) + " 张)" },
+                           { idx: 3, label: "4. 变更履历与异常反馈单" }
+                         ]
                 delegate: AppButton {
                     th: root.th
                     primary: root.activeTab === modelData.idx
@@ -171,7 +178,7 @@ Item {
         StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            currentIndex: root.activeTab
+            currentIndex: root.isGenericEdition ? Math.min(1, root.activeTab) : root.activeTab
 
             MiBomTab {
                 Layout.fillWidth: true
@@ -181,6 +188,7 @@ Item {
                 hostWidth: root.hostWidth
                 libraryData: root.libraryData
                 libraryCache: root.libraryCache
+                templateSchema: root.templateSchema
                 doc: root.doc
                 onDocModified: root.docModified(updatedDoc)
                 onDocMutatedInPlace: root.docMutatedInPlace()
@@ -196,6 +204,7 @@ Item {
                 hostHeight: root.hostHeight
                 libraryData: root.libraryData
                 libraryCache: root.libraryCache
+                templateSchema: root.templateSchema
                 modelNo: root.inlineModels()
                 steps: (root.doc && Array.isArray(root.doc.process_steps)) ? root.doc.process_steps : []
                 onStepsChangedRequested: {

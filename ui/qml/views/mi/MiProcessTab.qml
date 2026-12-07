@@ -21,8 +21,10 @@ Item {
     property real hostHeight: 860
     property var libraryData: ({})
     property var libraryCache: ({})
+    property var templateSchema: null
     property string modelNo: ""
     property var steps: []
+    readonly property bool isGenericEdition: !!(miApi && miApi.isGenericEdition)
 
     signal stepsChangedRequested(var nextSteps)
     signal stepsMutatedInPlace()
@@ -84,8 +86,48 @@ Item {
             extraParam: String(st.extra_param || ""),
             remark: String(st.remark || ""),
             isCustomerHighlight: !!st.is_customer_highlight,
+            customFieldsJson: JSON.stringify((st.custom_fields && typeof st.custom_fields === "object") ? st.custom_fields : {}),
             subRowsJson: JSON.stringify(Array.isArray(st.sub_rows) ? st.sub_rows : [])
         }
+    }
+
+    function genericFlowCustomCols() {
+        if (!templateSchema || !templateSchema.flow_table || !Array.isArray(templateSchema.flow_table.columns))
+            return []
+        var cols = templateSchema.flow_table.columns
+        var out = []
+        for (var i = 0; i < cols.length; i++) {
+            if (cols[i].role === "custom" && cols[i].input_type !== "auto_seq")
+                out.push(cols[i])
+        }
+        return out
+    }
+
+    function parseCustomFields(rawJson) {
+        try {
+            var obj = JSON.parse(rawJson || "{}")
+            return (obj && typeof obj === "object" && !Array.isArray(obj)) ? obj : {}
+        } catch (e) {
+            return {}
+        }
+    }
+
+    function setStepCustomFieldAtomic(idx, colKey, value) {
+        if (!Array.isArray(root.steps) || idx < 0 || idx >= root.steps.length)
+            return
+        if (!root.steps[idx].custom_fields || typeof root.steps[idx].custom_fields !== "object")
+            root.steps[idx].custom_fields = {}
+        var strVal = String(value || "")
+        if (root.steps[idx].custom_fields[colKey] === strVal)
+            return
+        root.steps[idx].custom_fields[colKey] = strVal
+        if (idx < stepModel.count)
+            stepModel.setProperty(idx, "customFieldsJson", JSON.stringify(root.steps[idx].custom_fields))
+        stepsMutatedInPlace()
+    }
+
+    function dictListFor(dictKey) {
+        return dictKey ? MiShared.dictOptions(libraryData, dictKey, []) : []
     }
 
     /* 仅在切换单据或外部整体替换 root.steps 时整表加载到 stepModel */
@@ -329,6 +371,7 @@ Item {
             is_customer_highlight: false,
             source_module_id: "",
             source_binding_origin: "",
+            custom_fields: {},
             sub_rows: []
         }
         if (!Array.isArray(root.steps)) {
@@ -846,6 +889,7 @@ Item {
                             property int stepIdx: index
                             property bool isSelected: root.selectedStepIndex === index
                             property var matchedCats: root.matchedKeywordCategories(model.name, model.description)
+                            property var customFieldsObj: root.parseCustomFields(model.customFieldsJson)
                             property var subRowsList: root.parseSubRows(model.subRowsJson)
                             width: stepListView.width - 10
                             height: stepCard.implicitHeight + 6
@@ -965,7 +1009,8 @@ Item {
                                         InputField {
                                             id: nameField
                                             property string syncedVal: model.name
-                                            Layout.preferredWidth: 132
+                                            Layout.preferredWidth: root.isGenericEdition ? 220 : 132
+                                            Layout.fillWidth: root.isGenericEdition
                                             implicitHeight: 34
                                             th: root.th
                                             placeholderText: "工序名称"
@@ -977,6 +1022,7 @@ Item {
 
                                         /* 是否带生产型号 */
                                         ToggleField {
+                                            visible: !root.isGenericEdition
                                             th: root.th
                                             checked: model.modelPlaceholder
                                             valueText: "带型号"
@@ -989,7 +1035,7 @@ Item {
                                         /* 文件/层别（未开启带型号时留在控制头，开启后移入下方按表格顺序排列的 4 格条） */
                                         InputField {
                                             id: suffixField
-                                            visible: !model.modelPlaceholder
+                                            visible: !root.isGenericEdition && !model.modelPlaceholder
                                             property string syncedVal: model.fileSuffix
                                             Layout.preferredWidth: 108
                                             implicitHeight: 34
@@ -1004,7 +1050,7 @@ Item {
                                         /* 参数/规格（未开启带型号时留在控制头，开启后移入下方 4 格条） */
                                         InputField {
                                             id: extraField
-                                            visible: !model.modelPlaceholder
+                                            visible: !root.isGenericEdition && !model.modelPlaceholder
                                             property string syncedVal: model.extraParam
                                             Layout.fillWidth: true
                                             implicitHeight: 34
@@ -1017,13 +1063,20 @@ Item {
                                         }
 
                                         Text {
-                                            visible: model.modelPlaceholder
+                                            visible: !root.isGenericEdition && model.modelPlaceholder
                                             Layout.fillWidth: true
                                             text: "表格顺序：步骤/动作 → 生产型号 → 文件/层别 → 参数/规格"
                                             color: root.th.textTertiary
                                             font.family: root.th.fontFamily
                                             font.pixelSize: root.th.fsMicro
                                             elide: Text.ElideRight
+                                        }
+
+                                        Pill {
+                                            visible: root.isGenericEdition && model.isCustomerHighlight
+                                            th: root.th
+                                            kind: "warn"
+                                            label: "客户专属要求"
                                         }
 
                                         /* 快捷移动与删除 */
@@ -1043,9 +1096,86 @@ Item {
                                         }
                                     }
 
+                                    /* ---- 通用版动态工艺列（按当前 Excel 导出模板的流程列自动生成） ---- */
+                                    ColumnLayout {
+                                        visible: root.isGenericEdition
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 62
+                                        spacing: 6
+
+                                        Repeater {
+                                            model: root.isGenericEdition ? root.genericFlowCustomCols() : []
+                                            delegate: ColumnLayout {
+                                                id: procDynCol
+                                                property var colDef: modelData
+                                                property string syncedCustomVal: {
+                                                    var obj = stepWrapper.customFieldsObj
+                                                    return (obj && obj[colDef.key] !== undefined && obj[colDef.key] !== null) ? String(obj[colDef.key]) : ""
+                                                }
+                                                Layout.fillWidth: true
+                                                spacing: 3
+                                                Text {
+                                                    text: colDef.label || colDef.key
+                                                    color: root.th.textSecondary
+                                                    font.family: root.th.fontFamily
+                                                    font.pixelSize: root.th.fsCaption
+                                                }
+                                                InputField {
+                                                    id: procDynInput
+                                                    property string syncedVal: procDynCol.syncedCustomVal
+                                                    visible: colDef.input_type !== "multiline" && colDef.input_type !== "dict"
+                                                    Layout.fillWidth: true; implicitHeight: 32; th: root.th
+                                                    placeholderText: "填写" + (colDef.label || "")
+                                                    Component.onCompleted: text = syncedVal
+                                                    onSyncedValChanged: if (!activeFocus && text !== syncedVal) text = syncedVal
+                                                    onActiveFocusChanged: if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
+                                                    onTextChanged: if (activeFocus) root.setStepCustomFieldAtomic(stepWrapper.stepIdx, colDef.key, text)
+                                                }
+                                                MiSelect {
+                                                    visible: colDef.input_type === "dict"
+                                                    th: root.th; Layout.fillWidth: true; implicitHeight: 32; editable: true
+                                                    model: root.dictListFor(colDef.dict_key)
+                                                    editText: procDynCol.syncedCustomVal
+                                                    onCommitted: root.setStepCustomFieldAtomic(stepWrapper.stepIdx, colDef.key, value)
+                                                }
+                                                Rectangle {
+                                                    visible: colDef.input_type === "multiline"
+                                                    Layout.fillWidth: true
+                                                    implicitHeight: Math.max(58, Math.min(160, procDynArea.contentHeight + 16))
+                                                    radius: root.th.radiusControl
+                                                    color: root.th.surfaceSubtle
+                                                    border.width: 1
+                                                    border.color: procDynArea.activeFocus ? root.th.brand : root.th.border
+                                                    Flickable {
+                                                        anchors.fill: parent; anchors.margins: 6; clip: true
+                                                        contentWidth: width; contentHeight: procDynArea.implicitHeight
+                                                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                                        TextArea {
+                                                            id: procDynArea
+                                                            property string syncedVal: procDynCol.syncedCustomVal
+                                                            width: parent.width
+                                                            wrapMode: TextArea.Wrap
+                                                            selectByMouse: true
+                                                            color: root.th.textPrimary
+                                                            font.family: root.th.fontFamily
+                                                            font.pixelSize: root.th.fsBodySmall
+                                                            background: null
+                                                            placeholderText: "填写" + (colDef.label || "") + "（支持多行）"
+                                                            placeholderTextColor: root.th.textTertiary
+                                                            Component.onCompleted: text = syncedVal
+                                                            onSyncedValChanged: if (!activeFocus && text !== syncedVal) text = syncedVal
+                                                            onActiveFocusChanged: if (activeFocus) root.selectedStepIndex = stepWrapper.stepIdx
+                                                            onTextChanged: if (activeFocus) root.setStepCustomFieldAtomic(stepWrapper.stepIdx, colDef.key, text)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     /* ---- 第 2 行（带型号模式）：按 Excel 真实列序排布 4 格（步骤 → 型号 → 文件/层别 → 参数） ---- */
                                     RowLayout {
-                                        visible: model.modelPlaceholder
+                                        visible: !root.isGenericEdition && model.modelPlaceholder
                                         Layout.fillWidth: true
                                         Layout.leftMargin: 62
                                         spacing: 6
@@ -1119,7 +1249,7 @@ Item {
                                     /* ---- 第 2 行（普通模式）：多行说明 + 选区左/中/右对齐 + 全屏编辑 + 并排预览条 ---- */
                                     MiStepDescField {
                                         id: stepDescField
-                                        visible: !model.modelPlaceholder
+                                        visible: !root.isGenericEdition && !model.modelPlaceholder
                                         Layout.fillWidth: true
                                         Layout.leftMargin: 62
                                         th: root.th
@@ -1135,7 +1265,7 @@ Item {
 
                                     /* ---- 关键词智能常用下拉行（工序名/说明命中油墨、沉镍金等关键词时自动出现） ---- */
                                     Flow {
-                                        visible: stepWrapper.matchedCats.length > 0
+                                        visible: !root.isGenericEdition && stepWrapper.matchedCats.length > 0
                                         Layout.fillWidth: true
                                         Layout.leftMargin: 62
                                         spacing: 8
@@ -1168,6 +1298,7 @@ Item {
 
                                     /* ---- 第 3 行：特殊备注 + 导出料号实时预览 + 连体子行按钮 ---- */
                                     RowLayout {
+                                        visible: !root.isGenericEdition
                                         Layout.fillWidth: true
                                         Layout.leftMargin: 62
                                         spacing: root.th.gapS
@@ -1213,7 +1344,7 @@ Item {
 
                                     /* ---- 连体子行区（如印油墨的油墨型号行、钻孔的有槽孔行） ---- */
                                     ColumnLayout {
-                                        visible: stepWrapper.subRowsList.length > 0
+                                        visible: !root.isGenericEdition && stepWrapper.subRowsList.length > 0
                                         Layout.fillWidth: true
                                         Layout.leftMargin: 62
                                         spacing: 4
@@ -1429,7 +1560,9 @@ Item {
         miApi: root.miApi
         hostWidth: root.hostWidth
         hostHeight: root.hostHeight
+        libraryData: root.libraryData
         libraryCache: root.libraryCache
+        templateSchema: root.templateSchema
         scopeMode: "local"
         onToastRequested: root.toastRequested(message)
     }

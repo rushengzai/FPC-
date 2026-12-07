@@ -13,7 +13,9 @@ Item {
     property var miApi
     property var libraryData: ({})
     property var libraryCache: ({})
+    property var templateSchema: null
     property int mode: 0
+    readonly property bool isGenericEdition: !!(miApi && miApi.isGenericEdition)
 
     signal requestEditModule(var modObj)
     signal toastRequested(string message)
@@ -32,6 +34,20 @@ Item {
         { key: "description", label: "工艺说明栏" },
         { key: "extra_param", label: "规格参数栏" }
     ]
+
+    function effectiveTargetFieldOptions() {
+        if (root.isGenericEdition && root.templateSchema && root.templateSchema.flow_table && Array.isArray(root.templateSchema.flow_table.columns)) {
+            var cols = root.templateSchema.flow_table.columns
+            var out = []
+            for (var i = 0; i < cols.length; i++) {
+                if (cols[i].role === "custom" && cols[i].input_type !== "auto_seq")
+                    out.push({ key: "custom:" + cols[i].key, label: cols[i].label || cols[i].key })
+            }
+            if (out.length > 0)
+                return out
+        }
+        return targetFieldOptions
+    }
 
     property string selectedBoardType: ""
     property var editingFramework: null
@@ -841,7 +857,9 @@ Item {
                                 var n = root.deepClone(root.editingCustomer)
                                 var anchors = root.anchorOptions()
                                 var firstAnchor = anchors.length > 0 ? anchors[0].key : "enig"
-                                n.rules.push({ uid: "", action: "append_note", anchor_key: firstAnchor, position: "after", module_id: "", target_field: "remark", text_payload: "" })
+                                var fieldOpts = root.effectiveTargetFieldOptions()
+                                var firstField = fieldOpts.length > 0 ? fieldOpts[0].key : "remark"
+                                n.rules.push({ uid: "", action: "append_note", anchor_key: firstAnchor, position: "after", module_id: "", target_field: firstField, text_payload: "" })
                                 root.editingCustomer = n
                                 root.customerDirty = true
                             }
@@ -978,7 +996,7 @@ Item {
                                         th: root.th
                                         visible: modelData.action !== "insert_module"
                                         Layout.preferredWidth: 140
-                                        model: root.targetFieldOptions
+                                        model: root.effectiveTargetFieldOptions()
                                         textRole: "label"
                                         valueRole: "key"
                                         currentValue: modelData.target_field || "remark"

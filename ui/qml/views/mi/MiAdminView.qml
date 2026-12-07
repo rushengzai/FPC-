@@ -17,6 +17,7 @@ Item {
     property bool darkMode: false
     property var libraryData: ({})
     property var libraryCache: ({})
+    property var templateSchema: null
 
     signal toggleDarkMode(bool nextDark, var originItem)
     signal requestBackToClient()
@@ -1400,6 +1401,7 @@ Item {
                 miApi: root.miApi
                 libraryData: root.libraryData
                 libraryCache: root.libraryCache
+                templateSchema: root.templateSchema
                 mode: Math.max(0, Math.min(1, root.activeTab - 1))
                 onRequestEditModule: root.openOfficialModuleEditor(modObj)
                 onToastRequested: root.toastRequested(message)
@@ -1425,7 +1427,9 @@ Item {
         miApi: root.miApi
         hostWidth: root.hostWidth
         hostHeight: root.hostHeight
+        libraryData: root.libraryData
         libraryCache: root.libraryCache
+        templateSchema: root.templateSchema
         scopeMode: "official"
         onToastRequested: root.toastRequested(message)
     }

@@ -16,7 +16,9 @@ Flickable {
     property real hostWidth: 1360
     property var libraryData: ({})
     property var libraryCache: ({})
+    property var templateSchema: null
     property var doc: null
+    readonly property bool isGenericEdition: !!(miApi && miApi.isGenericEdition)
 
     signal docModified(var updatedDoc)
     signal docMutatedInPlace()
@@ -59,6 +61,105 @@ Flickable {
                 return list[i]
         }
         return null
+    }
+
+    function genericHeaderFields() {
+        var raw = (templateSchema && Array.isArray(templateSchema.header_fields)) ? templateSchema.header_fields : []
+        var hasModel = false
+        for (var i = 0; i < raw.length; i++) {
+            if (raw[i].role === "model_no") { hasModel = true; break }
+        }
+        if (hasModel) return raw
+        return [{ key: "__fallback_model_no", label: "生产型号", role: "model_no", input_type: "text", dict_key: "" }].concat(raw)
+    }
+
+    function genericBomCustomCols() {
+        if (!templateSchema || !templateSchema.bom_table || !Array.isArray(templateSchema.bom_table.columns))
+            return []
+        var cols = templateSchema.bom_table.columns
+        var out = []
+        for (var i = 0; i < cols.length; i++) {
+            var r = cols[i].role || "custom"
+            if (r === "custom" && cols[i].input_type !== "auto_seq")
+                out.push(cols[i])
+        }
+        return out
+    }
+
+    function readGenericHeaderVal(fieldDef) {
+        if (!doc || !doc.header || !fieldDef) return ""
+        var role = fieldDef.role || "custom"
+        if (role === "model_no") return String(doc.header.model_no || "")
+        if (role === "customer_code") return String(doc.header.customer_code || "")
+        if (role === "board_type") return String(doc.header.board_type || "")
+        var cf = doc.header.custom_fields
+        if (cf && cf[fieldDef.key] !== undefined && cf[fieldDef.key] !== null)
+            return String(cf[fieldDef.key])
+        if (typeof doc.header[fieldDef.key] === "string")
+            return doc.header[fieldDef.key]
+        return ""
+    }
+
+    function writeGenericHeaderVal(fieldDef, value, commitStruct) {
+        if (!doc || !doc.header || !fieldDef) return
+        var role = fieldDef.role || "custom"
+        var strVal = String(value || "")
+        if (role === "model_no" || role === "customer_code" || role === "board_type") {
+            var clean = role === "board_type" ? strVal : strVal.trim()
+            if (commitStruct) updateHeaderField(role, clean)
+            else mutateHeaderInPlace(role, clean)
+            return
+        }
+        if (!doc.header.custom_fields || typeof doc.header.custom_fields !== "object")
+            doc.header.custom_fields = {}
+        if (doc.header.custom_fields[fieldDef.key] !== strVal) {
+            doc.header.custom_fields[fieldDef.key] = strVal
+            docMutatedInPlace()
+        }
+    }
+
+    function readBomCustomVal(item, colKey) {
+        if (!item) return ""
+        if (item.custom_fields && item.custom_fields[colKey] !== undefined && item.custom_fields[colKey] !== null)
+            return String(item.custom_fields[colKey])
+        if (typeof item[colKey] === "string")
+            return item[colKey]
+        return ""
+    }
+
+    function mutateBomCustomInPlace(idx, colKey, value) {
+        if (!doc || !Array.isArray(doc.bom_items) || idx < 0 || idx >= doc.bom_items.length) return
+        var row = doc.bom_items[idx]
+        if (!row.custom_fields || typeof row.custom_fields !== "object")
+            row.custom_fields = {}
+        var strVal = String(value || "")
+        if (row.custom_fields[colKey] !== strVal) {
+            row.custom_fields[colKey] = strVal
+            docMutatedInPlace()
+        }
+    }
+
+    function addBlankGenericBomRow() {
+        if (!doc) return
+        var next = MiShared.deepClone(doc)
+        if (!Array.isArray(next.bom_items)) next.bom_items = []
+        next.bom_items.push({
+            uid: MiShared.genUid("bom"),
+            material_type_key: "",
+            material_id: "",
+            display_name: "物料 " + (next.bom_items.length + 1),
+            material_name: "",
+            is_custom_material: true,
+            spec_type: "",
+            thickness: "",
+            panel_size: "",
+            unit_usage: "",
+            remark: "",
+            custom_fields: {},
+            has_lot_card: false,
+            instance_index: 1
+        })
+        docModified(next)
     }
 
     function bomLibraryStatus(item) {
@@ -382,14 +483,62 @@ Flickable {
                 spacing: root.th.gapM
 
                 Text {
-                    text: "MI 流程卡表头信息（修改生产型号将实时联动所有工序与四张工作表）"
+                    text: root.isGenericEdition
+                          ? "MI 表头信息（按当前 Excel 导出模板标注的表头格自动生成）"
+                          : "MI 流程卡表头信息（修改生产型号将实时联动所有工序与四张工作表）"
                     color: root.th.textPrimary
                     font.family: root.th.fontFamily
                     font.pixelSize: root.th.fsBody
                     font.bold: true
                 }
 
+                /* 通用版动态表头网格 */
                 GridLayout {
+                    visible: root.isGenericEdition
+                    Layout.fillWidth: true
+                    columns: 4
+                    columnSpacing: root.th.gapM
+                    rowSpacing: root.th.gapS
+
+                    Repeater {
+                        model: root.isGenericEdition ? root.genericHeaderFields() : []
+                        delegate: ColumnLayout {
+                            property var fieldDef: modelData
+                            Layout.fillWidth: true
+                            Layout.columnSpan: fieldDef.input_type === "multiline" ? 2 : 1
+                            spacing: 3
+                            Text {
+                                text: (fieldDef.label || fieldDef.key) + (fieldDef.role === "model_no" ? " *" : "")
+                                color: fieldDef.role === "model_no" ? root.th.textPrimary : root.th.textSecondary
+                                font.family: root.th.fontFamily
+                                font.pixelSize: root.th.fsCaption
+                                font.bold: fieldDef.role === "model_no"
+                            }
+                            MiSelect {
+                                visible: fieldDef.role === "board_type" || fieldDef.input_type === "dict"
+                                th: root.th
+                                Layout.fillWidth: true
+                                editable: true
+                                model: fieldDef.role === "board_type"
+                                       ? root.dictList("board_types", ["默认流程"])
+                                       : root.dictList(fieldDef.dict_key || "", [])
+                                editText: root.readGenericHeaderVal(fieldDef)
+                                onCommitted: root.writeGenericHeaderVal(fieldDef, value, fieldDef.role === "board_type")
+                            }
+                            InputField {
+                                visible: fieldDef.role !== "board_type" && fieldDef.input_type !== "dict"
+                                Layout.fillWidth: true; implicitHeight: 34; th: root.th
+                                text: root.readGenericHeaderVal(fieldDef)
+                                placeholderText: "填写" + (fieldDef.label || "")
+                                onTextChanged: if (activeFocus) root.writeGenericHeaderVal(fieldDef, text, false)
+                                onEditingFinished: if (fieldDef.role === "model_no" || fieldDef.role === "customer_code") root.writeGenericHeaderVal(fieldDef, text, true)
+                            }
+                        }
+                    }
+                }
+
+                GridLayout {
+                    visible: !root.isGenericEdition
                     Layout.fillWidth: true
                     columns: 4
                     columnSpacing: root.th.gapM
@@ -541,6 +690,7 @@ Flickable {
 
                 /* 共用型号与客户名称管理条 */
                 Rectangle {
+                    visible: !root.isGenericEdition
                     Layout.fillWidth: true
                     implicitHeight: sharedHeaderCol.implicitHeight + root.th.gapM * 2
                     radius: root.th.radiusControl
@@ -673,11 +823,20 @@ Flickable {
                         }
                     }
                     AppButton {
+                        visible: root.isGenericEdition
+                        th: root.th
+                        implicitWidth: 112
+                        implicitHeight: 32
+                        text: "+ 直接加空行"
+                        onClicked: root.addBlankGenericBomRow()
+                    }
+                    AppButton {
                         th: root.th
                         primary: true
                         implicitWidth: 112
                         implicitHeight: 32
                         text: "+ 添加物料"
+                        enabled: !root.isGenericEdition || root.materialTypes().length > 0
                         onClicked: addBomDialog.open()
                     }
                 }
@@ -787,7 +946,46 @@ Flickable {
                                 }
                             }
 
+                            /* 通用版动态 BOM 扩展列（按当前 Excel 模板 BOM 列渲染） */
+                            GridLayout {
+                                visible: root.isGenericEdition && root.genericBomCustomCols().length > 0
+                                Layout.fillWidth: true
+                                columns: 4
+                                columnSpacing: root.th.gapS
+                                rowSpacing: 6
+
+                                Repeater {
+                                    model: root.isGenericEdition ? root.genericBomCustomCols() : []
+                                    delegate: ColumnLayout {
+                                        property var colDef: modelData
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        Text {
+                                            text: colDef.label || colDef.key
+                                            color: root.th.textTertiary
+                                            font.family: root.th.fontFamily
+                                            font.pixelSize: root.th.fsMicro
+                                        }
+                                        MiSelect {
+                                            visible: colDef.input_type === "dict"
+                                            th: root.th; Layout.fillWidth: true; implicitHeight: 30; editable: true
+                                            model: root.dictList(colDef.dict_key || "", [])
+                                            editText: root.readBomCustomVal(root.doc && root.doc.bom_items ? root.doc.bom_items[bIdx] : null, colDef.key)
+                                            onCommitted: root.mutateBomCustomInPlace(bIdx, colDef.key, value)
+                                        }
+                                        InputField {
+                                            visible: colDef.input_type !== "dict"
+                                            Layout.fillWidth: true; implicitHeight: 30; th: root.th
+                                            text: root.readBomCustomVal(root.doc && root.doc.bom_items ? root.doc.bom_items[bIdx] : null, colDef.key)
+                                            placeholderText: colDef.label || ""
+                                            onTextChanged: if (activeFocus) root.mutateBomCustomInPlace(bIdx, colDef.key, text)
+                                        }
+                                    }
+                                }
+                            }
+
                             RowLayout {
+                                visible: !root.isGenericEdition
                                 Layout.fillWidth: true
                                 spacing: root.th.gapS
 
