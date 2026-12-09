@@ -532,7 +532,7 @@ Item {
                         font.pixelSize: root.th.fsBodySmall
                     }
                     Text {
-                        text: root.hasWorkbook && root.activeFileName ? root.activeFileName : "内置空白示例模板（可上传企业 .xlsx 覆盖）"
+                        text: root.hasWorkbook && root.activeFileName ? root.activeFileName : "内置空白示例模板（支持上传 .xlsx / .xlsm / .xls 覆盖）"
                         color: root.th.textPrimary
                         font.family: root.th.fontFamily
                         font.pixelSize: root.th.fsBody
@@ -543,9 +543,9 @@ Item {
                     Pill { visible: root.templateDirty; th: root.th; kind: "warn"; label: "待保存" }
                     AppButton {
                         th: root.th
-                        implicitWidth: 128
+                        implicitWidth: 132
                         implicitHeight: 32
-                        text: "上传 .xlsx 模板"
+                        text: "上传 Excel 模板"
                         onClicked: {
                             if (!root.miApi) return
                             var res = root.callApi(root.miApi.chooseAndUploadExcelTemplate())
