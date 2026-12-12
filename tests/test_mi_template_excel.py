@@ -24,6 +24,33 @@ def _workbook_bytes(book):
         return stream.getvalue()
 
 
+def _write_macro_template(path):
+    standard_type = b"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+    macro_type = b"application/vnd.ms-excel.sheet.macroEnabled.main+xml"
+    with ZipFile(BytesIO(build_default_template_workbook())) as source, ZipFile(path, "w") as target:
+        for item in source.infolist():
+            data = source.read(item)
+            if item.filename == "[Content_Types].xml":
+                data = data.replace(standard_type, macro_type).replace(
+                    b"</Types>", b'<Override PartName="/xl/vbaProject.bin" '
+                    b'ContentType="application/vnd.ms-office.vbaProject"/></Types>',
+                )
+            elif item.filename == "xl/_rels/workbook.xml.rels":
+                data = data.replace(b"</Relationships>", b'<Relationship Id="rIdMacro" '
+                                    b'Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" '
+                                    b'Target="vbaProject.bin"/></Relationships>')
+            target.writestr(item, data)
+        target.writestr("xl/vbaProject.bin", b"macro fixture")
+
+
+def _assert_standard_workbook(test, raw):
+    with ZipFile(BytesIO(raw)) as archive:
+        test.assertNotIn("xl/vbaProject.bin", archive.namelist())
+        manifest = archive.read("[Content_Types].xml")
+        test.assertNotIn(b"macroEnabled", manifest)
+        test.assertIn(b"spreadsheetml.sheet.main+xml", manifest)
+
+
 class TestExcelTemplate(unittest.TestCase):
     def setUp(self):
         scratch = TemporaryDirectory()
@@ -107,8 +134,9 @@ class TestExcelTemplate(unittest.TestCase):
         self.assertIn("非图片形状", preview["warnings"][1])
 
     def test_rejects_bad_path_size_and_workbook(self):
-        with self.assertRaisesRegex(MiError, r"\.xlsx"):
-            inspect_excel_template(self.root / "not-an-excel-template.txt")
+        for suffix in (".txt", ".csv"):
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(MiError, "仅支持 .xlsx 或 .xlsm"):
+                inspect_excel_template(self.root / ("not-an-excel-template" + suffix))
         with self.assertRaisesRegex(MiError, "无法读取"):
             inspect_excel_template(self.root / "missing.xlsx")
         damaged = self.root / "damaged.xlsx"
@@ -120,6 +148,23 @@ class TestExcelTemplate(unittest.TestCase):
         with mock.patch.object(template_excel, "_MAX_TEMPLATE_BYTES", 3):
             with self.assertRaisesRegex(MiError, "10 MB"):
                 inspect_excel_template(damaged)
+
+    def test_macro_template_preview_and_upload_store_standard_xlsx(self):
+        path = self.root / "企业.XLSM"
+        _write_macro_template(path)
+        preview = inspect_excel_template(path)
+        self.assertEqual(preview["file_name"], path.name)
+        self.assertTrue(any("VBA" in warning and "不会保留" in warning for warning in preview["warnings"]))
+        raw, schema, uploaded = template_excel.prepare_excel_template_upload(path, default_generic_template_schema())
+        self.assertEqual(uploaded, preview)
+        self.assertEqual(schema["source_file_name"], path.name)
+        _assert_standard_workbook(self, raw)
+        doc = build_sample_document(schema)
+        out = self.root / "无宏.xlsx"
+        export_generic_excel(doc, schema, raw, out)
+        _assert_standard_workbook(self, out.read_bytes())
+        with closing(load_workbook(out)) as book:
+            self.assertEqual(book["MI"]["C3"].value, doc["header"]["model_no"])
 
     def test_default_template_and_export_match_the_schema(self):
         schema = default_generic_template_schema()
@@ -309,6 +354,35 @@ class TestMiExcelTemplateBridge(unittest.TestCase):
         result = self._call(name, *args)
         self.assertTrue(result["ok"], result["error"])
         return result["data"]
+
+    def test_upload_macro_template_stores_and_exports_without_macros(self):
+        path = self.root / "宏模板.xlsm"
+        _write_macro_template(path)
+        self._ok("loginAdmin", "admin", "admin1234")
+        result = self._ok("uploadExcelTemplateFromPath", str(path))
+        self.assertEqual(result["template"]["file_name"], path.name)
+        self.assertTrue(any("VBA" in warning for warning in result["preview"]["warnings"]))
+        file_name, data = self.bridge._database().get_excel_template_workbook()
+        self.assertEqual(file_name, path.name)
+        _assert_standard_workbook(self, data)
+        self.assertEqual(self._ok("inspectActiveExcelTemplate")["preview"]["warnings"], [])
+        destination = self.root / "无宏导出.xlsx"
+        self._ok("exportExcelToPath", '{"header":{"model_no":"MACRO-FREE"}}', str(destination))
+        _assert_standard_workbook(self, destination.read_bytes())
+        with closing(load_workbook(destination)) as book:
+            self.assertEqual(book["MI"]["C3"].value, "MACRO-FREE")
+
+    def test_legacy_template_requests_manual_conversion_and_keeps_current_template(self):
+        path = self.root / "旧式模板.xls"
+        path.write_bytes(b"legacy fixture")
+        self._ok("loginAdmin", "admin", "admin1234")
+        before = self._ok("inspectActiveExcelTemplate")
+        with mock.patch.object(self.dialog, "getOpenFileName", return_value=(str(path), "")) as dialog:
+            result = self._call("chooseAndUploadExcelTemplate")
+        self.assertEqual(dialog.call_args.args[3], "Excel 模板 (*.xlsx *.xlsm *.xls)")
+        self.assertFalse(result["ok"])
+        self.assertIn("将 .xls 模板另存为 .xlsx 后再上传", result["error"])
+        self.assertEqual(self._ok("inspectActiveExcelTemplate"), before)
 
     def test_upload_preview_sample_export_and_normal_generic_export(self):
         template = self.root / "上传模板.xlsx"

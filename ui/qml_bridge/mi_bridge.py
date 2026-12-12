@@ -277,7 +277,7 @@ class MiBridge(QObject):
     @_action
     def chooseAndUploadExcelTemplate(self):
         self._require_admin()
-        path, _ = QFileDialog.getOpenFileName(None, "选择 Excel 模板文件", "", "Excel 模板 (*.xlsx)")
+        path, _ = QFileDialog.getOpenFileName(None, "选择 Excel 模板文件", "", "Excel 模板 (*.xlsx *.xlsm *.xls)")
         return self._upload_excel_template(path) if path else _CANCELLED
 
     def _export_template_sample(self, file_path):

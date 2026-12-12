@@ -27,6 +27,7 @@ from .seed_data import default_generic_template_schema
 
 
 _MAX_TEMPLATE_BYTES = 10 * 1024 * 1024
+_SUPPORTED_TEMPLATE_SUFFIXES = (".xlsx", ".xlsm")
 _MAX_PREVIEW_SHEETS = 12
 _MAX_PREVIEW_ROWS = 120
 _MAX_PREVIEW_COLS = 40
@@ -43,8 +44,11 @@ def _read_source(source):
         data, name = source, ""
     elif isinstance(source, (str, Path)):
         path = Path(source)
-        if path.suffix.lower() != ".xlsx":
-            raise MiError("Excel 模板文件名必须以 .xlsx 结尾")
+        suffix = path.suffix.lower()
+        if suffix == ".xls":
+            raise MiError("请先使用 Excel 或 WPS 将 .xls 模板另存为 .xlsx 后再上传")
+        if suffix not in _SUPPORTED_TEMPLATE_SUFFIXES:
+            raise MiError("Excel 模板仅支持 .xlsx 或 .xlsm 文件")
         try:
             with path.open("rb") as file:
                 data = file.read(_MAX_TEMPLATE_BYTES + 1)
@@ -52,7 +56,7 @@ def _read_source(source):
             raise MiError(f"无法读取 Excel 模板：{exc}") from exc
         name = path.name
     else:
-        raise MiError("Excel 模板必须为 .xlsx 文件路径或二进制内容")
+        raise MiError("Excel 模板必须为 Excel 文件路径或二进制内容")
     if len(data) > _MAX_TEMPLATE_BYTES:
         raise MiError("Excel 模板大小不能超过 10 MB")
     return data, name
@@ -60,10 +64,10 @@ def _read_source(source):
 
 def _open_workbook(data):
     try:
-        book = load_workbook(BytesIO(data), data_only=False, rich_text=True)
+        book = load_workbook(BytesIO(data), data_only=False, keep_vba=False, rich_text=True)
     except Exception as exc:
         # openpyxl 可能因 ZIP、XML 或工作簿结构损坏而抛出不同类型的异常。
-        raise MiError("无法读取 Excel 模板，文件损坏或不是有效的 .xlsx 工作簿") from exc
+        raise MiError("无法读取 Excel 模板，文件损坏或工作簿格式无效") from exc
     if not book.worksheets:
         book.close()
         raise MiError("Excel 模板至少要包含一个工作表")
@@ -151,13 +155,13 @@ def _template_warnings(book, data):
     with ZipFile(BytesIO(data)) as archive:
         members = archive.namelist()
         if any(name.casefold() == "xl/vbaproject.bin" for name in members):
-            warnings.append("检测到 VBA 宏，导出的 .xlsx 可能无法保留宏")
+            warnings.append("检测到 VBA 宏，导出的 .xlsx 不会保留宏")
         if any(_DRAWING_XML.fullmatch(name) and _has_non_picture_shape(archive, name) for name in members):
             warnings.append("检测到工作簿包含非图片形状，导出的 .xlsx 可能无法保留这些形状")
     return warnings
 
 
-def _inspect_source(source, file_name=""):
+def _inspect_source(source, file_name="", *, for_upload=False):
     data, name = _read_source(source)
     with closing(_open_workbook(data)) as book:
         worksheets = book.worksheets
@@ -166,6 +170,15 @@ def _inspect_source(source, file_name=""):
             warnings = _template_warnings(book, data)
         except Exception as exc:
             raise MiError("无法读取 Excel 模板的工作簿附件，文件可能已损坏") from exc
+        if for_upload and Path(name).suffix.lower() == ".xlsm":
+            try:
+                with BytesIO() as output:
+                    book.save(output)
+                    data = output.getvalue()
+            except (OSError, ValueError) as exc:
+                raise MiError("无法将 .xlsm 模板保存为不含宏的 .xlsx") from exc
+            if len(data) > _MAX_TEMPLATE_BYTES:
+                raise MiError("Excel 模板大小不能超过 10 MB")
         preview = {"file_name": file_name or name, "warnings": warnings,
                    "sheets": [_sheet_preview(ws) for ws in worksheets[:_MAX_PREVIEW_SHEETS]]}
         return data, preview, [ws.title for ws in worksheets]
@@ -178,7 +191,7 @@ def inspect_excel_template(source, *, file_name="") -> dict:
 
 def prepare_excel_template_upload(path, schema):
     """读取上传文件，生成预览，并重新定位在新工作簿中缺失的表名。"""
-    data, preview, sheet_names = _inspect_source(path)
+    data, preview, sheet_names = _inspect_source(path, for_upload=True)
     schema = normalize_template_schema(schema)
     targets = [*schema["header_fields"], *(schema[key] for key, _ in _TABLE_NAMES)]
     for target in targets:
