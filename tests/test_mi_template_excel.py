@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import unittest
 from contextlib import closing
 from io import BytesIO
@@ -10,6 +12,7 @@ from unittest import mock
 from zipfile import ZipFile
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.cell.rich_text import CellRichText
 from openpyxl.styles import Alignment, Border, Color, Font, PatternFill, Side
 
 from core.mi import (
@@ -135,7 +138,7 @@ class TestExcelTemplate(unittest.TestCase):
 
     def test_rejects_bad_path_size_and_workbook(self):
         for suffix in (".txt", ".csv"):
-            with self.subTest(suffix=suffix), self.assertRaisesRegex(MiError, "仅支持 .xlsx 或 .xlsm"):
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(MiError, "仅支持 .xlsx、.xlsm 或 .xls"):
                 inspect_excel_template(self.root / ("not-an-excel-template" + suffix))
         with self.assertRaisesRegex(MiError, "无法读取"):
             inspect_excel_template(self.root / "missing.xlsx")
@@ -165,6 +168,80 @@ class TestExcelTemplate(unittest.TestCase):
         _assert_standard_workbook(self, out.read_bytes())
         with closing(load_workbook(out)) as book:
             self.assertEqual(book["MI"]["C3"].value, doc["header"]["model_no"])
+
+    def test_legacy_upload_checks_size_and_reuses_converted_workbook(self):
+        path = self.root / "企业.XLS"
+        path.write_bytes(b"legacy fixture")
+        workbook = build_default_template_workbook()
+        with mock.patch.object(template_excel, "_convert_xls_to_xlsx", return_value=workbook) as convert:
+            data, schema, preview = template_excel.prepare_excel_template_upload(path, default_generic_template_schema())
+            convert.assert_called_once_with(path)
+            self.assertEqual(data, workbook)
+            self.assertEqual(schema["source_file_name"], path.name)
+            self.assertTrue(preview["warnings"][0].startswith(template_excel._XLS_CONVERTED_WARNING))
+            dest = self.root / "xlsx-export.xlsx"
+            export_generic_excel(build_sample_document(schema), schema, data, dest)
+            _assert_standard_workbook(self, dest.read_bytes())
+            convert.assert_called_once_with(path)
+
+            convert.reset_mock()
+            with mock.patch.object(template_excel, "_MAX_TEMPLATE_BYTES", path.stat().st_size - 1):
+                with self.assertRaisesRegex(MiError, "10 MB"):
+                    inspect_excel_template(path)
+            convert.assert_not_called()
+
+            with mock.patch.object(template_excel, "_MAX_TEMPLATE_BYTES", len(workbook) - 1):
+                with self.assertRaisesRegex(MiError, "10 MB"):
+                    inspect_excel_template(path)
+            convert.assert_called_once_with(path)
+
+    @unittest.skipUnless(os.name == "nt", "Windows Office 转换")
+    def test_legacy_conversion_fallback_and_timeout_remove_private_directories(self):
+        source = self.root / "source.xls"
+        excel, wps = ("Excel.exe", "/x", "/s"), ("et.exe",)
+        scratch_paths = []
+
+        def convert(office, path, directory, _):
+            self.assertEqual(path, source.resolve())
+            scratch_paths.append(directory)
+            (directory / "office-profile").mkdir()
+            if office == excel:
+                raise OSError("Excel is unavailable")
+            raise subprocess.TimeoutExpired("Office automation", 30)
+
+        with mock.patch.object(template_excel, "_office_paths", return_value=(excel, wps)), \
+                mock.patch.object(template_excel, "_run_xls_conversion", side_effect=convert):
+            with self.assertRaisesRegex(MiError, "转换 .xls 模板超时"):
+                template_excel._convert_xls_to_xlsx(source)
+        self.assertEqual(len(scratch_paths), 2)
+        self.assertTrue(all(not folder.exists() for folder in scratch_paths))
+        with mock.patch.object(template_excel, "_office_paths", return_value=()):
+            with self.assertRaisesRegex(MiError, "未检测到可用的 Excel 或 WPS"):
+                template_excel._convert_xls_to_xlsx(source)
+
+    def test_generic_export_preserves_rich_text_runs(self):
+        with closing(Workbook()) as book:
+            book.active.title = "MI"
+            book.active["H24"] = "RICH-TEMPLATE-NOTE"
+            raw = _workbook_bytes(book)
+        with BytesIO() as fixture:
+            with ZipFile(BytesIO(raw)) as source, ZipFile(fixture, "w") as target:
+                for member in source.infolist():
+                    value = source.read(member)
+                    if member.filename == "xl/worksheets/sheet1.xml":
+                        value = value.replace(b"<t>RICH-TEMPLATE-NOTE</t>",
+                                              b'<r><rPr><b val="1"/></rPr><t>First</t></r>'
+                                              b'<r><t xml:space="preserve"> second </t></r>')
+                    target.writestr(member, value)
+            rich_workbook = fixture.getvalue()
+        schema = default_generic_template_schema()
+        output = self.root / "styled.xlsx"
+        export_generic_excel(build_sample_document(schema), schema, rich_workbook, output)
+        with closing(load_workbook(output, rich_text=True)) as book:
+            rich = book["MI"]["H24"].value
+            self.assertIsInstance(rich, CellRichText)
+            self.assertEqual(str(rich), "First second ")
+            self.assertTrue(rich[0].font.b)
 
     def test_default_template_and_export_match_the_schema(self):
         schema = default_generic_template_schema()
@@ -372,16 +449,24 @@ class TestMiExcelTemplateBridge(unittest.TestCase):
         with closing(load_workbook(destination)) as book:
             self.assertEqual(book["MI"]["C3"].value, "MACRO-FREE")
 
-    def test_legacy_template_requests_manual_conversion_and_keeps_current_template(self):
+    def test_legacy_template_imports_converted_workbook_and_preserves_it_on_failure(self):
         path = self.root / "旧式模板.xls"
         path.write_bytes(b"legacy fixture")
         self._ok("loginAdmin", "admin", "admin1234")
-        before = self._ok("inspectActiveExcelTemplate")
-        with mock.patch.object(self.dialog, "getOpenFileName", return_value=(str(path), "")) as dialog:
-            result = self._call("chooseAndUploadExcelTemplate")
+        raw = build_default_template_workbook()
+        with mock.patch.object(self.dialog, "getOpenFileName", return_value=(str(path), "")) as dialog, \
+                mock.patch.object(template_excel, "_convert_xls_to_xlsx", return_value=raw) as convert:
+            uploaded = self._ok("chooseAndUploadExcelTemplate")
         self.assertEqual(dialog.call_args.args[3], "Excel 模板 (*.xlsx *.xlsm *.xls)")
+        convert.assert_called_once_with(path)
+        self.assertTrue(uploaded["preview"]["warnings"][0].startswith(template_excel._XLS_CONVERTED_WARNING))
+        self.assertEqual(self.bridge._database().get_excel_template_workbook(), (path.name, raw))
+        before = self._ok("inspectActiveExcelTemplate")
+        with mock.patch.object(template_excel, "_convert_xls_to_xlsx",
+                               side_effect=MiError(template_excel._XLS_OFFICE_UNAVAILABLE)):
+            result = self._call("uploadExcelTemplateFromPath", str(path))
         self.assertFalse(result["ok"])
-        self.assertIn("将 .xls 模板另存为 .xlsx 后再上传", result["error"])
+        self.assertIn("未检测到可用的 Excel 或 WPS", result["error"])
         self.assertEqual(self._ok("inspectActiveExcelTemplate"), before)
 
     def test_upload_preview_sample_export_and_normal_generic_export(self):

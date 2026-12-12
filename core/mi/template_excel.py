@@ -2,23 +2,36 @@
 
 from __future__ import annotations
 
+import base64
+import ctypes
 import os
 import re
-from contextlib import closing
+import subprocess
+import time
+from contextlib import closing, contextmanager
 from copy import copy
+from ctypes import wintypes
 from io import BytesIO
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from uuid import uuid4
 from xml.etree.ElementTree import iterparse
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
-from openpyxl import Workbook, load_workbook
+from openpyxl import LXML, Workbook, load_workbook
+from openpyxl.cell._writer import _set_attributes, write_cell
 from openpyxl.cell.cell import MergedCell
+from openpyxl.cell.rich_text import CellRichText, TextBlock
+from openpyxl.comments.comment_sheet import CommentRecord
+from openpyxl.drawing.spreadsheet_drawing import SpreadsheetDrawing
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils.cell import column_index_from_string, coordinate_to_tuple, get_column_letter
 from openpyxl.utils.exceptions import IllegalCharacterError
+from openpyxl.worksheet._writer import WorksheetWriter
 from openpyxl.worksheet.print_settings import PrintArea
+from openpyxl.writer.excel import ExcelWriter
 from openpyxl.xml.constants import MAX_COLUMN, MAX_ROW
+from openpyxl.xml.functions import Element, SubElement, whitespace
 
 from app_common import MI_EDITION_GENERIC
 
@@ -27,7 +40,52 @@ from .seed_data import default_generic_template_schema
 
 
 _MAX_TEMPLATE_BYTES = 10 * 1024 * 1024
-_SUPPORTED_TEMPLATE_SUFFIXES = (".xlsx", ".xlsm")
+_SUPPORTED_TEMPLATE_SUFFIXES = (".xlsx", ".xlsm", ".xls")
+_XLS_OFFICE_UNAVAILABLE = "当前电脑未检测到可用的 Excel 或 WPS，无法自动转换 .xls 模板，请先将其另存为 .xlsx 后再上传"
+_XLS_CONVERSION_FAILED = "无法转换 .xls 模板，文件可能已损坏、受密码保护或正被占用，请先用 Excel/WPS 另存为 .xlsx 后再上传"
+_XLS_CONVERSION_TIMEOUT = "转换 .xls 模板超时，请先使用 Excel 或 WPS 将其另存为 .xlsx 后再上传"
+_XLS_CONVERTED_WARNING = "已自动将 .xls 旧格式模板转换为 .xlsx"
+_XLS_TIMEOUT_SECONDS = 30
+
+# 只连接已经启动且归属明确的工作簿窗口，不通过 DCOM 再创建 Office 进程。
+_XLS_CONVERSION_SCRIPT = r'''
+$ErrorActionPreference = "Stop"
+$app = $null
+$book = $null
+$status = 1
+try {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class FpcOfficeWindow {
+    [DllImport("oleacc.dll")]
+    public static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint objectId,
+        ref Guid iid, [MarshalAs(UnmanagedType.IDispatch)] out object result);
+}
+"@
+    $iid = [Guid]"00020400-0000-0000-C000-000000000046"
+    $window = $null
+    $hr = [FpcOfficeWindow]::AccessibleObjectFromWindow($hwnd, [uint32]4294967280, [ref]$iid, [ref]$window)
+    if ($hr -ne 0 -or $null -eq $window) { throw "Office window automation failed: $hr" }
+    $app = $window.Application
+    $app.Visible = $false
+    $app.DisplayAlerts = $false
+    $app.AutomationSecurity = 3
+    if ($app.AutomationSecurity -ne 3) { throw "Office macro security could not be set" }
+    $app.AskToUpdateLinks = $false
+    $app.EnableEvents = $false
+    $book = $app.Workbooks.Open($source, 0, $true, [Type]::Missing, "fpcinspect-conversion", "", $true)
+    $book.SaveAs($target, 51)
+    $status = 0
+} catch {
+    [IO.File]::WriteAllText($failure, $_.Exception.Message)
+} finally {
+    if ($null -ne $book) { try { $book.Close($false) } catch { [Console]::Error.WriteLine($_) } }
+    if ($null -ne $app) { try { $app.Quit() } catch { [Console]::Error.WriteLine($_) } }
+}
+exit $status
+'''
+
 _MAX_PREVIEW_SHEETS = 12
 _MAX_PREVIEW_ROWS = 120
 _MAX_PREVIEW_COLS = 40
@@ -39,26 +97,328 @@ _GRID_BORDER = Border(left=_GRID_LINE, right=_GRID_LINE, top=_GRID_LINE, bottom=
 _LABEL_FILL = PatternFill(fill_type="solid", fgColor="F2F2F2")
 
 
+class _StartupInfo(ctypes.Structure):
+    _fields_ = [
+        ("size", wintypes.DWORD), ("reserved", wintypes.LPWSTR), ("desktop", wintypes.LPWSTR),
+        ("title", wintypes.LPWSTR), ("x", wintypes.DWORD), ("y", wintypes.DWORD),
+        ("width", wintypes.DWORD), ("height", wintypes.DWORD), ("x_chars", wintypes.DWORD),
+        ("y_chars", wintypes.DWORD), ("fill", wintypes.DWORD), ("flags", wintypes.DWORD),
+        ("show", wintypes.WORD), ("reserved_size", wintypes.WORD), ("reserved_buffer", ctypes.c_void_p),
+        ("stdin", wintypes.HANDLE), ("stdout", wintypes.HANDLE), ("stderr", wintypes.HANDLE),
+    ]
+
+
+class _ProcessInfo(ctypes.Structure):
+    _fields_ = [("handle", wintypes.HANDLE), ("thread", wintypes.HANDLE),
+                ("pid", wintypes.DWORD), ("tid", wintypes.DWORD)]
+
+
+class _JobAccounting(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_longlong) for name in ("user", "kernel", "period_user", "period_kernel")] + [
+        (name, wintypes.DWORD) for name in ("page_faults", "total", "active", "terminated")
+    ]
+
+
+class _JobLimits(ctypes.Structure):
+    _fields_ = [
+        ("process_time", ctypes.c_longlong), ("job_time", ctypes.c_longlong), ("flags", wintypes.DWORD),
+        ("min_working_set", ctypes.c_size_t), ("max_working_set", ctypes.c_size_t),
+        ("active_process_limit", wintypes.DWORD), ("affinity", ctypes.c_size_t),
+        ("priority", wintypes.DWORD), ("scheduling", wintypes.DWORD),
+    ]
+
+
+class _ExtendedJobLimits(ctypes.Structure):
+    _fields_ = [("basic", _JobLimits), ("io", ctypes.c_ulonglong * 6), ("memory", ctypes.c_size_t * 4)]
+
+
+class _OfficeDesktop:
+    """在不可见的桌面上运行 Office，只管理本次转换启动的进程。"""
+
+    def __init__(self):
+        self._user = ctypes.WinDLL("user32", use_last_error=True)
+        self._kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._window_callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        self._name = "FPCInspect-" + uuid4().hex
+        self._desktop = self._job = None
+        user, kernel = self._user, self._kernel
+        handle, dword, void = wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p
+        user.CreateDesktopW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, void, dword, dword, void)
+        user.CreateDesktopW.restype = handle
+        user.CloseDesktop.argtypes = (handle,)
+        user.EnumDesktopWindows.argtypes = (handle, self._window_callback, wintypes.LPARAM)
+        user.EnumChildWindows.argtypes = (wintypes.HWND, self._window_callback, wintypes.LPARAM)
+        user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(dword))
+        user.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+        kernel.CreateJobObjectW.argtypes = (void, wintypes.LPCWSTR)
+        kernel.CreateJobObjectW.restype = handle
+        kernel.AssignProcessToJobObject.argtypes = (handle, handle)
+        kernel.SetInformationJobObject.argtypes = (handle, ctypes.c_int, void, dword)
+        kernel.TerminateJobObject.argtypes = (handle, wintypes.UINT)
+        kernel.QueryInformationJobObject.argtypes = (handle, ctypes.c_int, void, dword, ctypes.POINTER(dword))
+        kernel.CreateProcessW.argtypes = (
+            wintypes.LPCWSTR, wintypes.LPWSTR, void, void, wintypes.BOOL, dword, void, wintypes.LPCWSTR,
+            ctypes.POINTER(_StartupInfo), ctypes.POINTER(_ProcessInfo),
+        )
+        kernel.ResumeThread.argtypes = (handle,)
+        kernel.ResumeThread.restype = dword
+        kernel.WaitForSingleObject.argtypes = (handle, dword)
+        kernel.WaitForSingleObject.restype = dword
+        kernel.TerminateProcess.argtypes = (handle, wintypes.UINT)
+        kernel.GetExitCodeProcess.argtypes = (handle, ctypes.POINTER(dword))
+        kernel.CloseHandle.argtypes = (handle,)
+
+    def __enter__(self):
+        self._desktop = self._user.CreateDesktopW(self._name, None, None, 0, 0x01ff, None)
+        if not self._desktop:
+            raise ctypes.WinError(ctypes.get_last_error())
+        self._job = self._kernel.CreateJobObjectW(None, None)
+        if not self._job:
+            error = ctypes.WinError(ctypes.get_last_error())
+            self._user.CloseDesktop(self._desktop)
+            raise error
+        limits = _ExtendedJobLimits()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not self._kernel.SetInformationJobObject(self._job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            error = ctypes.WinError(ctypes.get_last_error())
+            self._kernel.CloseHandle(self._job)
+            self._user.CloseDesktop(self._desktop)
+            raise error
+        return self
+
+    def __exit__(self, *_):
+        try:
+            if self._active_processes():
+                self._kernel.TerminateJobObject(self._job, 1)
+                deadline = time.monotonic() + 5
+                while self._active_processes():
+                    if time.monotonic() >= deadline:
+                        raise MiError("未能关闭本次转换启动的 Excel 或 WPS")
+                    time.sleep(0.05)
+        finally:
+            self._kernel.CloseHandle(self._job)
+            self._user.CloseDesktop(self._desktop)
+
+    def _active_processes(self):
+        accounting = _JobAccounting()
+        if not self._kernel.QueryInformationJobObject(self._job, 1, ctypes.byref(accounting),
+                                                       ctypes.sizeof(accounting), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return accounting.active
+
+    @contextmanager
+    def start(self, args, directory, environment):
+        startup = _StartupInfo()
+        startup.size = ctypes.sizeof(startup)
+        startup.desktop = "WinSta0\\" + self._name
+        process = _ProcessInfo()
+        command = ctypes.create_unicode_buffer(subprocess.list2cmdline(args))
+        items = sorted(environment.items(), key=lambda item: item[0].casefold())
+        block = ctypes.create_unicode_buffer("\0".join(f"{key}={value}" for key, value in items) + "\0\0")
+        flags = subprocess.CREATE_NO_WINDOW | 0x400 | 0x4  # Unicode 环境，挂起直到加入作业对象。
+        kernel = self._kernel
+        if not kernel.CreateProcessW(args[0], command, None, None, False, flags, block, str(directory),
+                                     ctypes.byref(startup), ctypes.byref(process)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if not kernel.AssignProcessToJobObject(self._job, process.handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if kernel.ResumeThread(process.thread) == 0xffffffff:
+                raise ctypes.WinError(ctypes.get_last_error())
+            yield process
+        finally:
+            if kernel.WaitForSingleObject(process.handle, 0) != 0:
+                kernel.TerminateProcess(process.handle, 1)
+                kernel.WaitForSingleObject(process.handle, 1000)
+            kernel.CloseHandle(process.thread)
+            kernel.CloseHandle(process.handle)
+
+    def wait(self, process, deadline):
+        remaining = max(0, int((deadline - time.monotonic()) * 1000))
+        status = self._kernel.WaitForSingleObject(process.handle, remaining)
+        if status == 258:
+            raise subprocess.TimeoutExpired("Office automation", _XLS_TIMEOUT_SECONDS)
+        exit_code = wintypes.DWORD()
+        if status != 0 or not self._kernel.GetExitCodeProcess(process.handle, ctypes.byref(exit_code)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return exit_code.value
+
+    def workbook_window(self, process, deadline):
+        windows = []
+        user = self._user
+
+        @self._window_callback
+        def find_workbook(hwnd, _):
+            pid = wintypes.DWORD()
+            user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            name = ctypes.create_unicode_buffer(32)
+            user.GetClassNameW(hwnd, name, len(name))
+            if pid.value == process.pid and name.value == "EXCEL7":
+                windows.append(hwnd)
+                return False
+            return True
+
+        @self._window_callback
+        def find_process(hwnd, _):
+            pid = wintypes.DWORD()
+            user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == process.pid:
+                user.EnumChildWindows(hwnd, find_workbook, 0)
+            return not windows
+
+        while time.monotonic() < deadline:
+            if self._kernel.WaitForSingleObject(process.handle, 0) == 0:
+                raise MiError(_XLS_CONVERSION_FAILED)
+            user.EnumDesktopWindows(self._desktop, find_process, 0)
+            if windows:
+                return windows[0]
+            time.sleep(0.05)
+        raise subprocess.TimeoutExpired("Office startup", _XLS_TIMEOUT_SECONDS)
+
+
+def _office_paths():
+    import winreg
+
+    def read_key(root, path, view):
+        try:
+            with winreg.OpenKey(root, path, 0, winreg.KEY_READ | view) as key:
+                return winreg.QueryValueEx(key, None)[0]
+        except OSError:
+            return ""
+
+    app_paths = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\"
+    for name, arguments, prog_ids in (("EXCEL.EXE", ("/x", "/s"), ("Excel.Application",)),
+                                     ("et.exe", (), ("KET.Application", "ET.Application"))):
+        for view in (0, winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
+            values = [read_key(root, app_paths + name, view)
+                      for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE)]
+            for prog_id in prog_ids:
+                clsid = read_key(winreg.HKEY_CLASSES_ROOT, prog_id + r"\CLSID", view)
+                if clsid:
+                    values.append(read_key(winreg.HKEY_CLASSES_ROOT, rf"CLSID\{clsid}\LocalServer32", view))
+            for value in values:
+                if not isinstance(value, str):
+                    continue
+                match = re.match(r'\s*(?:"([^"]+\.exe)"|(.+?\.exe)(?=\s|$))', value, re.IGNORECASE)
+                if match:
+                    path = Path(os.path.expandvars(match.group(1) or match.group(2)))
+                    if path.is_absolute() and path.name.casefold() == name.casefold() and path.is_file():
+                        yield (str(path), *arguments)
+                        break
+            else:
+                continue
+            break
+
+
+def _office_environment(directory):
+    env = dict(os.environ, TEMP=str(directory), TMP=str(directory))
+    shell = ctypes.WinDLL("shell32")
+    shell.SHGetFolderPathW.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR)
+    path = ctypes.create_unicode_buffer(260)
+    if shell.SHGetFolderPathW(None, 0x20, None, 0, path) == 0:  # CSIDL_INTERNET_CACHE
+        cache = Path(path.value) / "Content.MSO"
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel.CreateFileW(str(cache if cache.is_dir() else cache.parent), 2, 7, None, 3, 0x02000000, None)
+        if handle != ctypes.c_void_p(-1).value:
+            kernel.CloseHandle(handle)
+            return env
+
+    # Office 会通过用户配置定位 Content.MSO，仅替换转换子进程的缓存根目录。
+    profile = directory / "office-profile"
+    local = profile / "AppData" / "Local"
+    (local / "Microsoft" / "Windows" / "INetCache" / "Content.MSO").mkdir(parents=True)
+    (profile / "Desktop").mkdir()
+    return dict(env, USERPROFILE=str(profile), LOCALAPPDATA=str(local))
+
+
+def _office_script(hwnd, source, target, failure):
+    values = {"source": source, "target": target, "failure": failure}
+    fixed = "".join(f"${key}='" + str(path).replace("'", "''") + "'\n" for key, path in values.items())
+    script = f"$hwnd=[IntPtr]{hwnd}\n" + fixed + _XLS_CONVERSION_SCRIPT
+    encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0"
+    return (str(powershell / "powershell.exe"), "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", encoded)
+
+
+def _run_xls_conversion(office, source, directory, deadline):
+    target, failure = directory / "template.xlsx", directory / "error.txt"
+    env = _office_environment(directory)
+    if Path(office[0]).name.casefold() == "et.exe":
+        # WPS 可能先停在首页，以本次任务生成的空白工作簿启动表格窗口。
+        bootstrap = directory / "startup.xlsx"
+        with closing(Workbook()) as book:
+            book.save(bootstrap)
+        office = (*office, str(bootstrap))
+    with _OfficeDesktop() as desktop, desktop.start(office, directory, env) as office_process:
+        hwnd = desktop.workbook_window(office_process, min(deadline, time.monotonic() + 12))
+        script = _office_script(hwnd, source, target, failure)
+        with desktop.start(script, directory, env) as worker:
+            status = desktop.wait(worker, deadline)
+    if status != 0 or not target.is_file():
+        if failure.is_file():
+            raise MiError(_XLS_CONVERSION_FAILED) from RuntimeError(failure.read_text(encoding="utf-8"))
+        raise MiError(_XLS_CONVERSION_FAILED)
+    return _read_template_file(target)
+
+
+def _convert_xls_to_xlsx(src_path: Path) -> bytes:
+    if os.name != "nt":
+        raise MiError(_XLS_OFFICE_UNAVAILABLE)
+    offices = tuple(_office_paths())
+    if not offices:
+        raise MiError(_XLS_OFFICE_UNAVAILABLE)
+    deadline = time.monotonic() + _XLS_TIMEOUT_SECONDS
+    for office in offices:
+        try:
+            with TemporaryDirectory(prefix="fpc_mi_xls_") as directory:
+                return _run_xls_conversion(office, src_path.resolve(), Path(directory), deadline)
+        except (MiError, OSError, subprocess.TimeoutExpired) as exc:
+            error = exc
+        if time.monotonic() >= deadline:
+            break
+    if isinstance(error, subprocess.TimeoutExpired):
+        raise MiError(_XLS_CONVERSION_TIMEOUT) from error
+    if isinstance(error, MiError):
+        raise error
+    raise MiError(_XLS_CONVERSION_FAILED) from error
+
+
+def _check_template_size(size):
+    if size > _MAX_TEMPLATE_BYTES:
+        raise MiError("Excel 模板大小不能超过 10 MB")
+
+
+def _read_template_file(path):
+    with path.open("rb") as file:
+        data = file.read(_MAX_TEMPLATE_BYTES + 1)
+    _check_template_size(len(data))
+    return data
+
+
 def _read_source(source):
     if isinstance(source, bytes):
         data, name = source, ""
     elif isinstance(source, (str, Path)):
         path = Path(source)
         suffix = path.suffix.lower()
-        if suffix == ".xls":
-            raise MiError("请先使用 Excel 或 WPS 将 .xls 模板另存为 .xlsx 后再上传")
         if suffix not in _SUPPORTED_TEMPLATE_SUFFIXES:
-            raise MiError("Excel 模板仅支持 .xlsx 或 .xlsm 文件")
+            raise MiError("Excel 模板仅支持 .xlsx、.xlsm 或 .xls 文件")
         try:
-            with path.open("rb") as file:
-                data = file.read(_MAX_TEMPLATE_BYTES + 1)
+            if suffix == ".xls":
+                _check_template_size(path.stat().st_size)
+                data = _convert_xls_to_xlsx(path)
+            else:
+                data = _read_template_file(path)
         except OSError as exc:
             raise MiError(f"无法读取 Excel 模板：{exc}") from exc
         name = path.name
     else:
         raise MiError("Excel 模板必须为 Excel 文件路径或二进制内容")
-    if len(data) > _MAX_TEMPLATE_BYTES:
-        raise MiError("Excel 模板大小不能超过 10 MB")
+    _check_template_size(len(data))
     return data, name
 
 
@@ -72,6 +432,63 @@ def _open_workbook(data):
         book.close()
         raise MiError("Excel 模板至少要包含一个工作表")
     return book
+
+
+def _write_rich_text_cell(xf, cell):
+    value, attrs = _set_attributes(cell, cell.has_style)
+    element = Element("c", attrs)
+    inline = SubElement(element, "is")
+    for part in value:
+        run = SubElement(inline, "r")
+        if isinstance(part, TextBlock):
+            run.append(part.font.to_tree(tagname="rPr"))
+            part = part.text
+        text = SubElement(run, "t")
+        text.text = part
+        whitespace(text)
+    xf.write(element)
+
+
+class _RichTextWorksheetWriter(WorksheetWriter):
+    """修复 openpyxl 3.1.2 的标准库 XML 写入器在富文本分支中的变量覆盖。"""
+
+    def write_row(self, xf, row, row_idx):
+        attrs = {"r": str(row_idx), **dict(self.ws.row_dimensions.get(row_idx, {}))}
+        with xf.element("row", attrs):
+            for cell in row:
+                if cell._comment is not None:
+                    self.ws._comments.append(CommentRecord.from_cell(cell))
+                if isinstance(cell.value, CellRichText):
+                    _write_rich_text_cell(xf, cell)
+                elif cell.value is not None or cell.has_style or cell._comment:
+                    write_cell(xf, self.ws, cell, cell.has_style)
+
+
+class _TemplateExcelWriter(ExcelWriter):
+    def write_worksheet(self, ws):
+        if not any(isinstance(cell.value, CellRichText) for cell in ws._cells.values()):
+            super().write_worksheet(ws)
+            return
+        ws._drawing = SpreadsheetDrawing()
+        ws._drawing.charts = ws._charts
+        ws._drawing.images = ws._images
+        with BytesIO() as output:
+            writer = _RichTextWorksheetWriter(ws, out=output)
+            try:
+                writer.write()
+            finally:
+                writer.close()
+            ws._rels = writer._rels
+            self._archive.writestr(ws.path[1:], output.getvalue())
+        self.manifest.append(ws)
+
+
+def _save_template_workbook(book, output):
+    if LXML or not any(isinstance(cell.value, CellRichText) for ws in book.worksheets for cell in ws._cells.values()):
+        book.save(output)
+    else:
+        with ZipFile(output, "w", ZIP_DEFLATED, allowZip64=True) as archive:
+            _TemplateExcelWriter(book, archive).write_data()
 
 
 def _effective_bounds(ws):
@@ -170,15 +587,18 @@ def _inspect_source(source, file_name="", *, for_upload=False):
             warnings = _template_warnings(book, data)
         except Exception as exc:
             raise MiError("无法读取 Excel 模板的工作簿附件，文件可能已损坏") from exc
-        if for_upload and Path(name).suffix.lower() == ".xlsm":
+        suffix = Path(name).suffix.lower()
+        if suffix == ".xls":
+            text = " 并存入工艺库" if for_upload else ""
+            warnings.insert(0, _XLS_CONVERTED_WARNING + text)
+        if for_upload and suffix == ".xlsm":
             try:
                 with BytesIO() as output:
-                    book.save(output)
+                    _save_template_workbook(book, output)
                     data = output.getvalue()
             except (OSError, ValueError) as exc:
                 raise MiError("无法将 .xlsm 模板保存为不含宏的 .xlsx") from exc
-            if len(data) > _MAX_TEMPLATE_BYTES:
-                raise MiError("Excel 模板大小不能超过 10 MB")
+            _check_template_size(len(data))
         preview = {"file_name": file_name or name, "warnings": warnings,
                    "sheets": [_sheet_preview(ws) for ws in worksheets[:_MAX_PREVIEW_SHEETS]]}
         return data, preview, [ws.title for ws in worksheets]
@@ -481,7 +901,7 @@ def export_generic_excel(doc, template_schema, workbook_bytes, output_path) -> s
             _fill_workbook(book, schema, doc)
             with NamedTemporaryFile(dir=str(path.parent), suffix=".xlsx", delete=False) as file:
                 temp = Path(file.name)
-            book.save(temp)
+            _save_template_workbook(book, temp)
         os.replace(temp, path)
     except IllegalCharacterError as exc:
         raise MiError("导出失败：单据包含 Excel 无法保存的控制字符") from exc
