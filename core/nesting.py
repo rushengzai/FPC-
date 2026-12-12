@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
-import copy
+import math
 import os
 import tempfile
 from dataclasses import dataclass
-import config
 from pathlib import Path
-from typing import Tuple
+from typing import List, Optional, Tuple
 
-from ezdxf.math import Matrix44
+from ezdxf.entities import Insert
+from ezdxf.lldxf.const import MIRROR_Y
+from ezdxf.math import Matrix44, Vec3, arc_angle_span_deg, ellipse_param_span
 
+import config
 from . import checks
 from .checks.geom import UnionFind
+
+
+_MAX_BLOCK_DEPTH = 64
 
 
 class NestingError(ValueError):
@@ -42,12 +47,190 @@ def _read_source(path: Path):
     doc, error = checks.load_dxf(path)
     if error is not None:
         raise NestingError("DXF 解析失败：%s" % error) from error
-    if any(str(layer.dxf.name).upper() == "FRAME" for layer in doc.layers):
+    if _has_reachable_frame(doc):
         raise NestingError("文件已经包含 FRAME 层，请选择未拼版的单件图形")
-    entities = list(checks.iter_entities(doc))
-    if not entities:
-        raise NestingError("文件中没有可识别的图形")
-    return doc, entities
+    return doc
+
+
+def _has_reachable_frame(doc):
+    """检查模型空间可达的 FRAME 实体，包括隐藏的块引用。"""
+    pending = [doc.modelspace()]
+    visited = set()
+    while pending:
+        for entity in pending.pop():
+            # 继承 FRAME 的实体必然有一个显式处于 FRAME 层的祖先 INSERT。
+            if getattr(entity.dxf, "layer", "").upper() == "FRAME":
+                return True
+            if entity.dxftype() != "INSERT":
+                continue
+            name = entity.dxf.name
+            key = name.casefold()
+            if key in visited:
+                continue
+            visited.add(key)
+            block = doc.blocks.get(name)
+            if block is not None and not block.is_any_layout:
+                pending.append(block)
+    return False
+
+
+class _PlacedBlockGeometry(Insert):
+    """把单个基础实体交给 ezdxf 展开，嵌套引用由拼版遍历处理。"""
+
+    def __init__(self, entity, matrix):
+        super().__init__()
+        self._entity = entity
+        self._matrix = matrix
+
+    def block(self):
+        return (self._entity,)
+
+    def matrix44(self):
+        return self._matrix
+
+
+def _xy_extrusion(entity):
+    extrusion = getattr(entity.dxf, "extrusion", Vec3(0, 0, 1))
+    if abs(extrusion.x) > 1e-6 or abs(extrusion.y) > 1e-6:
+        raise NestingError("暂不支持非 XY 平面图形拼版")
+    return extrusion
+
+
+def _reverse_arc(dxf, angle_in_xy):
+    start, end = dxf.start_angle, dxf.end_angle
+    dxf.start_angle = angle_in_xy(end) % 360.0
+    if math.isclose(arc_angle_span_deg(start, end), 360.0):
+        dxf.end_angle = dxf.start_angle + 360.0
+    else:
+        dxf.end_angle = angle_in_xy(start) % 360.0
+
+
+def _reverse_ellipse(dxf):
+    start, end = dxf.start_param, dxf.end_param
+    if math.isclose(ellipse_param_span(start, end), math.tau):
+        dxf.start_param, dxf.end_param = 0.0, math.tau
+    else:
+        dxf.start_param, dxf.end_param = (-end) % math.tau, (-start) % math.tau
+
+
+def _normalize_xy(entity):
+    if _xy_extrusion(entity).z >= 0:
+        return
+    dxf = entity.dxf
+    kind = entity.dxftype()
+    to_wcs = entity.ocs().to_wcs
+
+    def angle_in_xy(angle):
+        return to_wcs(Vec3.from_deg_angle(angle)).angle_deg
+
+    if kind == "LWPOLYLINE":
+        elevation = dxf.elevation
+        points = []
+        for x, y, start_width, end_width, bulge in entity.get_points("xyseb"):
+            point = to_wcs((x, y, elevation))
+            points.append((point.x, point.y, start_width, end_width, -bulge))
+        entity.set_points(points, format="xyseb")
+        dxf.elevation = to_wcs((0, 0, elevation)).z
+    elif kind in ("CIRCLE", "ARC"):
+        dxf.center = to_wcs(dxf.center)
+        if kind == "ARC":
+            _reverse_arc(dxf, angle_in_xy)
+    elif kind in ("SOLID", "TRACE"):
+        for name in ("vtx0", "vtx1", "vtx2", "vtx3"):
+            if dxf.hasattr(name):
+                dxf.set(name, to_wcs(dxf.get(name)))
+    elif kind == "POLYLINE" and entity.is_2d_polyline:
+        elevation = dxf.elevation.z
+        for vertex in entity.vertices:
+            vertex.dxf.location = to_wcs(vertex.dxf.location.replace(z=elevation))
+            vertex.dxf.bulge = -vertex.dxf.bulge
+        dxf.elevation = (0, 0, to_wcs((0, 0, elevation)).z)
+    elif kind == "ELLIPSE":
+        # ELLIPSE 的中心和主轴原本就在 WCS，法向只决定副轴方向。
+        _reverse_ellipse(dxf)
+    elif kind == "TEXT":
+        dxf.insert = to_wcs(dxf.insert)
+        if dxf.hasattr("align_point"):
+            dxf.align_point = to_wcs(dxf.align_point)
+        dxf.rotation = angle_in_xy(dxf.rotation)
+        dxf.oblique = -dxf.oblique
+        dxf.text_generation_flag ^= MIRROR_Y
+    elif kind not in ("LINE", "POINT", "POLYLINE"):
+        return
+
+    if dxf.hasattr("thickness"):
+        dxf.thickness = -dxf.thickness
+    dxf.extrusion = (0, 0, 1)
+
+
+def _flatten_entity(doc, entity, parent_layer="0", parent_color=256,
+                    parent_true_color=None, block_stack=(), matrix=None):
+    dxf = entity.dxf
+    layer = getattr(dxf, "layer", "0") or "0"
+    if layer == "0":
+        layer = parent_layer
+    if getattr(dxf, "invisible", 0):
+        return
+    if doc.layers.has_entry(layer):
+        layer_entry = doc.layers.get(layer)
+        if layer_entry.is_off() or layer_entry.is_frozen():
+            return
+
+    color = getattr(dxf, "color", 256)
+    true_color = dxf.get("true_color") if dxf.hasattr("true_color") else None
+    if color == 0:
+        color = parent_color
+        if true_color is None:
+            true_color = parent_true_color
+
+    if entity.dxftype() == "INSERT":
+        _xy_extrusion(entity)
+        yield from _expand_insert(doc, entity, layer, color, true_color, block_stack, matrix)
+        return
+
+    if matrix is None:
+        copies = (entity.copy(),)
+    else:
+        def reject_skipped(skipped, reason):
+            raise NestingError("块引用无法展开：%s 中的 %s（%s）"
+                               % (block_stack[-1], skipped.dxftype(), reason))
+
+        copies = _PlacedBlockGeometry(entity, matrix).virtual_entities(
+            skipped_entity_callback=reject_skipped)
+    for clone in copies:
+        if clone.dxftype() == "INSERT":
+            raise NestingError("块引用无法展开：%s" % clone.dxf.name)
+        clone.dxf.layer = layer
+        clone.dxf.color = color
+        if true_color is not None:
+            clone.dxf.true_color = true_color
+        _normalize_xy(clone)
+        yield clone
+
+
+def _expand_insert(doc, entity, layer, color, true_color, block_stack, parent_matrix):
+    name = entity.dxf.name
+    key = name.casefold()
+    if key in block_stack:
+        raise NestingError("块引用无法展开：%s 存在循环引用" % name)
+    if len(block_stack) >= _MAX_BLOCK_DEPTH:
+        raise NestingError("块引用无法展开：%s 嵌套过深" % name)
+    block = doc.blocks.get(name)
+    if block is None:
+        raise NestingError("块引用无法展开：缺少块定义 %s" % name)
+    stack = block_stack + (key,)
+    try:
+        placements = entity.multi_insert() if entity.mcount > 1 else (entity,)
+        for placement in placements:
+            matrix = placement.matrix44()
+            if parent_matrix is not None:
+                matrix = matrix @ parent_matrix
+            for child in block:
+                yield from _flatten_entity(doc, child, layer, color, true_color, stack, matrix)
+    except NestingError:
+        raise
+    except Exception as exc:
+        raise NestingError("块引用无法展开：%s（%s）" % (name, exc)) from exc
 
 
 def _entity_boxes(entities):
@@ -56,8 +239,8 @@ def _entity_boxes(entities):
     for entity in entities:
         try:
             box = ezbbox.extents([entity], fast=False)
-        except Exception:
-            continue
+        except Exception as exc:
+            raise NestingError("无法计算图形边界：%s" % exc) from exc
         if box.has_data:
             result.append((float(box.extmin.x), float(box.extmin.y),
                            float(box.extmax.x), float(box.extmax.y)))
@@ -99,18 +282,28 @@ def _reject_multiple_shapes(boxes):
         raise NestingError("文件包含多组不同图形，请先拆分成单组")
 
 
-def inspect_source(path: Path) -> tuple[float, float, object, list]:
+def _bounds(boxes):
+    return (min(box[0] for box in boxes), min(box[1] for box in boxes),
+            max(box[2] for box in boxes), max(box[3] for box in boxes))
+
+
+def inspect_source(path: Path) -> Tuple[float, float, object, List]:
     """返回单件外框尺寸、解析文档和可复制实体。"""
-    doc, entities = _read_source(Path(path))
-    # 多实体图形的总边界只取可解析实体，和多图形拒绝逻辑使用同一口径。
-    extents = _entity_boxes(entities)
-    _reject_multiple_shapes(extents)
+    doc = _read_source(Path(path))
+    entities, extents, unit_boxes = [], [], []
+    for entity in doc.modelspace():
+        primitives = list(_flatten_entity(doc, entity))
+        boxes = _entity_boxes(primitives)
+        entities.extend(primitives)
+        extents.extend(boxes)
+        if boxes:
+            unit_boxes.append(_bounds(boxes))
+    if not entities:
+        raise NestingError("文件中没有可识别的图形")
     if not extents:
         raise NestingError("没有可识别的图形边界")
-    xmin = min(item[0] for item in extents)
-    ymin = min(item[1] for item in extents)
-    xmax = max(item[2] for item in extents)
-    ymax = max(item[3] for item in extents)
+    _reject_multiple_shapes(unit_boxes)
+    xmin, ymin, xmax, ymax = _bounds(extents)
     width = xmax - xmin
     height = ymax - ymin
     if width <= 0 or height <= 0:
@@ -120,8 +313,8 @@ def inspect_source(path: Path) -> tuple[float, float, object, list]:
 
 def make_plan(path: Path, spacing_x: float = 2.0, spacing_y: float = 2.0,
               margin: float = 10.0, mirrored: bool = False,
-              target_height: float | None = None,
-              target_quantity: int | None = None, source_data=None) -> NestingPlan:
+              target_height: Optional[float] = None,
+              target_quantity: Optional[int] = None, source_data=None) -> NestingPlan:
     if spacing_x < 0 or spacing_y < 0 or margin < 0:
         raise NestingError("间距和余量不能为负数")
     width, height, _source, _extents = source_data if source_data is not None else inspect_source(Path(path))
@@ -184,19 +377,13 @@ def _mirror_entity(entity, dx, dy, mirror_sum):
     if kind in ("CIRCLE", "ARC", "ELLIPSE"):
         clone.dxf.center = _mirror_point(entity.dxf.center, dx, dy, mirror_sum)
         if kind == "ARC":
-            start = float(entity.dxf.start_angle)
-            end = float(entity.dxf.end_angle)
-            clone.dxf.start_angle = (180.0 - end) % 360.0
-            clone.dxf.end_angle = (180.0 - start) % 360.0
+            _reverse_arc(clone.dxf, lambda angle: 180.0 - angle)
         elif kind == "ELLIPSE":
             axis = entity.dxf.major_axis
-            clone.dxf.major_axis = (-float(axis[0]), float(axis[1]), float(axis[2]))
-            start = float(entity.dxf.get("start_param", 0.0))
-            end = float(entity.dxf.get("end_param", 6.283185307179586))
-            clone.dxf.start_param = 3.141592653589793 - end
-            clone.dxf.end_param = 3.141592653589793 - start
+            clone.dxf.major_axis = (-axis.x, axis.y, axis.z)
+            _reverse_ellipse(clone.dxf)
         return clone
-    if kind in ("POINT", "XLINE", "RAY", "INSERT", "TEXT", "MTEXT"):
+    if kind in ("POINT", "XLINE", "RAY", "TEXT", "MTEXT"):
         if clone.dxf.hasattr("insert"):
             clone.dxf.insert = _mirror_point(entity.dxf.insert, dx, dy, mirror_sum)
         if clone.dxf.hasattr("base_point"):
@@ -215,7 +402,10 @@ def _mirror_entity(entity, dx, dy, mirror_sum):
         return clone
     if kind == "POLYLINE":
         for vertex in clone.vertices:
-            vertex.dxf.location = _mirror_point(vertex.dxf.location, dx, dy, mirror_sum)
+            if not vertex.is_face_record:
+                vertex.dxf.location = _mirror_point(vertex.dxf.location, dx, dy, mirror_sum)
+                if clone.is_2d_polyline:
+                    vertex.dxf.bulge = -vertex.dxf.bulge
         return clone
     raise NestingError("暂不支持镜像实体类型：%s" % kind)
 
@@ -229,19 +419,14 @@ def _clone_entity(entity, dx, dy, mirrored, mirror_sum):
 
 
 def _add_hollow_solid(msp, entity, dx, dy, mirrored, mirror_sum):
-    points = []
-    for name in ("vtx0", "vtx1", "vtx2", "vtx3"):
-        vertex = entity.dxf.get(name)
-        if vertex is None:
-            continue
-        x, y = float(vertex[0]) + dx, float(vertex[1]) + dy
-        if mirrored:
-            x = mirror_sum - float(vertex[0]) + dx
-        points.append((x, y))
-    if len(points) < 3:
+    vertices = entity.vertices()
+    if len(vertices) < 3:
         raise NestingError("实心图形转换为空心轮廓失败")
-    msp.add_lwpolyline(points, close=True,
-                       dxfattribs={"layer": str(entity.dxf.get("layer", "0"))})
+    points = [(mirror_sum - vertex.x + dx if mirrored else vertex.x + dx,
+               vertex.y + dy) for vertex in vertices]
+    attribs = entity.graphic_properties()
+    attribs["elevation"] = vertices[0].z
+    msp.add_lwpolyline(points, close=True, dxfattribs=attribs)
 
 
 def _add_frame(msp, width, height, mirrored):
@@ -256,13 +441,31 @@ def _add_frame(msp, width, height, mirrored):
         msp.add_circle((x, y), 1.5, dxfattribs={"layer": "FRAME"})
 
 
+def _copy_source_layers(source_doc, doc, entities):
+    names = sorted({entity.dxf.layer.casefold() for entity in entities} - {"0", "frame"})
+    for name in names:
+        if not source_doc.layers.has_entry(name):
+            continue
+        layer = source_doc.layers.get(name)
+        attribs = {"color": layer.dxf.color}
+        for key in ("true_color", "lineweight"):
+            if layer.dxf.hasattr(key):
+                attribs[key] = layer.dxf.get(key)
+        if doc.linetypes.has_entry(layer.dxf.linetype):
+            attribs["linetype"] = layer.dxf.linetype
+        if doc.layers.has_entry(name):
+            doc.layers.get(name).update_dxf_attribs(attribs)
+        else:
+            doc.layers.new(layer.dxf.name, dxfattribs=attribs)
+
+
 def build_document(plan: NestingPlan, source_data=None):
     import ezdxf
     width, height, source, _extents = source_data if source_data is not None else inspect_source(plan.source)
     source_doc, entities, xmin, ymin = source
     doc = ezdxf.new("R2010")
-    if not doc.layers.has_entry("FRAME"):
-        doc.layers.new("FRAME")
+    doc.layers.new("FRAME")
+    _copy_source_layers(source_doc, doc, entities)
     msp = doc.modelspace()
     _add_frame(msp, plan.board_width, plan.board_height, plan.mirrored)
     occupied_width = plan.columns * width + max(0, plan.columns - 1) * plan.spacing_x
@@ -365,9 +568,12 @@ def _validate_export(path: Path, plan: NestingPlan, expected_entity_count=None):
         doc = ezdxf.readfile(str(path))
     except Exception as exc:
         raise NestingError("导出结果无法回读：%s" % exc)
+    msp = doc.modelspace()
+    if any(entity.dxftype() == "INSERT" for entity in msp):
+        raise NestingError("导出校验失败：结果仍包含未打散的块")
     frame_entities = []
     content_entities = []
-    for entity in checks.iter_entities(doc, include_hidden=True):
+    for entity in msp:
         layer = str(entity.dxf.get("layer", "")).upper()
         if layer == "FRAME":
             frame_entities.append(entity)
