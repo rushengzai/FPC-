@@ -9,7 +9,7 @@ README、安装包、程序三者因此始终一致。
 
 from __future__ import annotations
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # 供其他模块以 __version__ 形式引用，避免重复维护字符串
 __version__ = VERSION

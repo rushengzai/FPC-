@@ -35,7 +35,7 @@ def _make_valid_green(base: Path) -> Path:
 class TestBuildSmoke(unittest.TestCase):
     def test_release_version_and_mi_resources(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertEqual(BUILD.VERSION, "1.2.0")
+        self.assertEqual(BUILD.VERSION, "1.3.0")
         self.assertIn("**%s**" % BUILD.VERSION, readme.splitlines()[2])
         required = {"ui/qml/views/IntroDialog.qml", "ui/qml/views/MiPage.qml",
                     "ui/qml/views/mi/MiShared.js", "ui/qml/views/mi/MiAlignUtil.js",
