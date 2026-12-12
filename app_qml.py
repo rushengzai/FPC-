@@ -14,6 +14,7 @@ import config
 from app_common import (
     APP_NAME,
     MI_EDITION_GENERIC,
+    MI_EDITION_XYTD,
     _install_excepthook,
     _notify_startup_failure,
     create_install_mutex,
@@ -47,13 +48,15 @@ class QmlSystemShell(QObject):
     """把托盘、单实例和 QML 顶层窗口生命周期接到一起。"""
 
     def __init__(self, app: QApplication, window, logger, guard, background=False,
-                 bridge=None):
+                 bridge=None, mi_edition=MI_EDITION_XYTD):
         super().__init__(app)
         self.app = app
         self.window = window
         self.logger = logger
         self.guard = guard
         self.bridge = bridge
+        self.display_name = ("FPC 工程自检工具（通用版）" if mi_edition == MI_EDITION_GENERIC
+                             else "鑫盈通达 FPC 工程自检工具")
         self.background = bool(background)
         self.quitting = False
         self.tray_available = bool(QSystemTrayIcon.isSystemTrayAvailable())
@@ -73,7 +76,7 @@ class QmlSystemShell(QObject):
 
     def _setup_tray(self):
         self.tray = QSystemTrayIcon(self.app.windowIcon(), self)
-        self.tray.setToolTip("鑫盈通达 FPC 工程自检工具")
+        self.tray.setToolTip(self.display_name)
         self.menu = QMenu()
         self.menu.addAction("显示主窗口", self.show_window)
         self.menu.addAction("设置", self.open_settings)
@@ -111,7 +114,7 @@ class QmlSystemShell(QObject):
                 event.ignore()
                 self.window.hide()
                 self.tray.showMessage(
-                    "鑫盈通达 FPC 工程自检工具",
+                    self.display_name,
                     "已最小化到托盘，双击图标可恢复。",
                     QSystemTrayIcon.Information,
                     3000,
@@ -171,11 +174,12 @@ def main() -> int:
     )
     logger.info("日志文件：%s", fpc_log_path())
     _install_excepthook(logger)
-    create_install_mutex()
+    create_install_mutex(mi_edition)
     try:
         import ctypes
 
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("XYTD.FPCInspect")
+        app_id = "FPCInspect.Generic" if mi_edition == MI_EDITION_GENERIC else "XYTD.FPCInspect"
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
     except Exception:
         logger.debug("设置 AppUserModelID 失败", exc_info=True)
 
@@ -210,6 +214,7 @@ def main() -> int:
             guard,
             background=background_mode,
             bridge=bridge,
+            mi_edition=mi_edition,
         )
         qapp.aboutToQuit.connect(bridge.shutdown)
         qapp.aboutToQuit.connect(shell.close)

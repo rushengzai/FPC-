@@ -15,6 +15,7 @@ build/*
 !build/build.py
 !build/build_all.bat
 !build/installer.iss
+!build/installer_generic.iss
 !build/version.py
 
 # 本地工具产物（Multica 项目元数据、快捷创建临时文件）

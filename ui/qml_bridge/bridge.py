@@ -20,11 +20,11 @@ from PySide2.QtGui import QDesktopServices
 from PySide2.QtWidgets import QApplication, QFileDialog
 
 import config
-from app_common import MI_EDITION_XYTD, fpc_app_version
+from app_common import MI_EDITION_GENERIC, MI_EDITION_XYTD, fpc_app_version
 from core.lru import LRUCache
 from core import nesting, service, vector_scene
 from ui import status
-from ui.autostart import set_autostart
+from ui.autostart import is_autostart_enabled, set_autostart
 from ui.qml_bridge.mi_bridge import MiBridge
 from ui.qml_bridge.models import CheckListModel, FileFilterProxyModel, FileListModel
 from ui.scan_controller import ScanController, Worker
@@ -100,6 +100,7 @@ class AppBridge(QObject):
 
     def __init__(self, parent=None, *, mi_db_path=None, mi_edition=MI_EDITION_XYTD):
         super().__init__(parent)
+        self._mi_edition = mi_edition
         self.mi = MiBridge(self, db_path=mi_db_path, edition=mi_edition)
         self._scan_dir = ""
         self._shipping = "panel"
@@ -157,7 +158,13 @@ class AppBridge(QObject):
             self._scan_dir = str(last)
             self._settings_default_path = str(last)
         self._settings_notify = cfg.get("notify", "balloon")
-        self._settings_auto_start = bool(cfg.get("auto_start"))
+        if self._mi_edition == MI_EDITION_GENERIC:
+            try:
+                self._settings_auto_start = is_autostart_enabled(MI_EDITION_GENERIC)
+            except (ImportError, OSError):
+                logger.exception("读取通用版开机启动设置失败")
+        else:
+            self._settings_auto_start = bool(cfg.get("auto_start"))
         seen = set(cfg.get("seen_intro_versions") or [])
         self._intro_available = not self._app_version or self._app_version not in seen
 
@@ -616,10 +623,14 @@ class AppBridge(QObject):
         cfg = config.load()
         cfg["last_root"] = path
         cfg["notify"] = notify
-        cfg["auto_start"] = bool(auto_start)
+        if self._mi_edition != MI_EDITION_GENERIC:
+            cfg["auto_start"] = bool(auto_start)
         saved = config.save(cfg)
         try:
-            auto_ok = set_autostart(bool(auto_start))
+            if self._mi_edition == MI_EDITION_GENERIC:
+                auto_ok = set_autostart(bool(auto_start), edition=MI_EDITION_GENERIC)
+            else:
+                auto_ok = set_autostart(bool(auto_start))
         except Exception:
             logger.exception("保存开机启动设置失败")
             auto_ok = False

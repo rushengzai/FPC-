@@ -23,6 +23,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -31,14 +32,22 @@ BUILD_DIR = Path(__file__).resolve().parent
 ROOT = BUILD_DIR.parent
 DIST_DIR = ROOT / "dist"
 GREEN_DIR = DIST_DIR / "FPCInspect"
+GENERIC_GREEN_DIR = DIST_DIR / "FPCInspect_Generic"
 INSTALLER_DIR = DIST_DIR / "installer"
 WORK_DIR = BUILD_DIR / "pyinstaller"
 SPEC_FILE = ROOT / "FPCInspect.spec"
 ISS_FILE = BUILD_DIR / "installer.iss"
+GENERIC_ISS_FILE = BUILD_DIR / "installer_generic.iss"
 VERSION_ISS = BUILD_DIR / "version.iss"
 VERSION_JSON_NAME = "version.json"
+MI_EDITION_JSON_NAME = "mi_edition.json"
 LOG_FILE = DIST_DIR / "build.log"
 INSTALLER_LAUNCHER_NAME = "启动安装.cmd"
+GENERIC_INSTALLER_LAUNCHER_NAME = "启动安装_通用版.cmd"
+EDITION_XYTD = "xytd"
+EDITION_GENERIC = "generic"
+INSTALLER_PREFIX = "FPC工程自检工具_安装_v"
+GENERIC_INSTALLER_PREFIX = "FPC工程自检工具_通用版_安装_v"
 
 if str(BUILD_DIR) not in sys.path:
     sys.path.insert(0, str(BUILD_DIR))
@@ -137,38 +146,39 @@ def _make_writable(path: Path) -> None:
         pass
 
 
-def clean_green_dir(log: BuildLog) -> None:
+def clean_green_dir(log: BuildLog, edition: str = EDITION_XYTD) -> None:
     """清理上一次的绿色版产物。
 
     旧产物可能带只读属性（从只读的 assets 复制而来），直接 rmtree 会
     PermissionError，所以先去掉只读位再删；删不掉通常是程序还在运行。
     """
-    if not GREEN_DIR.exists():
+    green_dir = GENERIC_GREEN_DIR if edition == EDITION_GENERIC else GREEN_DIR
+    resolved_green = green_dir.resolve()
+    if resolved_green != DIST_DIR.resolve() / green_dir.name:
+        raise BuildError("绿色版输出目录不能指向其他位置：%s" % green_dir)
+    if not green_dir.exists():
         return
-    log.write("[pyinstaller] 清理旧产物 %s" % GREEN_DIR)
-    for item in GREEN_DIR.rglob("*"):
-        if item.is_file():
+    log.write("[pyinstaller] 清理旧产物 %s" % green_dir)
+    for item in green_dir.rglob("*"):
+        if item.is_file() and resolved_green in item.resolve().parents:
             _make_writable(item)
-    _make_writable(GREEN_DIR)
+    _make_writable(green_dir)
     last_error = None
     for _ in range(3):
         try:
-            shutil.rmtree(str(GREEN_DIR))
+            shutil.rmtree(str(green_dir))
             return
         except OSError as exc:
             last_error = exc
             time.sleep(0.5)
     raise BuildError(
-        "无法清理旧产物目录 %s（%s）。请先关闭正在运行的 FPCInspect 后重试。" % (GREEN_DIR, last_error)
+        "无法清理旧产物目录 %s（%s）。请先关闭正在运行的 FPCInspect 后重试。" % (green_dir, last_error)
     )
 
 
-def build_green(log: BuildLog) -> None:
-    if not SPEC_FILE.is_file():
-        raise BuildError("未找到 PyInstaller 配置：%s" % SPEC_FILE)
-    clean_green_dir(log)
-    log.write("[pyinstaller] 工作目录 %s" % WORK_DIR)
-    log.write("[pyinstaller] 输出目录 %s" % GREEN_DIR)
+def _build_with_pyinstaller(log: BuildLog, dist_dir: Path, work_dir: Path) -> Path:
+    log.write("[pyinstaller] 工作目录 %s" % work_dir)
+    log.write("[pyinstaller] 输出目录 %s" % dist_dir)
     _run(
         [
             sys.executable,
@@ -177,27 +187,56 @@ def build_green(log: BuildLog) -> None:
             "--noconfirm",
             "--clean",
             "--distpath",
-            str(DIST_DIR),
+            str(dist_dir),
             "--workpath",
-            str(WORK_DIR),
+            str(work_dir),
             str(SPEC_FILE),
         ],
         log,
     )
-    exe = GREEN_DIR / "FPCInspect.exe"
+    bundle = dist_dir / "FPCInspect"
+    exe = bundle / "FPCInspect.exe"
     if not exe.is_file():
         raise BuildError("PyInstaller 未生成主程序：%s" % exe)
-    log.write("[pyinstaller] 主程序 %s" % exe)
+    return bundle
 
 
-def write_version_json(log: BuildLog) -> Path:
+def build_green(log: BuildLog, edition: str = EDITION_XYTD) -> None:
+    if not SPEC_FILE.is_file():
+        raise BuildError("未找到 PyInstaller 配置：%s" % SPEC_FILE)
+    if edition == EDITION_GENERIC:
+        DIST_DIR.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".generic-", dir=str(DIST_DIR)) as tmp:
+            staging = Path(tmp)
+            bundle = _build_with_pyinstaller(log, staging / "dist", staging / "work")
+            write_version_json(log, edition, green_dir=bundle)
+            (bundle / MI_EDITION_JSON_NAME).write_text(
+                json.dumps({"edition": EDITION_GENERIC}), encoding="utf-8"
+            )
+            verify_green_bundle(bundle, log, edition)
+            clean_green_dir(log, edition)
+            bundle.replace(GENERIC_GREEN_DIR)
+        green_dir = GENERIC_GREEN_DIR
+    else:
+        clean_green_dir(log)
+        green_dir = _build_with_pyinstaller(log, DIST_DIR, WORK_DIR)
+    log.write("[pyinstaller] 主程序 %s" % (green_dir / "FPCInspect.exe"))
+
+
+def write_version_json(
+    log: BuildLog, edition: str = EDITION_XYTD, *, green_dir: Path = None
+) -> Path:
     """打包目录里写一份版本信息，程序启动时读取用于界面/日志显示。"""
     payload = {
         "name": "FPCInspect",
         "version": VERSION,
         "built_at": datetime.now().isoformat(timespec="seconds"),
     }
-    target = GREEN_DIR / VERSION_JSON_NAME
+    if edition == EDITION_GENERIC:
+        payload["edition"] = EDITION_GENERIC
+    if green_dir is None:
+        green_dir = GENERIC_GREEN_DIR if edition == EDITION_GENERIC else GREEN_DIR
+    target = green_dir / VERSION_JSON_NAME
     target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     log.write("[version] 已写入 %s" % target)
     return target
@@ -232,17 +271,30 @@ def _locate_bundle_file(green_dir: Path, rel_path: str):
     return None
 
 
-def verify_green_bundle(green_dir: Path = GREEN_DIR, log: BuildLog = None) -> None:
+def _read_bundle_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise BuildError("绿色版 %s 无法解析：%s" % (path.name, exc)) from exc
+    if not isinstance(data, dict):
+        raise BuildError("绿色版 %s 必须为 JSON 对象" % path.name)
+    return data
+
+
+def verify_green_bundle(
+    green_dir: Path = GREEN_DIR, log: BuildLog = None, edition: str = EDITION_XYTD
+) -> None:
     """校验绿色版关键资源齐全、版本一致，且未混入演示或临时审计脚本。"""
     missing = [rel for rel in REQUIRED_GREEN_FILES if _locate_bundle_file(green_dir, rel) is None]
     if missing:
         raise BuildError("绿色版产物缺少必要文件：%s" % ", ".join(missing))
 
-    version_file = green_dir / VERSION_JSON_NAME
-    try:
-        payload = json.loads(version_file.read_text(encoding="utf-8"))
-    except Exception as exc:
-        raise BuildError("绿色版 version.json 无法解析：%s" % exc) from exc
+    if edition == EDITION_GENERIC:
+        metadata = _read_bundle_json(green_dir / MI_EDITION_JSON_NAME)
+        if metadata.get("edition") != EDITION_GENERIC:
+            raise BuildError("绿色版 %s 的 edition 必须为 generic" % MI_EDITION_JSON_NAME)
+
+    payload = _read_bundle_json(green_dir / VERSION_JSON_NAME)
     if payload.get("version") != VERSION:
         raise BuildError(
             "绿色版 version.json 版本不一致：期望 %s，实际 %r" % (VERSION, payload.get("version"))
@@ -261,21 +313,23 @@ def verify_green_bundle(green_dir: Path = GREEN_DIR, log: BuildLog = None) -> No
         log.write("[smoke] 绿色版产物校验通过（%d 项必需资源齐全，无演示残留）" % len(REQUIRED_GREEN_FILES))
 
 
-def write_installer_launcher(log: BuildLog) -> Path:
+def write_installer_launcher(log: BuildLog, edition: str = EDITION_XYTD) -> Path:
     """生成绕过受限系统 TEMP 的安装启动脚本。"""
-    target = INSTALLER_DIR / INSTALLER_LAUNCHER_NAME
+    generic = edition == EDITION_GENERIC
+    target = INSTALLER_DIR / (GENERIC_INSTALLER_LAUNCHER_NAME if generic else INSTALLER_LAUNCHER_NAME)
+    prefix = GENERIC_INSTALLER_PREFIX if generic else INSTALLER_PREFIX
     content = r'''@echo off
 chcp 65001 >nul
 setlocal
 set "BASE=%~dp0"
-set "TEMP=%BASE%_installer_tmp"
+set "TEMP=%BASE%_installer_tmp@TEMP_SUFFIX@"
 set "TMP=%TEMP%"
 if not exist "%TEMP%" mkdir "%TEMP%" >nul 2>&1
 if not exist "%TEMP%\." (
   echo 无法创建安装临时目录：%TEMP%
   exit /b 1
 )
-set "PACKAGE=%BASE%FPC工程自检工具_安装_v@VERSION@.exe"
+set "PACKAGE=%BASE%@PREFIX@@VERSION@.exe"
 if exist "%PACKAGE%" (
   start "" "%PACKAGE%"
   exit /b 0
@@ -283,7 +337,9 @@ if exist "%PACKAGE%" (
 echo 未找到安装包：%PACKAGE%
 exit /b 1
 '''
-    target.write_text(content.replace("@VERSION@", VERSION), encoding="utf-8")
+    content = content.replace("@PREFIX@", prefix).replace("@VERSION@", VERSION)
+    content = content.replace("@TEMP_SUFFIX@", "_generic" if generic else "")
+    target.write_text(content, encoding="utf-8")
     log.write("[installer] 已生成临时目录兼容启动脚本 %s" % target)
     return target
 
@@ -387,13 +443,16 @@ def find_iscc(explicit=None):
     return None
 
 
-def report(log: BuildLog, installer: bool) -> int:
+def report(log: BuildLog, installer: bool, edition: str = EDITION_XYTD) -> int:
+    generic = edition == EDITION_GENERIC
+    green_dir = GENERIC_GREEN_DIR if generic else GREEN_DIR
+    prefix = GENERIC_INSTALLER_PREFIX if generic else INSTALLER_PREFIX
     log.write("")
     log.write("=" * 64)
     log.write("[完成] FPCInspect %s" % VERSION)
-    exe = GREEN_DIR / "FPCInspect.exe"
+    exe = green_dir / "FPCInspect.exe"
     if exe.is_file():
-        total = sum(item.stat().st_size for item in GREEN_DIR.rglob("*") if item.is_file())
+        total = sum(item.stat().st_size for item in green_dir.rglob("*") if item.is_file())
         log.write(
             "[产物] 绿色版 %s（主程序 %.2f MB，目录合计 %.1f MB）"
             % (exe, exe.stat().st_size / 1048576, total / 1048576)
@@ -402,9 +461,14 @@ def report(log: BuildLog, installer: bool) -> int:
         log.write("[警告] 未找到绿色版主程序 %s" % exe)
     packages = []
     if INSTALLER_DIR.is_dir():
-        packages = sorted(INSTALLER_DIR.glob("*.exe"), key=lambda p: p.stat().st_mtime, reverse=True)
+        packages = sorted(INSTALLER_DIR.glob(prefix + "*.exe"), key=lambda p: p.stat().st_mtime, reverse=True)
     for item in packages[:3]:
         log.write("[产物] 安装包 %s（%.2f MB）" % (item, item.stat().st_size / 1048576))
+    if installer and generic:
+        package = INSTALLER_DIR / (prefix + VERSION + ".exe")
+        if not package.is_file():
+            log.write("[失败] 未找到安装包 %s" % package)
+            return 1
     if installer and not packages:
         log.write("[失败] 未在 %s 找到安装包" % INSTALLER_DIR)
         return 1
@@ -417,6 +481,8 @@ def main(argv=None) -> int:
     parser.add_argument("--skip-tests", action="store_true", help="跳过单元测试（不建议，构建前应当测试通过）")
     parser.add_argument("--green-only", action="store_true", help="只生成绿色版，不生成安装包")
     parser.add_argument("--iscc", metavar="PATH", help="Inno Setup 编译器 ISCC.exe 路径（默认自动查找）")
+    parser.add_argument("--edition", choices=(EDITION_XYTD, EDITION_GENERIC), default=EDITION_XYTD,
+                        help="构建版本，默认为 xytd")
     args = parser.parse_args(argv)
 
     log = BuildLog(LOG_FILE)
@@ -429,12 +495,13 @@ def main(argv=None) -> int:
             log.write("[test] 已按参数跳过单元测试")
         else:
             run_tests(log)
-        build_green(log)
-        write_version_json(log)
-        verify_green_bundle(GREEN_DIR, log)
+        build_green(log, args.edition)
+        if args.edition == EDITION_XYTD:
+            write_version_json(log)
+            verify_green_bundle(GREEN_DIR, log)
         if args.green_only:
             log.write("[installer] 已按参数跳过安装包")
-            return report(log, installer=False)
+            return report(log, installer=False, edition=args.edition)
         iscc = find_iscc(args.iscc)
         if iscc is None:
             log.write("[installer] 未找到 Inno Setup 编译器 ISCC.exe。")
@@ -442,9 +509,10 @@ def main(argv=None) -> int:
             log.write('[installer] 请设置环境变量 ISCC="C:\路径\ISCC.exe"，或加参数 --iscc "C:\路径\ISCC.exe"。')
             raise BuildError("缺少 Inno Setup 编译器 ISCC.exe，安装包未生成")
         log.write("[installer] 使用 %s" % iscc)
-        _run([str(iscc), str(ISS_FILE)], log)
-        write_installer_launcher(log)
-        return report(log, installer=True)
+        iss_file = GENERIC_ISS_FILE if args.edition == EDITION_GENERIC else ISS_FILE
+        _run([str(iscc), str(iss_file)], log)
+        write_installer_launcher(log, edition=args.edition)
+        return report(log, installer=True, edition=args.edition)
     except BuildError as exc:
         log.write("[失败] %s" % exc)
         log.write("[失败] 构建中止，详见 %s" % LOG_FILE)

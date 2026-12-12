@@ -19,6 +19,7 @@ try:
     from PySide2.QtGui import QWindow
     from PySide2.QtWidgets import QApplication, QSystemTrayIcon
     from app_qml import QmlSystemShell, configure_high_dpi, main
+    from ui.qml_bridge import AppBridge
 except Exception as exc:  # pragma: no cover - 环境缺少 Qt 时跳过
     QApplication = None
     QmlSystemShell = None
@@ -58,25 +59,31 @@ class TestHighDpiStartup(unittest.TestCase):
 @unittest.skipUnless(QmlSystemShell is not None, "QML 入口不可用：%s" % IMPORT_ERROR)
 class TestMiEditionStartup(unittest.TestCase):
     def test_main_passes_edition_and_only_generic_uses_a_separate_instance_name(self):
-        for edition in ("xytd", "generic"):
+        for edition, app_id in (("xytd", "XYTD.FPCInspect"), ("generic", "FPCInspect.Generic")):
             with self.subTest(edition=edition):
                 make_guard = mock.Mock()
                 make_bridge = mock.Mock()
+                make_shell = mock.Mock()
+                create_mutex = mock.Mock()
+                ctypes = mock.Mock()
                 app = mock.Mock()
                 app.exec_.return_value = 0
                 engine = mock.Mock()
                 engine.rootObjects.return_value = [mock.Mock()]
                 with mock.patch.multiple(
                     app_qml, setup_logging=mock.Mock(), fpc_log_path=mock.Mock(),
-                    _install_excepthook=mock.Mock(), create_install_mutex=mock.Mock(),
+                    _install_excepthook=mock.Mock(), create_install_mutex=create_mutex,
                     resolve_mi_edition=mock.Mock(return_value=edition),
-                    configure_high_dpi=mock.Mock(), QApplication=mock.Mock(return_value=app),
+                    configure_high_dpi=mock.Mock(), QApplication=mock.Mock(return_value=app), QIcon=mock.Mock(),
                     SingleInstanceGuard=make_guard, AppBridge=make_bridge,
-                    create_engine=mock.Mock(return_value=engine), QmlSystemShell=mock.Mock(),
-                ), mock.patch.dict(sys.modules, {"ctypes": mock.Mock()}):
+                    create_engine=mock.Mock(return_value=engine), QmlSystemShell=make_shell,
+                ), mock.patch.dict(sys.modules, {"ctypes": ctypes}):
                     self.assertEqual(main(), 0)
 
+                create_mutex.assert_called_once_with(edition)
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID.assert_called_once_with(app_id)
                 make_bridge.assert_called_once_with(mi_edition=edition)
+                self.assertEqual(make_shell.call_args.kwargs["mi_edition"], edition)
                 if edition == "generic":
                     make_guard.assert_called_once_with(server_name="FPCInspectSingleInstance_Generic")
                 else:
@@ -89,7 +96,7 @@ class TestQmlSystemShell(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def _shell(self, tray_available, bridge=None):
+    def _shell(self, tray_available, bridge=None, **kwargs):
         window = QWindow()
         guard = mock.Mock()
         logger = logging.getLogger("test.qml.entry")
@@ -98,7 +105,7 @@ class TestQmlSystemShell(unittest.TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
-        shell = QmlSystemShell(self.app, window, logger, guard, bridge=bridge)
+        shell = QmlSystemShell(self.app, window, logger, guard, bridge=bridge, **kwargs)
         self.addCleanup(shell.close)
         return shell, window, guard
 
@@ -111,6 +118,31 @@ class TestQmlSystemShell(unittest.TestCase):
         self.assertTrue(handled)
         self.assertFalse(window.isVisible())
         self.assertFalse(event.isAccepted())
+
+    def test_generic_tray_uses_generic_display_name(self):
+        shell, window, _guard = self._shell(True, mi_edition="generic")
+        name = "FPC 工程自检工具（通用版）"
+
+        self.assertEqual(shell.tray.toolTip(), name)
+        with mock.patch.object(shell.tray, "showMessage") as show_message:
+            self.assertTrue(shell.eventFilter(window, QEvent(QEvent.Close)))
+
+        self.assertEqual(show_message.call_args.args[0], name)
+
+    def test_generic_autostart_does_not_reuse_xytd_setting(self):
+        cfg = {"auto_start": True}
+        with mock.patch("ui.qml_bridge.bridge.config.load", return_value=cfg), \
+                mock.patch("ui.qml_bridge.bridge.config.save", return_value=True), \
+                mock.patch("ui.qml_bridge.bridge.is_autostart_enabled", return_value=False) as read_auto, \
+                mock.patch("ui.qml_bridge.bridge.set_autostart", return_value=True) as write_auto:
+            bridge = AppBridge(mi_edition="generic")
+            self.addCleanup(bridge.shutdown)
+            self.assertFalse(bridge.settingsAutoStart)
+            self.assertTrue(bridge.saveSettings("", 0, False))
+
+        read_auto.assert_called_once_with("generic")
+        write_auto.assert_called_once_with(False, edition="generic")
+        self.assertTrue(cfg["auto_start"])
 
     def test_close_is_allowed_when_tray_is_unavailable(self):
         shell, window, _guard = self._shell(False)

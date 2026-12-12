@@ -6,6 +6,7 @@ import "../components"
 ModalDialog {
     id: root
     property var api
+    property bool genericEdition: false
 
     preferredWidth: 720
     closePolicy: Popup.CloseOnEscape
@@ -13,8 +14,10 @@ ModalDialog {
         {
             icon: "01",
             badge: "新增",
-            title: "全新 MI 流程卡模块",
-            text: "替代手工 Excel 模板，支持向导新建、多型号共用与 BOM 选型自动合成工序及辅料 LOT 卡，一键导出 A4 印刷级四表 Excel。"
+            title: root.genericEdition ? "通用 MI 模板与流程卡模块" : "全新 MI 流程卡模块",
+            text: root.genericEdition
+                ? "支持导入企业自有 .xlsx / .xlsm / .xls 模板，通过可视化点选单元格配置动态表单并按原模板样式导出 Excel。"
+                : "替代手工 Excel 模板，支持向导新建、多型号共用与 BOM 选型自动合成工序及辅料 LOT 卡，一键导出 A4 印刷级四表 Excel。"
         },
         {
             icon: "02",
@@ -42,7 +45,7 @@ ModalDialog {
             spacing: root.th.gapXs
             Text {
                 Layout.fillWidth: true
-                text: "欢迎使用 鑫盈通达 FPC 工程自检工具"
+                text: root.genericEdition ? "欢迎使用 FPC 工程自检工具（通用版）" : "欢迎使用 鑫盈通达 FPC 工程自检工具"
                 color: root.th.textPrimary
                 font.family: root.th.fontFamily
                 font.pixelSize: root.th.fsPageTitle

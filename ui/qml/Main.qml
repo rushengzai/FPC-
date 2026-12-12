@@ -124,15 +124,25 @@ ApplicationWindow {
                             Layout.preferredWidth: 44
                             Layout.preferredHeight: 32
                             radius: th.radiusControl
-                            color: th.surface
+                            color: (win.miApi && win.miApi.isGenericEdition) ? th.brandSoft : th.surface
                             border.width: 1
-                            border.color: th.border
+                            border.color: (win.miApi && win.miApi.isGenericEdition) ? th.brandLine : th.border
                             Image {
                                 anchors.fill: parent
                                 anchors.margins: 2
+                                visible: !(win.miApi && win.miApi.isGenericEdition)
                                 source: "../../assets/logo_xytd_small.png"
                                 fillMode: Image.PreserveAspectFit
                                 smooth: true
+                            }
+                            Text {
+                                anchors.centerIn: parent
+                                visible: !!(win.miApi && win.miApi.isGenericEdition)
+                                text: "FPC"
+                                color: th.brandStrong
+                                font.family: th.fontFamily
+                                font.pixelSize: th.fsBodySmall
+                                font.bold: true
                             }
                         }
                         Column {
@@ -373,6 +383,7 @@ ApplicationWindow {
         id: introDialog
         th: win.theme
         api: win.api
+        genericEdition: !!(win.miApi && win.miApi.isGenericEdition)
         hostWidth: win.width
     }
 

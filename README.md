@@ -43,6 +43,7 @@
 
 ```bat
 build\build_all.bat
+build\build.py --edition generic
 build\build.py --green-only
 build\build.py --iscc "ISCC路径"
 ```

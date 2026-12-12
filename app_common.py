@@ -20,10 +20,15 @@ MI_EDITIONS = (MI_EDITION_XYTD, MI_EDITION_GENERIC)
 _logger = None
 
 INSTALL_MUTEX_NAME = "FPCInspectMutex"
+INSTALL_MUTEX_NAME_GENERIC = "FPCInspectGenericMutex"
 _install_mutex_handle = None  # 进程存活期间保持，退出时由系统自动释放
 
 
-def create_install_mutex() -> None:
+def install_mutex_name(edition: str = MI_EDITION_XYTD) -> str:
+    return INSTALL_MUTEX_NAME_GENERIC if edition == MI_EDITION_GENERIC else INSTALL_MUTEX_NAME
+
+
+def create_install_mutex(edition: str = MI_EDITION_XYTD) -> None:
     """创建命名互斥体，供 Inno Setup 的 AppMutex 检测程序是否正在运行。
 
     单实例保护用的是 QLocalServer（命名管道），安装程序认不出来；这里补一个
@@ -33,7 +38,7 @@ def create_install_mutex() -> None:
     try:
         import ctypes
 
-        _install_mutex_handle = ctypes.windll.kernel32.CreateMutexW(None, False, INSTALL_MUTEX_NAME)
+        _install_mutex_handle = ctypes.windll.kernel32.CreateMutexW(None, False, install_mutex_name(edition))
     except Exception:
         _install_mutex_handle = None
 
